@@ -247,11 +247,10 @@ like a document-based app, needs `headed: true` or
 ## Keep a signed-in state
 
 `context.storage.get()` reads a browser context's cookies and local storage
-or a mobile provider's app data as one `Blob`. Pass it to `launch(engine, { app, storage })`
-in a later run to start signed in. `storage.set(blob)` replaces the storage
-of an open context, and `storage.clear()` clears it. On mobile, you need a
-`DeviceProvider` that implements `storage`. Without storage support,
-`get()` and `set()` throw `UNSUPPORTED_CAPABILITY`.
+or a mobile app's persisted data as one `Blob`. Pass it to `launch(engine, { app, storage })` in a later run to start signed in.
+`storage.set(blob)` replaces the storage of an open context, and
+`storage.clear()` empties it. An engine with no storage to read throws
+`UNSUPPORTED_CAPABILITY`.
 
 In a browser, you can also reuse the login in a second context:
 
@@ -259,6 +258,12 @@ In a browser, you can also reuse the login in a second context:
 const storage = await context.storage.get();
 await using next = await launch(web(), { app: { url: 'https://shop.example.com' }, storage });
 ```
+
+On mobile, install the app before restoring and call `app.open()` afterward.
+Use a dedicated iOS simulator: the snapshot includes its entire keychain.
+On Android, reading storage stops the app, and Keystore keys stay on the
+device. See [mobile storage support](/mobile#what-differs-from-the-web).
+Available from `@e2e-dev/mobile` 0.14.0.
 
 The blob holds credentials in the clear: keep it out of logs and version
 control, and encrypt it yourself if you write it to disk. It restores only

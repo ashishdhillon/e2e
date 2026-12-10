@@ -69,6 +69,7 @@
   "dependencies": {
     "@swc/anyfiles-image": "0.4.0",
     "agent-device": "0.22.5",
+    "tar": "8.1.4",
     "zod": "4.6.7"
   },
   "peerDependencies": {

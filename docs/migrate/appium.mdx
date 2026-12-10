@@ -367,7 +367,7 @@ is not a step, so it skips the report and secret redaction.
 | WebDriverAgent capabilities such as `usePrebuiltWDA` | Nothing to set. agent-device builds and signs its own runner |
 | Compound `-ios predicate string` logic, `UiSelector` flags and `fromParent()` | A `getBy*` query with `filter({ has })` or a `RegExp` |
 | Gherkin feature files | One test per scenario. A step can be an `agent.act` goal |
-| Saved sessions, `test.setup` and `{ session }` | Sign in per test or seed the app. A device has no session to save, see [What differs from the web](/mobile#what-differs-from-the-web) |
+| Saved sessions, `test.setup` and `{ session }` | Works on local iOS simulators, local Android emulators and devices, and `DeviceProvider`s implementing `storage`. Physical iOS devices and providers without `storage` sign in per test, see [What differs from the web](/mobile#what-differs-from-the-web) |
 | A device grid or hub, other device clouds | A hosted provider, or a `DeviceProvider` you write |
 | `sauce:options` | Write a [`DeviceProvider`](/mobile#hosted-devices) |
 | Appium Inspector | `screen.debug()`, or [`npx e2e mcp`](/coding-agents#let-the-agent-use-the-app) for a coding agent's live session |

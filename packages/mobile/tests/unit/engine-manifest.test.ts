@@ -5,10 +5,11 @@ import { describe, expect, it } from 'vitest';
 import type { EngineAppDeclaration } from '@e2e-dev/core/engine';
 import { mobile } from '../../src/engine.ts';
 import { harness } from '../helpers/harness.ts';
+import { bootStateHarness, createIosRunner } from '../helpers/state-fixtures.ts';
 
 describe('manifest', () => {
   it('keeps the engine static and declares every operation on the handle it opens', async () => {
-    const h = harness();
+    const h = harness({ platform: 'android' });
     expect(h.engine.name).toBe('mobile');
     expect(h.engine.version).not.toBe('unknown');
     expect(h.engine.replayProfile!({ device: 'local-udid' })).toBeUndefined();
@@ -18,16 +19,17 @@ describe('manifest', () => {
     const handle = await h.open();
     expect(Object.keys(handle).toSorted()).toEqual([
       'actions', 'artifacts', 'back', 'closeApp', 'dispose', 'extend', 'info', 'keyboard', 'locate', 'measureViewportIntersection',
-      'navigate', 'observe', 'openApp', 'perform', 'performAt', 'pointerActions', 'reset',
+      'navigate', 'observe', 'openApp', 'perform', 'performAt', 'pointerActions', 'reset', 'storage',
     ]);
     expect(Object.keys(handle.keyboard!).toSorted()).toEqual(['dismiss', 'press', 'type']);
     expect(Object.keys(handle.artifacts!).toSorted()).toEqual(['screenshot', 'startVideo', 'stopVideo']);
+    expect(Object.keys(handle.storage!).toSorted()).toEqual(['get', 'set']);
     // No select verb: the touch surface has no option lists to pick from.
     expect(handle.actions!.kinds).toEqual(['tap', 'doubleTap', 'multiTap', 'longPress', 'fill', 'clear', 'press', 'check', 'uncheck', 'focus', 'hover', 'dragTo', 'swipe', 'scrollTo', 'scrollIntoView']);
     expect(handle.pointerActions).toEqual({ kinds: ['tap', 'doubleTap', 'longPress', 'swipeTo'] });
   });
 
-  it('declares storage on opened handles only when a DeviceProvider implements storage', async () => {
+  it('declares storage on opened handles only when a DeviceProvider implements storage or a local device supports it', async () => {
     const stateless = harness({
       device: {
         name: 'cloud',
@@ -56,6 +58,15 @@ describe('manifest', () => {
     await stateful.start({ resource: prepStateful.resources![0]! });
     const statefulHandle = await stateful.open();
     expect(Object.keys(statefulHandle.storage!).toSorted()).toEqual(['get', 'set']);
+
+    const iosSim = await bootStateHarness({ platform: 'ios', bundleId: 'com.example.app', runner: createIosRunner(new Map()).runner });
+    expect(Object.keys(iosSim.handle.storage!).toSorted()).toEqual(['get', 'set']);
+
+    const iosPhysical = await bootStateHarness({ platform: 'ios', bundleId: 'com.example.app', deviceKind: 'device', runner: createIosRunner(new Map()).runner });
+    expect(iosPhysical.handle.storage).toBeUndefined();
+
+    const iosLinux = await bootStateHarness({ platform: 'ios', bundleId: 'com.example.app', runner: createIosRunner(new Map(), { hostPlatform: 'linux' }).runner });
+    expect(iosLinux.handle.storage).toBeUndefined();
   });
 
   it('rejects an option it does not know, naming the nearest', () => {

@@ -18,7 +18,7 @@ Never guess e2e APIs, config keys, or CLI flags from memory. Full, version-match
 | --- | --- |
 | Install, config, targets, services, models | `quickstart.mdx`, `reference/config.mdx`, `models.mdx`, `services.mdx` |
 | Test structure, hooks, fixtures, auth sessions | `reference/test.mdx`, `fixtures.mdx`, `authentication.mdx` |
-| Hosted mobile sessions and lease cleanup | `mobile.mdx`, `reference/mobile.mdx` |
+| Local and hosted mobile sessions, device support and cleanup | `mobile.mdx`, `reference/mobile.mdx` |
 | Locators, actions, assertions, context, multi-user, API tests | `reference/screen.mdx`, `reference/expect.mdx`, `reference/context.mdx`, `reference/request.mdx`, `api-testing.mdx` |
 | Agent steps, budgets, replay cache, executors | `agent-steps.mdx`, `reference/agent.mdx`, `cache.mdx`, `agents.mdx` |
 | Standalone core (`@e2e-dev/core`) | `core.mdx`, `reference/core.mdx` |

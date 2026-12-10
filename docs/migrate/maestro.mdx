@@ -221,7 +221,10 @@ on purpose.
   `context.alert('accept')`.
 - Calls through [`context.unstable_raw`](/reference/mobile#unstable_raw)
   aren't steps. The report, the trace, the agent cache, and redaction skip them.
-- A device has no `test.setup` or `{ session }`, see
+- `test.setup` and `{ session }` work on local iOS simulators, Android
+  emulators and devices, and `DeviceProvider`s implementing `storage` (the
+  built-in local backend does not support physical iOS devices, and providers
+  without `storage` cannot save sessions). See
   [what differs from the web](/mobile#what-differs-from-the-web).
 
 ## Next

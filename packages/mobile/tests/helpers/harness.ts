@@ -25,6 +25,7 @@ import { buildEngine, mobileRuntime, type MobileExtension, type MobileEngine } f
 import type { LaunchPermissions, MobileOptions, MobilePlatform } from '../../src/options.ts';
 import type { DeviceConnection, MobileResource, SlotBinding } from '../../src/bindings.ts';
 import type { MobileContextMembers } from '../../src/device.ts';
+import type { StateCommandRunner } from '../../src/state/index.ts';
 import type { AgentDeviceSurface } from '../../src/surface.ts';
 import type { ResolvedLaunchArguments } from '../../src/launch-arguments.ts';
 import { obj } from '../../src/objects.ts';
@@ -135,7 +136,7 @@ function track<T extends { dispose(options: { readonly signal: AbortSignal }): P
 }
 
 /** An engine over the scripted client; `pinned` false leaves the target's `bundleId` out. */
-export function harness(options: HarnessOptions = {}, pinned = true): Harness {
+export function harness(options: HarnessOptions = {}, pinned = true, stateRunner?: StateCommandRunner): Harness {
   const fake = createFakeClient({
     'capture.snapshot': () => SETTINGS_SNAPSHOT,
     'apps.open': () => ({ session: 's', appName: 'Settings', appBundleId: 'com.apple.Preferences', identifiers: {} }),
@@ -146,11 +147,14 @@ export function harness(options: HarnessOptions = {}, pinned = true): Harness {
   const connections: (DeviceConnection | undefined)[] = [];
   const events: EngineEvent[] = [];
   const { bundleId, appPath, launchArguments, permissions, linkBase, ...engineOptions } = options;
-  const runtime = mobileRuntime({ platform: 'ios', ...engineOptions }, (session, connection) => {
-    sessions.push(session);
-    connections.push(connection);
-    return fake.client;
-  });
+  const runtime = {
+    ...mobileRuntime({ platform: 'ios', ...engineOptions }, (session, connection) => {
+      sessions.push(session);
+      connections.push(connection);
+      return fake.client;
+    }),
+    stateRunner,
+  };
   const engine = buildEngine(runtime);
   const app: EngineApp = { declared: obj({ bundleId: bundleId ?? (pinned ? 'Settings' : undefined), appPath, launchArguments, permissions, linkBase }) };
   let worker: EngineRuntime<MobileExtension> | undefined;

@@ -79,10 +79,11 @@ import { above, clipTo, dragToEdge, EDGE_DIRECTION, regionSignature } from './sc
 import { deviceKey, deviceLabel, deviceSelection, pinnedApp, type DeviceSelection, type MobileResource, type SlotBinding } from './bindings.ts';
 import { assertAppId, linkLabel } from './links.ts';
 import { previousLocale, requireLocale } from './locale.ts';
-import type { DevicePool } from './pool.ts';
+import { ambientDaemonIsLocal, type DevicePool } from './pool.ts';
 import { bootRequest, untilAborted } from './warm.ts';
 import { recordLease, travelledLease, type DeviceLease, type RecordingDeviceProvider } from './provider.ts';
 import { createLeaseStorageBackend, isValidAppId, MobileStateLifecycle, receiptDirectory } from './state/lifecycle.ts';
+import { createLocalStorageBackend, type StateCommandRunner } from './state/index.ts';
 import {
   cancelled,
   installedIdentity,
@@ -689,6 +690,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     /** The target's devices; the worker's surface records through its provider. */
     readonly pool: DevicePool,
     settings: SurfaceSettings = surfaceSettings(options),
+    private readonly stateRunner?: StateCommandRunner,
   ) {
     this.settleOptions = settings.settleOptions;
     this.transitionMs = settings.transitionMs;
@@ -864,19 +866,37 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       throw cause;
     }
     const slot = { directory: resource.receiptDir ?? receiptDirectory(), session, leaseId: binding.leaseId };
-    this.stateLifecycle.attach(
-      storageProvider === undefined || lease === undefined
-        ? undefined
-        : createLeaseStorageBackend({
-            provider: storageProvider,
-            lease,
-            platform: this.options.platform,
-            runId: resource.runId,
-            targetName: resource.targetName,
-            env: process.env,
-          }),
-      { slot },
-    );
+    const deviceKind = typeof booted.kind === 'string' ? booted.kind : undefined;
+    const isRemoteDaemon = binding.client?.stateDir === undefined && !ambientDaemonIsLocal();
+    const hostPlatform = this.stateRunner?.hostPlatform ?? process.platform;
+    const unsupportedLocalIos = this.options.platform === 'ios' && (hostPlatform !== 'darwin' || deviceKind === 'device');
+    if (storageProvider !== undefined && lease !== undefined) {
+      this.stateLifecycle.attach(
+        createLeaseStorageBackend({
+          provider: storageProvider,
+          lease,
+          platform: this.options.platform,
+          runId: resource.runId,
+          targetName: resource.targetName,
+          env: process.env,
+        }),
+        { slot },
+      );
+    } else if (binding.daemon !== undefined || binding.leaseId !== undefined || isRemoteDaemon || unsupportedLocalIos) {
+      this.stateLifecycle.attach(undefined, { slot });
+    } else {
+      this.stateLifecycle.attach(
+        createLocalStorageBackend({
+          platform: this.options.platform,
+          deviceId: booted.id,
+          deviceKind,
+          hasAppPath: app.appPath !== undefined,
+          env: process.env,
+          runner: this.stateRunner,
+        }),
+        { slot },
+      );
+    }
     await this.stateLifecycle.drainAndScrub({ signal });
     this.bound = { session, deviceId: booted.id, deviceName: booted.device };
     if (typeof booted.id === 'string' && booted.id !== '') this.driving.devices.push(booted.id);

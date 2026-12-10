@@ -1,0 +1,137 @@
+/** Unit tests for node-tar container packing/unpacking and Android tar validation. */
+
+import { chmodSync, existsSync, linkSync, lstatSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+  canonicalizeAndroidTar,
+  packDirectory,
+  unpackDirectory,
+  validateAndroidTar,
+  validateTarBuffer,
+} from '../../src/state/archive.ts';
+import { cleanupTempDirs, listTarPaths, makeTar, makeTempDir, type TestTarEntry } from '../helpers/state-fixtures.ts';
+
+afterEach(cleanupTempDirs);
+
+describe('archive validation and extraction', () => {
+  it('rejects traversal, protected paths, disallowed entry types, and external symlinks', async () => {
+    const protectedPaths = new Set(['.com.apple.mobile_container_manager.metadata.plist', 'SystemData']);
+
+    const badCases: readonly [readonly TestTarEntry[], RegExp][] = [
+      [[{ name: '../escape.txt', content: 'x' }], /invalid path/i],
+      [[{ name: '/etc/passwd', content: 'x' }], /invalid path/i],
+      [[{ name: '.com.apple.mobile_container_manager.metadata.plist', content: 'x' }], /protected/i],
+      [[{ name: 'systemdata/evil', content: 'x' }], /protected/i],
+      [[{ name: 'Documents/link', type: 'symlink', linkname: '../../outside' }], /symlink/i],
+      [[{ name: 'Documents/link', type: 'symlink', linkname: '/etc/passwd' }], /symlink/i],
+      [[{ name: 'Documents/link', type: 'symlink', linkname: '../systemdata/..' }], /symlink/i],
+      [[{ name: 'Documents/hard', type: 'link', linkname: 'Documents/a' }], /unsupported entry type/i],
+      [[{ name: 'Library', type: 'symlink', linkname: 'Documents' }], /required directory/i],
+    ];
+
+    for (const [entries, pattern] of badCases) {
+      await expect(
+        validateTarBuffer(await makeTar(entries), { protectedPaths, requireDirs: new Set(['Library']) }),
+      ).rejects.toThrow(pattern);
+    }
+  });
+
+  it('does not follow symlinks in clearDirs and safely unpacks/clears read-only directories', async () => {
+    const outsideDir = makeTempDir('e2e-outside-');
+    writeFileSync(path.join(outsideDir, 'precious.txt'), 'do-not-delete');
+
+    const rootDir = makeTempDir('e2e-unpack-root-');
+    symlinkSync(outsideDir, path.join(rootDir, 'tmp'));
+
+    const tarBuf = await validateTarBuffer(
+      await makeTar([
+        { name: 'readonly-dir', type: 'directory', mode: 0o555 },
+        { name: 'readonly-dir/child.txt', mode: 0o644, content: 'hello' },
+      ]),
+    );
+    await unpackDirectory(rootDir, tarBuf, { clearDirs: ['tmp'], ensureDirs: ['tmp'] });
+
+    expect(readFileSync(path.join(outsideDir, 'precious.txt'), 'utf8')).toBe('do-not-delete');
+    expect(lstatSync(path.join(rootDir, 'tmp')).isDirectory()).toBe(true);
+    expect(lstatSync(path.join(rootDir, 'tmp')).isSymbolicLink()).toBe(false);
+
+    const roDir = path.join(rootDir, 'readonly-dir');
+    expect(readFileSync(path.join(roDir, 'child.txt'), 'utf8')).toBe('hello');
+    chmodSync(roDir, 0o555);
+
+    await unpackDirectory(rootDir, undefined, { clearDirs: ['tmp'], ensureDirs: ['tmp'] });
+    expect(existsSync(roDir)).toBe(false);
+  });
+
+  it('validates and canonicalizes Android tar streams, enforcing protected paths and Toybox ustar symlink bounds', async () => {
+    const badAndroidCases: readonly [readonly TestTarEntry[], RegExp][] = [
+      [[{ name: '../escape', content: 'x' }], /invalid path/i],
+      [[{ name: '/data/evil', content: 'x' }], /invalid path/i],
+      [[{ name: 'lib/arm64/evil.so', content: 'x' }], /protected/i],
+      [[{ name: 'files/hard', type: 'link', linkname: 'files/a' }], /unsupported entry type/i],
+      [[{ name: 'files/link', type: 'symlink', linkname: '../../etc/hosts' }], /symlink/i],
+      [[{ name: 'files/link', type: 'symlink', linkname: '../lib' }], /symlink/i],
+    ];
+    for (const [entries, pattern] of badAndroidCases) {
+      await expect(validateAndroidTar(await makeTar(entries))).rejects.toThrow(pattern);
+    }
+
+    const longFile = `files/${'nested_dir_segment_'.repeat(5)}end/target.json`;
+    const goodTar = await makeTar([
+      { name: './files', type: 'directory', mode: 0o755 },
+      { name: './files/a.txt', mode: 0o644, content: 'ok' },
+      { name: 'files/rel-link', type: 'symlink', linkname: 'a.txt' },
+      { name: longFile, content: 'long-ok' },
+    ]);
+    const canonical = await canonicalizeAndroidTar(goodTar);
+    const validated = await validateAndroidTar(canonical);
+    expect(await listTarPaths(validated)).toContain(longFile);
+
+    // >100-byte symlinks are rejected on restore (Toybox ignores PAX linkpath) and dropped on capture.
+    const longLinkTar = await makeTar([
+      { name: 'files/long-link', type: 'symlink', linkname: `${'a_very_long_segment_name_'.repeat(4)}data.json` },
+    ]);
+    await expect(validateAndroidTar(longLinkTar)).rejects.toThrow(/symlink/i);
+    expect(await canonicalizeAndroidTar(longLinkTar)).toEqual(Buffer.alloc(0));
+  });
+
+  it('enforces byte limits when packing and unpacking', async () => {
+    const dir = makeTempDir('e2e-limit-');
+    writeFileSync(path.join(dir, 'big.bin'), Buffer.alloc(2048, 0x41));
+    await expect(packDirectory(dir, { maxUncompressedBytes: 1024 })).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
+
+    const packed = await packDirectory(dir);
+    await expect(validateTarBuffer(packed, { maxUncompressedBytes: 512 })).rejects.toThrow(/session state limit/i);
+
+    const dest = makeTempDir('e2e-limit-dest-');
+    await unpackDirectory(dest, await validateTarBuffer(packed));
+    expect(readFileSync(path.join(dest, 'big.bin')).length).toBe(2048);
+  });
+
+  it('packs empty/all-excluded containers, @-prefixed names, and hard-linked files cleanly', async () => {
+    // Empty / all-excluded directory (e.g. a newly created iOS App Group with only metadata plist).
+    const emptyGroup = makeTempDir('e2e-empty-group-');
+    writeFileSync(path.join(emptyGroup, '.com.apple.mobile_container_manager.metadata.plist'), 'meta');
+    const emptyRaw = await packDirectory(emptyGroup, {
+      exclude: new Set(['.com.apple.mobile_container_manager.metadata.plist']),
+    });
+    const emptyTar = await validateTarBuffer(emptyRaw, { maxUncompressedBytes: 0 });
+    expect(emptyTar.length).toBe(0);
+
+    // Top-level `@notes` filename must be archived as a regular file, not opened as a tar archive.
+    // Hard-linked files must be materialized as regular `File` entries so `validateTarBuffer` accepts them.
+    const src = makeTempDir('e2e-edge-pack-');
+    writeFileSync(path.join(src, '@notes'), 'at-file');
+    writeFileSync(path.join(src, 'original.txt'), 'shared-body');
+    linkSync(path.join(src, 'original.txt'), path.join(src, 'hardlink.txt'));
+
+    const packed = await packDirectory(src);
+    const parsed = await validateTarBuffer(packed);
+    const dest = makeTempDir('e2e-edge-unpack-');
+    await unpackDirectory(dest, parsed);
+    expect(readFileSync(path.join(dest, '@notes'), 'utf8')).toBe('at-file');
+    expect(readFileSync(path.join(dest, 'original.txt'), 'utf8')).toBe('shared-body');
+    expect(readFileSync(path.join(dest, 'hardlink.txt'), 'utf8')).toBe('shared-body');
+  });
+});

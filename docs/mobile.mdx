@@ -879,7 +879,7 @@ export function cloudDevices(options: { provider: string; plugin: string; device
 | On the web | On a device |
 | --- | --- |
 | `screen.navigate('/path')` and the agent's `navigate` verb | No app URL. `app.open()` launches `app.bundleId` fresh, and `screen.navigate(url)` opens a deep link or web link into it. With [`app.linkBase`](/reference/config#linkbase), `screen.navigate('/path')` opens the path as a link |
-| `test.setup` saves a session, `session:` restores it | Available with a `DeviceProvider` that implements `storage`. Otherwise, sign in per test or seed the app. |
+| `test.setup` saves a session, `session:` restores it | Local iOS simulators (app container, App Groups, preferences, simulator-wide keychain) and local Android emulators or devices (`/data/data/<package>` via `run-as` for debuggable builds, or root on Google APIs emulators), plus any `DeviceProvider` that implements `storage`. Requires a reverse-DNS `app.bundleId` installed beforehand. The built-in local backend does not support physical iOS devices (a `DeviceProvider` with `storage` determines its own device support); hosted providers without `storage` cannot save sessions. |
 | Secret input | `type_secret` and `screen.getByLabel(...).fill(secret)` fill declared secrets into secure fields |
 | `--video` writes a WebM screencast | `--video` writes an MP4 of the device screen (`videoTouches: true` shows taps), or keeps a device provider's own recording |
 | The cache anchors on the page path | The cache anchors on the location `<bundle id> / <screen title>`, the title read off the navigation bar on iOS and the toolbar on Android |
@@ -917,6 +917,38 @@ export function cloudDevices(options: { provider: string; plugin: string; device
   Android 16 emulator is one), `context.clipboard()` and
   `context.setClipboard()` throw `UNSUPPORTED_CAPABILITY`. To check a copy,
   paste into a field and read the field back.
+- On iOS simulators, `test.setup` / `session` snapshots the simulator's
+  keychain database alongside the app container. Use dedicated test simulators,
+  not simulators with personal accounts.
+- Mobile session restore runs when an attempt launches, before
+  `context.installApp()` worker fixtures. Set `app.bundleId` to your bundle id
+  or package name (not a display name) and install the app on each worker
+  device beforehand (do not pass `{ reinstall: true }` in a fixture after
+  restore).
+- Both saving (`session.save()`) and restoring (`{ session }`) clear the
+  app's persisted state when the attempt ends (on local iOS simulators, this
+  also resets the simulator keychain; on local Android devices, capture and
+  cleanup cover `/data/data/<package>` only — not app-specific external
+  storage, `/data/user_de/0/<package>`, or Android `AccountManager` accounts,
+  so clear those separately if your app stores credentials there; a
+  `DeviceProvider` with `storage` defines its own cleanup through `clear`), so
+  signed-in credentials do not carry into a later sessionless test on that
+  worker.
+- On Android, Android Keystore keys are device-bound and cannot be exported:
+  apps using `expo-secure-store`, `EncryptedSharedPreferences`, or
+  `react-native-keychain` only decrypt restored sessions on the same emulator
+  (`workers: 1`), while unencrypted storage (`SharedPreferences`,
+  `AsyncStorage`, SQLite, MMKV, WebView) transfers across emulators. Android
+  capture stops the app (`am force-stop --user 0`) before archiving
+  `/data/data/<package>` so SQLite databases and their WAL files form a
+  crash-consistent snapshot, which leaves the device on the launcher — call
+  `session.save()` at the end of `test.setup` (or call `app.open()` again
+  before making further screen assertions).
+- When `AGENT_DEVICE_DAEMON_BASE_URL` points a non-provider target at a remote
+  agent-device daemon, opened handles omit `storage` so the local backend
+  cannot touch devices on the wrong host (causing `session.save()` and
+  `{ session }` to fail with `UNSUPPORTED_CAPABILITY`); use a `DeviceProvider`
+  with `storage` for remote daemons.
 - On an iPhone Duo, `--video` records the display that was lit when the
   recording started. After `context.fold` moves the app to the other display,
   the rest of the video is black.

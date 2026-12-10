@@ -83,16 +83,27 @@ signed-in element before you save.
 | Only one setup can declare a given session name | Collection error |
 | The setup body must save every name it declares | Session contract failure |
 | Don't save undeclared session names | Session contract failure |
-| The target engine must support saving/restoring state | The setup fails with `UNSUPPORTED_CAPABILITY` when it saves (per-attempt cloud browsers can't save sessions) |
+| The target engine must support saving/restoring state | The setup fails with `UNSUPPORTED_CAPABILITY` when it saves (per-attempt cloud browsers and hosted mobile `DeviceProvider`s without `storage` can't save sessions) |
 
 If a setup fails, any tests that depend on its session are skipped while
 independent tests keep running.
 
 In browsers, a session captures cookies, localStorage, and IndexedDB (not
-server or database state). Restoring a session doesn't open a page, so still
-call `screen.navigate()` at the start of each test. Sessions last one run, are
-encrypted on disk with a key held only in memory, and are deleted at
-cleanup. See [Sessions](/reference/security#sessions).
+server or database state). On local mobile simulators and emulators, a session
+captures the app's persisted data: on iOS, the app container, App Groups,
+preferences, and simulator-wide keychain (use dedicated test simulators); on
+Android, `/data/data/<package>` for debuggable builds or on rooted emulators
+(Android Keystore keys stay device-bound, so Keystore-encrypted apps need
+`workers: 1`). Mobile targets using sessions need
+a reverse-DNS `app.bundleId` already installed on each worker device, and state
+saved or restored in an attempt is cleared when that attempt ends (available
+from `@e2e-dev/mobile` 0.14.0). Restoring a
+session doesn't open a page or launch the app, so start each test with
+`screen.navigate()` on web or `app.open()` on mobile (on Android, `session.save()` also stops the app for a
+consistent snapshot, so call it at the end of `test.setup` or call `app.open()`
+again before further assertions). Sessions last one run, are encrypted on disk with a key
+held only in memory, and are deleted at cleanup. See
+[Sessions](/reference/security#sessions).
 
 ## Credentials
 

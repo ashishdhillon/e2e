@@ -437,6 +437,15 @@ identity, and the expiry: the blob holds none of them in its bytes, so a copy
 again restores without them, unchecked. If the app shows a stored value, give
 the restoring context that secret too.
 
+On local iOS simulators, a mobile snapshot includes the keychain database
+(`keychain-2-debug.db`) shared by all apps. Use dedicated test simulators
+without personal accounts. Android Keystore keys stay on the device.
+When a test or context that saved or restored mobile storage closes, the
+engine clears the covered app data and resets the iOS simulator keychain.
+If cleanup fails, the engine reports the error and retries before reuse.
+If retries fail too, credentials can remain on the device. Clear it before
+using it again.
+
 ### Cache trust
 
 Cache entries replay actions without a model and aren't signed.

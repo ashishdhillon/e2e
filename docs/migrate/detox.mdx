@@ -211,7 +211,10 @@ on purpose.
 - The engine installs nothing on its own. Call `app.install()`.
 - [Locators](/reference/screen) are strict. An action on several matches fails
   with `LOCATOR_AMBIGUOUS`. Narrow with `.filter()`, `.first()`, or `.nth()`.
-- A device has no `test.setup` or `{ session }`. See
+- `test.setup` and `{ session }` work on local iOS simulators, Android
+  emulators, and `DeviceProvider`s implementing `storage` (the built-in local
+  backend does not support physical iOS devices, and providers without `storage`
+  cannot save sessions). See
   [what differs from the web](/mobile#what-differs-from-the-web).
 
 ## Next

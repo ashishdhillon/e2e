@@ -1039,6 +1039,9 @@ importers:
       agent-device:
         specifier: 0.22.5
         version: 0.22.5(ai@7.1.11(zod@4.6.7))
+      tar:
+        specifier: 8.1.4
+        version: 8.1.4
       zod:
         specifier: 4.6.7
         version: 4.6.7
@@ -6622,6 +6625,10 @@ packages:
 
   tar@8.1.9:
     resolution: {integrity: sha512-Plyss5boVYRxjz6MJKWsEvXdCsIHqIheY/E/ZqbNIbsPhh0IBIvfumnSHzjeZT3tNV3k5+37+YR5sGoFi9ZIBg==}
+    engines: {node: '>=22'}
+
+  tar@8.1.4:
+    resolution: {integrity: sha512-ECla8hXoVFtWxeDk4vZe7841EcAwLBP+W6YqKHZ95O+GEiyw5xI94UF6fKe4jTg+fa+njyf2iaBLtpn3zzPx/g==}
     engines: {node: '>=22'}
 
   teex@1.0.1:
@@ -12791,6 +12798,8 @@ snapshots:
       - react-native-b4a
 
   tar@8.1.9: {}
+
+  tar@8.1.4: {}
 
   teex@1.0.1:
     dependencies:
