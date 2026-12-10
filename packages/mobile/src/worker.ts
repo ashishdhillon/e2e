@@ -180,7 +180,7 @@ export class MobileWorkerScope implements EngineRuntime<MobileExtension> {
       await this.primary.open(options);
       // A dispose that ran while this opened ends the worker's device: nothing to hand out.
       if (this.disposed) {
-        await this.primary.close(AbortSignal.timeout(CLEANUP_MS)).catch(() => undefined);
+        await this.primary.close({ signal: AbortSignal.timeout(CLEANUP_MS), timeoutMs: CLEANUP_MS }).catch(() => undefined);
         throw disposedWorker();
       }
     } catch (cause) {
@@ -189,10 +189,10 @@ export class MobileWorkerScope implements EngineRuntime<MobileExtension> {
     }
     this.runtime.open.add(this.primary);
     return sessionHandle(
-      revocableHandle(this.primary, async ({ signal }) => {
+      revocableHandle(this.primary, async (closeOptions) => {
         this.runtime.open.delete(this.primary);
         try {
-          await this.primary.close(signal);
+          await this.primary.close(closeOptions);
         } finally {
           this.primaryTaken = false;
         }
@@ -253,13 +253,13 @@ export class MobileWorkerScope implements EngineRuntime<MobileExtension> {
     }
     this.runtime.open.add(surface);
     return sessionHandle(
-      revocableHandle(surface, async ({ signal }) => {
+      revocableHandle(surface, async (closeOptions) => {
         this.runtime.open.delete(surface);
         this.extra.delete(surface);
         try {
-          await surface.close(signal);
+          await surface.close(closeOptions);
         } finally {
-          await surface.dispose({ signal });
+          await surface.dispose(closeOptions);
         }
       }, 'mobile handle'),
     );

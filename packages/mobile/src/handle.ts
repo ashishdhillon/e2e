@@ -5,7 +5,7 @@
  * and carries the next one, so a stale handle must never reach it again.
  */
 
-import { customLocator, type EngineCall, type EngineSessionHandle, type RevocableHandle } from '@e2e-dev/core/engine';
+import { customLocator, type EngineCall, type EngineSessionHandle, type EngineStorageData, type RevocableHandle } from '@e2e-dev/core/engine';
 import { DEVICE_ACTIONS, DEVICE_POINTER_ACTIONS } from './actions.ts';
 import { contextMembers, deviceMetadata } from './device.ts';
 import type { MobileExtension } from './engine.ts';
@@ -84,6 +84,15 @@ export function sessionHandle(held: RevocableHandle<AgentDeviceSurface>): Mobile
       startVideo: (call) => operate(held, 'start video', call, (surface) => surface.startVideo(call)),
       stopVideo: (call) => operate(held, 'stop video', call, (surface) => surface.stopVideo(call)),
     },
+    ...(held.value.supportsStorage
+      ? {
+          storage: {
+            get: (call: EngineCall) => operate(held, 'storage read', call, (surface) => surface.captureState(call)),
+            set: (storage: EngineStorageData, call: EngineCall) =>
+              operate(held, 'storage write', call, (surface) => surface.restoreState(storage, call), true),
+          },
+        }
+      : {}),
     extend: (step) => {
       const appId = (app?: string): string => appLabel(app ?? held.current?.pinnedApp ?? 'app');
       return {

@@ -34,7 +34,7 @@ import {
 } from './bindings.ts';
 import { deviceHolder, isShortLivedClaim, runCommand } from './errors.ts';
 import type { AgentDeviceClient, MobileOptions, MobilePlatform, ClientFactory } from './options.ts';
-import { asDeviceProvider, type DeviceProvider, type RecordingDeviceProvider } from './provider.ts';
+import { asDeviceProvider, type DeviceProvider, type RecordingDeviceProvider, type StorageDeviceProvider } from './provider.ts';
 import { bootRequest, rollback, unclosedSessions, warmSession, WarmedSessions } from './warm.ts';
 
 /** The environment variable `e2e run --device` sets: the one local device a run drives. */
@@ -379,6 +379,15 @@ export class DevicePool {
    */
   get recorder(): RecordingDeviceProvider | undefined {
     return this.provider?.record === undefined ? undefined : (this.provider as RecordingDeviceProvider);
+  }
+
+  /**
+   * The device provider when its service supports persisted storage read,
+   * replace, and cleanup on its leased devices. `undefined` for a local pool,
+   * or a provider without `storage`.
+   */
+  get storageProvider(): StorageDeviceProvider | undefined {
+    return this.provider?.storage === undefined ? undefined : (this.provider as StorageDeviceProvider);
   }
 
   /**

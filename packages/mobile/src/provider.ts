@@ -10,7 +10,7 @@
  * a machine down the hall are each one small provider in user code.
  */
 
-import { ConfigurationError, EngineError } from '@e2e-dev/core/engine';
+import { ConfigurationError, EngineError, ENGINE_ERROR_CODES, type EngineErrorCode, type EngineStorageData } from '@e2e-dev/core/engine';
 import type { DeviceClientConfig, DeviceDaemon, SlotBinding } from './bindings.ts';
 import { message } from './errors.ts';
 import { obj } from './objects.ts';
@@ -134,10 +134,64 @@ export interface DeviceProvider {
    * by URL.
    */
   record?(lease: DeviceLease, context: ProviderRecordContext): Promise<ProviderRecording>;
+  /**
+   * Optional storage hooks for leased devices: reads, replaces, and clears
+   * persisted app storage in the worker process that drives the lease.
+   * Implementing `storage` declares `handle.storage` on handles opened on this
+   * provider's devices, enabling `test.setup`, `session.save()`, `{ session }`,
+   * and `@e2e-dev/core` `context.storage.get()` / `launch(engine, { app, storage })`; leaving it
+   * out omits `storage`.
+   */
+  readonly storage?: DeviceProviderStorage | undefined;
+}
+
+/** Context passed to a device provider's storage hooks in the worker process. */
+export interface DeviceStorageContext {
+  /** Platform the leased device runs. */
+  readonly platform: MobilePlatform;
+  /** Bundle id (iOS) or package name (Android) of the target app. */
+  readonly appId: string;
+  readonly runId: string;
+  readonly targetName: string;
+  /** The run's environment, as the worker received it. */
+  readonly env: Readonly<Record<string, string | undefined>>;
+  /** Remaining budget in milliseconds for this storage operation. */
+  readonly timeoutMs: number;
+  /** Aborts when the operation's budget expires or the run is interrupted. */
+  readonly signal: AbortSignal;
+  /**
+   * Call before mutating app or device storage (or once `get` preflight passes)
+   * so the engine marks the device dirty and invokes `clear()` before reusing it.
+   */
+  readonly onMutate?: (() => void) | undefined;
+}
+
+/**
+ * Optional storage hooks on a `DeviceProvider`: reads, replaces, and clears
+ * an app's persisted storage on a leased device, in the worker process that
+ * drives the lease. Mirrors `EngineStorage` (`get`, `set`) plus `clear` for
+ * device reuse across handles.
+ *
+ * - `set` must replace the app's persisted storage wholesale (never merge).
+ * - Treat `EngineStorageData` as credentials: never log, cache unencrypted on
+ *   disk, or echo storage bytes in error messages or diagnostics.
+ * - Like `record`, these hooks must not rely on in-memory state `acquire` kept
+ *   in the runner process.
+ */
+export interface DeviceProviderStorage {
+  /** Reads the app's persisted storage on `lease`. */
+  get(lease: DeviceLease, context: DeviceStorageContext): Promise<EngineStorageData>;
+  /** Replaces the app's whole persisted storage on `lease` with what `get` returned. Never a merge. */
+  set(lease: DeviceLease, storage: EngineStorageData, context: DeviceStorageContext): Promise<void>;
+  /** Clears the app's persisted storage on `lease` so later handles start clean. */
+  clear(lease: DeviceLease, context: DeviceStorageContext): Promise<void>;
 }
 
 /** A provider whose service records the devices it leases. */
 export type RecordingDeviceProvider = DeviceProvider & Required<Pick<DeviceProvider, 'record'>>;
+
+/** A provider whose service supports persisted storage read, replace, and cleanup on its leased devices. */
+export type StorageDeviceProvider = DeviceProvider & { readonly storage: DeviceProviderStorage };
 
 /** Narrows an intended provider, or names what it is missing. */
 export function asDeviceProvider(device: unknown): DeviceProvider {
@@ -152,6 +206,20 @@ export function asDeviceProvider(device: unknown): DeviceProvider {
   }
   if (candidate.record !== undefined && typeof candidate.record !== 'function') {
     throw new ConfigurationError('INVALID_CONFIG', `mobile: device provider "${candidate.name}" has a record that is not a function`);
+  }
+  if (candidate.storage !== undefined) {
+    if (typeof candidate.storage !== 'object' || candidate.storage === null) {
+      throw new ConfigurationError('INVALID_CONFIG', `mobile: device provider "${candidate.name}" has a storage that is not an object`);
+    }
+    const storage = candidate.storage as Partial<Record<keyof DeviceProviderStorage, unknown>>;
+    for (const member of ['get', 'set', 'clear'] as const) {
+      if (typeof storage[member] !== 'function') {
+        throw new ConfigurationError(
+          'INVALID_CONFIG',
+          `mobile: device provider "${candidate.name}" storage must implement ${member}()`,
+        );
+      }
+    }
   }
   return device as DeviceProvider;
 }
@@ -187,4 +255,94 @@ export async function recordLease(provider: RecordingDeviceProvider, lease: Devi
   }
   if (!isProviderRecording(recording)) throw failure('returned a recording without a start time and a stop()');
   return recording;
+}
+
+const KNOWN_ENGINE_ERROR_CODES: ReadonlySet<string> = new Set(ENGINE_ERROR_CODES);
+
+/** Translates a provider state hook failure while preserving engine error codes and cancellation. */
+function wrapLeaseStateError(
+  provider: DeviceProvider,
+  lease: DeviceLease,
+  action: string,
+  cause: unknown,
+  signal: AbortSignal,
+): EngineError {
+  if (signal.aborted) return cancelled(`${action} from device provider "${provider.name}" cancelled`);
+  const candidateCode =
+    cause instanceof Error && cause.name === 'EngineError' ? (cause as { code?: unknown }).code : undefined;
+  const code: EngineErrorCode =
+    typeof candidateCode === 'string' && KNOWN_ENGINE_ERROR_CODES.has(candidateCode)
+      ? (candidateCode as EngineErrorCode)
+      : 'ENGINE_FAILURE';
+  return new EngineError(code, `device provider "${provider.name}" ${action} failed for lease ${lease.id}`, {
+    retryable: false,
+    cause,
+  });
+}
+
+/** An ISO-8601 date and time with a zone, matching `@e2e-dev/core`'s `EngineStorageData.expiresAt`. */
+const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/;
+
+/** Validates an `EngineStorageData` returned by a device provider before handing it to the harness. */
+function validateProviderState(provider: DeviceProvider, lease: DeviceLease, value: unknown): EngineStorageData {
+  const invalid = (detail: string): EngineError =>
+    new EngineError('ENGINE_FAILURE', `device provider "${provider.name}" returned an invalid session state for lease ${lease.id}: ${detail}`, {
+      retryable: false,
+    });
+  if (typeof value !== 'object' || value === null) {
+    throw invalid('must return { data, expiresAt? }');
+  }
+  const { data, expiresAt } = value as Partial<Record<keyof EngineStorageData, unknown>>;
+  if (!(data instanceof Blob)) {
+    throw invalid(`data: expected Blob, received ${data === null ? 'null' : typeof data}`);
+  }
+  if (expiresAt !== undefined && (typeof expiresAt !== 'string' || !ISO_TIME.test(expiresAt) || Number.isNaN(Date.parse(expiresAt)))) {
+    throw invalid('expiresAt must be a valid ISO-8601 timestamp');
+  }
+  return expiresAt === undefined ? { data } : { data, expiresAt };
+}
+
+/** Reads persisted storage from a storage-capable device provider for one leased device. */
+export async function getLeaseStorage(
+  provider: StorageDeviceProvider,
+  lease: DeviceLease,
+  context: DeviceStorageContext,
+): Promise<EngineStorageData> {
+  if (context.signal.aborted) throw cancelled(`storage read from device provider "${provider.name}" cancelled`);
+  let captured: unknown;
+  try {
+    captured = await provider.storage.get(lease, context);
+  } catch (cause) {
+    throw wrapLeaseStateError(provider, lease, 'storage read', cause, context.signal);
+  }
+  return validateProviderState(provider, lease, captured);
+}
+
+/** Replaces persisted storage on a leased device through its storage-capable device provider. */
+export async function setLeaseStorage(
+  provider: StorageDeviceProvider,
+  lease: DeviceLease,
+  storage: EngineStorageData,
+  context: DeviceStorageContext,
+): Promise<void> {
+  if (context.signal.aborted) throw cancelled(`storage restore from device provider "${provider.name}" cancelled`);
+  try {
+    await provider.storage.set(lease, storage, context);
+  } catch (cause) {
+    throw wrapLeaseStateError(provider, lease, 'storage restore', cause, context.signal);
+  }
+}
+
+/** Clears dirty persisted storage on a leased device through its storage-capable device provider. */
+export async function clearLeaseStorage(
+  provider: StorageDeviceProvider,
+  lease: DeviceLease,
+  context: DeviceStorageContext,
+): Promise<void> {
+  if (context.signal.aborted) throw cancelled(`storage cleanup from device provider "${provider.name}" cancelled`);
+  try {
+    await provider.storage.clear(lease, context);
+  } catch (cause) {
+    throw wrapLeaseStateError(provider, lease, 'storage cleanup', cause, context.signal);
+  }
 }

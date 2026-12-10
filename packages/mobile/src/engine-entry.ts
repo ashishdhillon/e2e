@@ -10,7 +10,7 @@ export type { MobileEngine, MobileExtension, MobileLaunchOptions } from './engin
 export { mobile as default } from './engine.ts';
 export type { DevicePermission, LaunchPermissions, MobileOptions, MobilePlatform, PermissionState } from './options.ts';
 export type { DeviceClientConfig, DeviceConnection, DeviceDaemon } from './bindings.ts';
-export type { DeviceLease, DeviceProvider, DeviceReleaseContext, DeviceRequest } from './provider.ts';
+export type { DeviceLease, DeviceProvider, DeviceProviderStorage, DeviceReleaseContext, DeviceRequest, DeviceStorageContext } from './provider.ts';
 export type { ProviderRecordContext, ProviderRecording, ProviderRecordingResult, ProviderRecordingStopContext } from './provider-recording.ts';
 export type { FoldPose, InstallAppOptions, InstalledApp } from './surface.ts';
 export type { ViewportSize } from '@e2e-dev/core/engine';

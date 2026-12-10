@@ -476,7 +476,7 @@ timeout; the next attempt waits for them to finish.
 | `navigate`, `back`, `openApp`, `closeApp`, `reset` | `navigate` opens a link in the pinned app. `openApp` launches or foregrounds it. With `{ restart: true }`, it starts a fresh process. `closeApp` quits the app and keeps its storage. `reset` clears storage. |
 | `artifacts` | Redacted screenshots under `screenshots/NNN-<label>.png`; a screenshot that cannot be redacted fails instead of being written. Video, when the attempt's [video mode](/reference/config#video) records, as `video/video.mp4`, or a device provider's own recording. |
 | `location` | `<bundle id> / <screen title>`, the replay cache's anchor. The title is the navigation bar's on iOS and the toolbar's on Android. |
-| `storage` | Not declared. `test.setup` and `session:` are unavailable. |
+| `storage` | Opt-in for any `DeviceProvider` implementing `storage` (`DeviceProviderStorage`: `get`, `set`, `clear`, returning `EngineStorageData`). Needs a reverse-DNS `app.bundleId`. Storage saved or restored on a handle is cleared when that handle closes so credentials do not leak into later sessionless tests. Omitted when no `storage` provider is configured. Available from `@e2e-dev/mobile` 0.14.0. |
 
 ### App
 
@@ -1792,7 +1792,7 @@ export interface DeviceSelection {
 
 `MobileEngine`, `MobileOptions`, `MobileLaunchOptions`, `MobilePlatform`, `DevicePermission`, `LaunchPermissions`,
 `PermissionState`, `DeviceClientConfig`, `DeviceConnection`, `DeviceDaemon`,
-`DeviceProvider`, `DeviceLease`, `DeviceReleaseContext`, `DeviceRequest`,
+`DeviceProvider`, `DeviceProviderStorage`, `DeviceStorageContext`, `DeviceLease`, `DeviceReleaseContext`, `DeviceRequest`,
 `ProviderRecordContext`, `ProviderRecording`, `ProviderRecordingResult`, `ProviderRecordingStopContext`,
 `MobileContextMembers`, `DeviceSession`, `DeviceSessionClient`, `DeviceSelection`, `DeviceOrientation`, `BiometricSensor`, `ForegroundApp`,
 `FoldPose`, `InstallAppOptions`, `InstalledApp`, `MobileApp`, `MobileAppOpenOptions`,

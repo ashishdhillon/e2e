@@ -27,6 +27,37 @@ describe('manifest', () => {
     expect(handle.pointerActions).toEqual({ kinds: ['tap', 'doubleTap', 'longPress', 'swipeTo'] });
   });
 
+  it('declares storage on opened handles only when a DeviceProvider implements storage', async () => {
+    const stateless = harness({
+      device: {
+        name: 'cloud',
+        acquire: async () => ({ id: 'lease-1', daemon: { baseUrl: 'http://127.0.0.1:4310' } }),
+        release: async () => undefined,
+      },
+    });
+    const prepStateless = await stateless.prepare({ maxWorkers: 1 });
+    await stateless.start({ worker: prepStateless.workers![0]! });
+    const statelessHandle = await stateless.open();
+    expect(statelessHandle.storage).toBeUndefined();
+
+    const stateful = harness({
+      device: {
+        name: 'cloud-stateful',
+        acquire: async () => ({ id: 'lease-2', daemon: { baseUrl: 'http://127.0.0.1:4310' } }),
+        release: async () => undefined,
+        storage: {
+          get: async () => ({ data: new Blob(['{}'], { type: 'application/json' }) }),
+          set: async () => undefined,
+          clear: async () => undefined,
+        },
+      },
+    });
+    const prepStateful = await stateful.prepare({ maxWorkers: 1 });
+    await stateful.start({ worker: prepStateful.workers![0]! });
+    const statefulHandle = await stateful.open();
+    expect(Object.keys(statefulHandle.storage!).toSorted()).toEqual(['get', 'set']);
+  });
+
   it('rejects an option it does not know, naming the nearest', () => {
     expect(() => harness({ sesion: 'e2e-ios' } as never)).toThrow(
       expect.objectContaining({ code: 'INVALID_CONFIG', message: 'mobile() has unknown key "sesion"; did you mean "session"?' }),

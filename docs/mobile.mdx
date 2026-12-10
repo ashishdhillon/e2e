@@ -668,6 +668,7 @@ export interface DeviceProvider {
   acquire(request: DeviceRequest): Promise<DeviceLease>;
   release(lease: DeviceLease, context: DeviceReleaseContext): Promise<void>;
   record?(lease: DeviceLease, context: ProviderRecordContext): Promise<ProviderRecording>;
+  readonly storage?: DeviceProviderStorage;
 }
 
 export interface DeviceLease {
@@ -742,6 +743,24 @@ service keeps, which the report links. A `record` that fails fails the
 attempt's launch. A `stop` that fails is tried one more time when the
 attempt ends. Import `ProviderRecording` and `ProviderRecordContext` from
 `@e2e-dev/mobile`.
+
+**`storage`** is optional (`DeviceProviderStorage`: `{ get, set, clear }`).
+Available from `@e2e-dev/mobile` 0.14.0.
+When present, handles opened on the provider's leased devices declare
+`storage` (`EngineStorageData`: `{ data: Blob, expiresAt?: string }`),
+enabling `test.setup`, `session.save()`, `{ session }`, and `@e2e-dev/core`
+`context.storage.get()` / `launch(engine, { app, storage })`. Like `record`, these hooks run in the
+worker process with only the travelled `DeviceLease` fields, plus a
+`DeviceStorageContext` carrying `platform`, `appId`, `runId`, `targetName`,
+`env`, `timeoutMs`, `signal`, and `onMutate`. The engine calls `clear()` when
+a handle that saved or restored storage closes (retrying on the next open or
+worker disposal if cleanup fails) so credentials never leak into later
+sessionless tests; call `context.onMutate?.()` before mutating device storage
+so an aborted or partially failed `set()` is cleared too. `set()` must replace
+the app's persisted storage wholesale (never merge), and providers must treat
+`EngineStorageData` as credentials — never log, cache unencrypted on disk, or
+echo storage bytes in error messages. Leaving `storage` out omits `storage` on
+that provider's leases.
 </Accordion>
 
 <Accordion title="Example: a provider for a session API">
