@@ -100,3 +100,51 @@ describe('fill', () => {
     expect(sent).toContain('Input.insertText');
   });
 });
+
+/**
+ * Checks node 1, then unchecks it, the way the engine does, on a window whose
+ * box flips on each click and takes every action: the bindings added to the
+ * page, and the binding each check's watch reports through.
+ */
+async function checkAndUncheck(): Promise<{ readonly added: readonly string[]; readonly watched: readonly string[] }> {
+  const added: string[] = [];
+  const watched: string[] = [];
+  let checked = false;
+  const devtools = {
+    followLabel: async (_page: unknown, id: number) => id,
+    callOn: async (_page: unknown, _id: number, op: string, ...args: unknown[]) => {
+      if (op === 'readChecked') return checked;
+      if (op === 'watchChecked') watched.push(String(args[0]));
+      if (op === 'checkEnabled' || op === 'hitTest') return { ok: true };
+      return undefined;
+    },
+  } as unknown as DevTools;
+  const session = {
+    on: () => () => undefined,
+    send: async (method: string, params: { readonly name?: string } = {}) => {
+      if (method === 'Runtime.addBinding') added.push(params.name ?? '');
+      if (method === 'DOM.getContentQuads') return { quads: [[0, 0, 10, 0, 10, 10, 0, 10]] };
+      if (method === 'Page.getLayoutMetrics') return { cssVisualViewport: { clientWidth: 100, clientHeight: 100 } };
+      return {};
+    },
+  };
+  const mouse = {
+    click: async () => {
+      checked = !checked;
+    },
+  };
+  const window = { page: { session, mouse, keyboard: {}, isClosed: () => false } } as unknown as AppWindow;
+  for (const kind of ['check', 'uncheck'] as const) {
+    const budget = new Budget({ timeoutMs: 1000, signal: new AbortController().signal } as unknown as ConstructorParameters<typeof Budget>[0], kind);
+    await performOnNode({ devtools } as unknown as ActionContext, window, 1, { kind }, budget);
+  }
+  return { added, watched };
+}
+
+describe('check and uncheck', () => {
+  it('report through one page binding, however many boxes they watch', async () => {
+    const { added, watched } = await checkAndUncheck();
+    expect(watched).toHaveLength(2);
+    expect(new Set([...added, ...watched]).size).toBe(1);
+  });
+});

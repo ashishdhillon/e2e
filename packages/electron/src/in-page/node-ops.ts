@@ -30,8 +30,8 @@ export interface NodeOps {
    * reaches the control through. Null for any other node.
    */
   labelPoint(): { readonly x: number; readonly y: number } | null;
-  /** Focuses the element: `held` when it holds focus after, `moved` when the app sent focus elsewhere, `none` when it cannot take focus and focus stayed where it was. */
-  focus(): 'held' | 'moved' | 'none';
+  /** Focuses the element: `held` when it holds focus after, `moved` when the app sent focus elsewhere, `none` when it cannot take focus and focus stayed where it was, `closed` when the app closed the window as it took focus. */
+  focus(): 'held' | 'moved' | 'none' | 'closed';
   blur(): void;
   /** A text field or editing host that is enabled and not read-only. */
   checkEditable(): Readiness;
@@ -58,6 +58,16 @@ export interface NodeOps {
   readChecked(): boolean | null;
   /** A native checkbox's or radio's checked state, read whether or not it is still in the document; null for any other node. */
   readCheckedAsLeft(): boolean | null;
+  /**
+   * Calls the `binding` this world has with `id` once the box's checked
+   * state becomes `want`: a native box's on its change event, which a click
+   * the app cancels never fires and which counts only for a click that
+   * landed before the window started to close, and a custom control's when
+   * its app sets `aria-checked`, which says nothing of a native box. It
+   * reports each time, until `ms` passes or a custom control leaves the
+   * document.
+   */
+  watchChecked(binding: string, id: string, want: boolean, ms: number): void;
   /** A `<select>` that is enabled and holds the option, enabled. */
   checkSelect(wanted: WantedOption): Readiness;
   selectOption(wanted: WantedOption): Readiness;
@@ -268,6 +278,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       target.addEventListener('focus', onFocus, { once: true });
       if (target instanceof HTMLElement || target instanceof SVGElement) target.focus();
       target.removeEventListener('focus', onFocus);
+      if (window.closed) return 'closed';
       if (holdsFocus(target)) return 'held';
       // A composite widget hands focus to a part of itself (a grid row to its editor): the element holds it through
       // that part, and what is typed next goes where a person who tabbed here would type.
@@ -362,6 +373,63 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     },
     readCheckedAsLeft() {
       return owner instanceof HTMLInputElement && (owner.type === 'checkbox' || owner.type === 'radio') ? owner.checked : null;
+    },
+    watchChecked(binding, id, want, ms) {
+      const target = live();
+      const report: unknown = Reflect.get(globalThis, binding);
+      if (typeof report !== 'function') throw new Error(`this world has no ${binding} binding to report through`);
+      const observer = new MutationObserver(() => check());
+      // A change in the document bubbles on to its window, the last stop. One in a shadow root stops at that root: the
+      // event is not composed.
+      const root = target.getRootNode();
+      const last = root instanceof Document ? (root.defaultView ?? root) : root;
+      const stop = (): void => {
+        observer.disconnect();
+        target.removeEventListener('click', clicked, true);
+        last.removeEventListener('change', arriving, true);
+        last.removeEventListener('change', changed);
+      };
+      // A native box is read whether or not its change handler took it out of the document. A custom control that left
+      // it keeps no state to read: the engine reads that it left.
+      const check = (): void => {
+        const native = ops.readCheckedAsLeft();
+        if (native === null && !target.isConnected) {
+          stop();
+          return;
+        }
+        if ((native ?? ops.readChecked()) === want) report(id);
+      };
+      // The change event fires after the click's own handlers and the input event, which can close the window as they
+      // take the change. It is read as it bubbles to its last stop, after the app's own change handlers, which can
+      // take the change back and close the window in one go. Only the box's own change counts: another control's can
+      // bubble while a click the box then cancels still shows it checked. An app that stops it on the way leaves no
+      // report, so a box whose window then closes is not taken as checked. A window already closing as the click landed
+      // closed first, as on a box that closes it on mousedown: the click still lands, since the window closes only after it.
+      // An app's own `aria-checked` reaches the observer after the callback that set it, so it cannot tell that order
+      // and is not asked to.
+      let landedOpen = false;
+      const clicked = (): void => {
+        landedOpen = !window.closed;
+      };
+      // Only the browser's own change counts: one a click handler dispatches itself reads the box before a click it
+      // then cancels is rolled back.
+      const changed = (event: Event): void => {
+        if (landedOpen && event.isTrusted && event.target === target) check();
+      };
+      // The DOM copies a target's listener list at the start of each phase on it, so a bubble listener added as the
+      // change arrives runs after every listener added before then, such as one a click handler adds to undo the box
+      // and close the window. It is removed first: adding a listener already there keeps its place, which a change
+      // that a second click sets off inside the first would leave ahead of a listener that click's handler adds. One a
+      // change handler adds during this same event still runs after it.
+      const arriving = (event: Event): void => {
+        if (!event.isTrusted || event.target !== target) return;
+        last.removeEventListener('change', changed);
+        last.addEventListener('change', changed);
+      };
+      if (ops.readCheckedAsLeft() === null) observer.observe(target, { attributes: true, attributeFilter: ['aria-checked'] });
+      target.addEventListener('click', clicked, true);
+      last.addEventListener('change', arriving, true);
+      setTimeout(stop, ms);
     },
     checkSelect(wanted) {
       const element = live();

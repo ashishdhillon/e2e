@@ -73,6 +73,7 @@ export class PageTarget implements InputTarget {
   readonly held: HeldInput;
   private address: string;
   private closed = false;
+  private staysOpen: (() => Promise<boolean>) | undefined;
   private isolated: Promise<number> | undefined;
   private readonly scripts = new Map<string, { contextId: number | undefined; handle: Promise<string> }>();
   private documents = 0;
@@ -107,6 +108,21 @@ export class PageTarget implements InputTarget {
 
   isClosed(): boolean {
     return this.closed;
+  }
+
+  /**
+   * The browser destroyed the page's own target, as it does when the window
+   * closes and when the app quits: `staysOpen` tells the two apart. A
+   * connection that drops closes the page without this.
+   */
+  destroyed(staysOpen: () => Promise<boolean>): void {
+    this.staysOpen = staysOpen;
+    this.emit('close');
+  }
+
+  /** Whether the window closed while its app stays open: the browser destroyed the page's own target, and the app is not quitting. */
+  async closedAlone(): Promise<boolean> {
+    return this.staysOpen !== undefined && (await this.staysOpen());
   }
 
   on(event: PageEvent, handler: () => void): () => void {

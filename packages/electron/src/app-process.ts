@@ -436,7 +436,7 @@ export class AppProcess {
     root.on('Target.attachedToTarget', ({ sessionId, targetInfo }) => void adopt(targetInfo, sessionId).catch(() => undefined));
     root.on('Target.targetInfoChanged', ({ targetInfo }) => app.pages.get(targetInfo.targetId)?.navigated(targetInfo.url));
     root.on('Target.targetDestroyed', ({ targetId }) => {
-      app.pages.get(targetId)?.emit('close');
+      app.pages.get(targetId)?.destroyed(() => staysOpen(app));
       app.pages.delete(targetId);
     });
     void root.send('Target.setDiscoverTargets', { discover: true }).catch(() => undefined);
@@ -867,6 +867,7 @@ async function watchQuit(main: MainProcess, withinMs: number): Promise<void> {
   await answerWithin(main.evaluate(({ app, BrowserWindow }) => {
     const quitting = Symbol.for('e2e.quitting');
     const state = globalThis as { [quitting]?: boolean };
+    state[quitting] = false;
     const veto = (event: { readonly defaultPrevented: boolean }): void => {
       // Later listeners can prevent the same event.
       queueMicrotask(() => { if (event.defaultPrevented) state[quitting] = false; });
@@ -886,6 +887,18 @@ async function watchQuit(main: MainProcess, withinMs: number): Promise<void> {
     for (const window of BrowserWindow.getAllWindows()) watch(window);
     app.on('browser-window-created', (_event, window) => watch(window));
   }, undefined), withinMs);
+}
+
+/**
+ * Whether the app stays open as one of its windows closes, as its main
+ * process says: `app.quit()` destroys every window's target before the
+ * process exits. An app that cannot say, as one that opened no inspector,
+ * already quit, or whose quit is not watched, is taken to be quitting.
+ */
+async function staysOpen(app: RunningApp): Promise<boolean> {
+  const main = await answerWithin(app.main, ANSWER_MS);
+  if (main === undefined) return false;
+  return (await answerWithin(main.evaluate(() => Reflect.get(globalThis, Symbol.for('e2e.quitting')) === false, undefined), ANSWER_MS)) === true;
 }
 
 /**

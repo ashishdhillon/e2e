@@ -7,13 +7,15 @@ import { HeldInput, Keyboard } from '../../src/cdp/input.ts';
 import { PageTarget } from '../../src/page.ts';
 import type { AppWindow } from '../../src/windows.ts';
 
-/** A window whose page answers each key event when the test lets it. */
-function slowWindow(): { readonly window: AppWindow; readonly events: string[]; answer(): void } {
+/** A window whose page answers each key event when the test lets it, and fails each one `fails` picks at once. */
+function slowWindow(fails: (event: string) => boolean = () => false): { readonly window: AppWindow; readonly events: string[]; answer(): void } {
   const events: string[] = [];
   const waiting: (() => void)[] = [];
   const session = {
     send: (_method: string, params: { readonly type: string; readonly key: string }) => {
-      events.push(`${params.type} ${params.key}`);
+      const event = `${params.type} ${params.key}`;
+      events.push(event);
+      if (fails(event)) return Promise.reject(new Error(`the app failed ${event}`));
       return new Promise<object>((resolve) => void waiting.push(() => resolve({})));
     },
   } as unknown as Session;
@@ -32,6 +34,24 @@ describe('withModifiers', () => {
     await withModifiers(new Budget(operation(new AbortController().signal), 'press'), window, ['Control', 'Shift'], () => window.page.keyboard.press('Enter'));
     clearInterval(answering);
     expect(events).toEqual(['rawKeyDown Control', 'rawKeyDown Shift', 'rawKeyDown Enter', 'keyUp Enter', 'keyUp Shift', 'keyUp Control']);
+  });
+
+  it('releases every modifier when one does not come up, last first, and fails with that release', async () => {
+    const { window, events, answer } = slowWindow((event) => event === 'keyUp Shift');
+    const answering = setInterval(answer, 1);
+    const pressed = withModifiers(new Budget(operation(new AbortController().signal), 'press'), window, ['Control', 'Shift'], () => window.page.keyboard.press('Enter'));
+    await expect(pressed).rejects.toThrow('the app failed keyUp Shift');
+    clearInterval(answering);
+    expect(events).toEqual(['rawKeyDown Control', 'rawKeyDown Shift', 'rawKeyDown Enter', 'keyUp Enter', 'keyUp Shift', 'keyUp Control']);
+  });
+
+  it('fails with the input\'s error when both the input and a release fail', async () => {
+    const { window, events, answer } = slowWindow((event) => event === 'keyUp Shift');
+    const answering = setInterval(answer, 1);
+    const pressed = withModifiers(new Budget(operation(new AbortController().signal), 'click'), window, ['Shift'], () => Promise.reject(new Error('the click failed')));
+    await expect(pressed).rejects.toThrow('the click failed');
+    clearInterval(answering);
+    expect(events).toEqual(['rawKeyDown Shift', 'keyUp Shift']);
   });
 
   it('leaves a modifier the test already holds held, and releases only its own', async () => {
