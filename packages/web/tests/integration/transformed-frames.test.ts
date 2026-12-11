@@ -1,0 +1,143 @@
+/** Elements in an iframe a CSS transform draws, through the public `launch(web())` API. */
+import { createServer } from 'node:http';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { launch, prepare, type PreparedEngine } from '@e2e-dev/core';
+import type { SemanticNode } from '@e2e-dev/core/engine';
+import { web } from '../../src/index.ts';
+import { appAt, call, openHandle, startWorker } from '../helpers/harness.ts';
+
+/** Two 100 by 40 buttons side by side, each recording a click on it in `window.clicked`. */
+const FRAME_DOCUMENT = "<style>body{margin:0}button{display:block;float:left;width:100px;height:40px;margin:0;border:0}</style><button onclick='parent.clicked.push(this.textContent)'>Left</button><button onclick='parent.clicked.push(this.textContent)'>Right</button>";
+
+/** The first node in `tree` named `name`, depth first. */
+function named(tree: SemanticNode, name: string): SemanticNode | undefined {
+  if (tree.name === name) return tree;
+  for (const child of tree.children ?? []) {
+    const found = named(child, name);
+    if (found !== undefined) return found;
+  }
+  return undefined;
+}
+
+/** A page with the two buttons in a 200 by 40 iframe styled by `style`, laid out at 50, 50, and placed in the page by `wrap`. */
+function framed(style: string, wrap = (iframe: string) => iframe): string {
+  return `<!doctype html><style>body{margin:0}</style><script>window.clicked = []</script>${wrap(`<iframe style="display:block;border:0;width:200px;height:40px;margin:50px;${style}" srcdoc="${FRAME_DOCUMENT}"></iframe>`)}`;
+}
+
+const ROUTES: Readonly<Record<string, string>> = {
+  '/moved': framed('transform:translate(30px, 20px)'),
+  '/mirrored': framed('transform:scaleX(-1)'),
+  '/turned': framed('transform:rotate(180deg)'),
+  '/scaled': framed('transform:scale(2);transform-origin:0 0'),
+  '/pushed': framed('translate:0 0 100px', (iframe) => `<div style="display:flow-root;perspective:200px;perspective-origin:0 0">${iframe}</div>`),
+  '/unchanged': framed('scale:1;rotate:0deg'),
+  '/in-inline': framed('', (iframe) => `<span style="transform:scale(2)">${iframe}</span>`),
+  '/in-contents': framed('', (iframe) => `<div style="display:contents;transform:scale(2)">${iframe}</div>`),
+  '/in-dialog': framed('', (iframe) => `<div style="transform:scale(2)"><dialog style="margin:0;padding:0;border:0;width:300px;height:140px">${iframe}</dialog></div><script>document.querySelector('dialog').showModal()</script>`),
+  '/offset-calc': framed('translate:calc(10% + 2px) 3px'),
+  '/fractional': framed('width:33.3333%'),
+  '/preserved': framed('transform:rotateY(60deg)', (iframe) => `<div style="perspective:200px;perspective-origin:0 0"><div style="transform-style:preserve-3d">${iframe}</div></div>`),
+  '/flat-perspective': framed('transform:perspective(200px)'),
+  '/transform-preserved': framed('transform:rotateY(60deg)', (iframe) => `<div style="transform:perspective(200px);transform-style:preserve-3d">${iframe}</div>`),
+  '/turned-twice': framed('transform:rotateY(60deg)', (iframe) => `<div style="width:300px;transform:rotateY(60deg);transform-style:preserve-3d">${iframe}</div>`),
+  '/flattened-twice': framed('transform:rotateY(60deg)', (iframe) => `<div style="width:300px;transform:rotateY(60deg);transform-style:preserve-3d;opacity:.5">${iframe}</div>`),
+  '/clipped-flattened': framed('transform:rotateY(-120deg)', (iframe) => `<div style="position:absolute;left:0;top:0;width:300px;transform:rotateY(60deg);transform-style:preserve-3d;clip:rect(0px,300px,140px,0px)">${iframe}</div>`),
+  '/static-clipped': framed('transform:rotateY(-120deg)', (iframe) => `<div style="width:300px;transform:rotateY(60deg);transform-style:preserve-3d;clip:rect(0px,300px,140px,0px)">${iframe}</div>`),
+  '/flattened': framed('transform:rotateY(-120deg)', (iframe) => `<div style="width:300px;transform:rotateY(60deg);transform-style:preserve-3d;opacity:.5">${iframe}</div>`),
+  '/barely-widened': `<!doctype html><style>body{margin:0}</style><script>window.clicked = []</script><iframe style="display:block;border:0;width:2000px;height:40px;transform-origin:0 0;transform:scaleX(1.0005)" srcdoc="<style>body{margin:0}button{display:block;width:2000px;height:40px;margin:0;border:0}</style><button>Left</button>"></iframe>`,
+  '/barely-narrowed': `<!doctype html><style>body{margin:0}</style><script>window.clicked = []</script><iframe style="display:block;border:0;width:1000px;height:40px;transform-origin:0 0;transform:scaleX(0.9992)" srcdoc="<style>body{margin:0}button{display:block;width:1000px;height:40px;margin:0;border:0}</style><button>Left</button>"></iframe>`,
+  '/dialog-tilted': framed('', (iframe) => `<div style="perspective:250px"><dialog style="margin:0;padding:0;border:0;width:300px;height:140px;transform:rotateY(20deg)">${iframe}</dialog></div><script>document.querySelector('dialog').showModal()</script>`),
+};
+
+describe('an iframe a CSS transform draws', () => {
+  const server = createServer((request, response) => {
+    const html = ROUTES[request.url ?? '/'];
+    response.writeHead(html === undefined ? 404 : 200, { 'content-type': 'text/html' });
+    response.end(html ?? 'not found');
+  });
+
+  let url = '';
+  let prepared: PreparedEngine<ReturnType<typeof web>>;
+
+  beforeAll(async () => {
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    if (address === null || typeof address === 'string') throw new Error('test server has no port');
+    url = `http://127.0.0.1:${address.port}`;
+    prepared = prepare(web(), { app: { url } });
+  });
+
+  afterAll(async () => {
+    await prepared?.dispose();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+
+  it('taps a position in an element of a frame a transform only moves', async () => {
+    await using session = await launch(prepared);
+    await session.screen.navigate('/moved');
+    await session.screen.frameLocator('iframe').getByRole('button', 'Left').tap({ position: { x: 10, y: 10 } });
+    expect(await session.screen.evaluate<string[]>('window.clicked')).toEqual(['Left']);
+  });
+
+  it.each(['/scaled', '/pushed', '/offset-calc', '/dialog-tilted', '/flat-perspective'])('taps a position in an element of a frame %s, where the element shows', async (route) => {
+    await using session = await launch(prepared);
+    await session.screen.navigate(route);
+    await session.screen.frameLocator('iframe').getByRole('button', 'Right').tap({ position: { x: 10, y: 10 } });
+    expect(await session.screen.evaluate<string[]>('window.clicked')).toEqual(['Right']);
+  });
+
+  it.each(['/mirrored', '/turned', '/preserved', '/transform-preserved', '/turned-twice', '/flattened', '/clipped-flattened'])('refuses a tap at a position in an element of a frame %s, where no box says where the element shows', async (route) => {
+    await using session = await launch(prepared);
+    await session.screen.navigate(route);
+    const left = session.screen.frameLocator('iframe').getByRole('button', 'Left');
+    await expect(left.tap({ position: { x: 10, y: 10 }, timeout: 1000 })).rejects.toMatchObject({ code: 'LOCATOR_NOT_FOUND' });
+    expect(await left.boundingBox()).toBeNull();
+    expect(await session.screen.evaluate<string[]>('window.clicked')).toEqual([]);
+    // The element is still there to tap without a position.
+    await left.tap();
+    expect(await session.screen.evaluate<string[]>('window.clicked')).toEqual(['Left']);
+  });
+
+  it('shows the agent the box of an element in a frame where it shows, a scale of a hair included, and none in one a transform mirrors or turns', async () => {
+    const { worker } = await startWorker(web({}), { app: appAt(url) });
+    const opened = await openHandle(worker);
+    try {
+      const boxes: Record<string, SemanticNode['rect']> = {};
+      for (const route of Object.keys(ROUTES)) {
+        await opened.handle.navigate({ url: `${url}${route}` }, call());
+        await expect.poll(async () => named((await opened.handle.observe({}, call())).root, 'Left')).toBeDefined();
+        boxes[route] = named((await opened.handle.observe({}, call())).root, 'Left')?.rect;
+      }
+      expect(boxes).toEqual({
+        '/moved': { x: 80, y: 70, width: 100, height: 40 },
+        '/mirrored': undefined,
+        '/turned': undefined,
+        '/scaled': { x: 50, y: 50, width: 200, height: 80 },
+        '/pushed': { x: 100, y: 100, width: 200, height: 80 },
+        '/unchanged': { x: 50, y: 50, width: 100, height: 40 },
+        '/in-inline': { x: 50, y: 50, width: 100, height: 40 },
+        '/in-contents': { x: 50, y: 50, width: 100, height: 40 },
+        '/in-dialog': { x: 50, y: 50, width: 100, height: 40 },
+        '/offset-calc': { x: 72, y: 53, width: 100, height: 40 },
+        '/fractional': { x: 50, y: 50, width: 100, height: 40 },
+        '/preserved': undefined,
+        '/flat-perspective': { x: 50, y: 50, width: 100, height: 40 },
+        '/transform-preserved': undefined,
+        '/turned-twice': undefined,
+        '/flattened': undefined,
+        '/clipped-flattened': undefined,
+        // `clip` applies to a positioned box only: the two turns compose to rotateY(-60deg), which narrows the frame by half.
+        '/static-clipped': { x: expect.closeTo(100, 3), y: 50, width: expect.closeTo(50, 3), height: 40 },
+        // Opacity flattens the wrapper, so each turn narrows the frame by cos 60deg about the middle both share.
+        '/flattened-twice': { x: expect.closeTo(125, 3), y: 50, width: expect.closeTo(25, 3), height: 40 },
+        '/barely-widened': { x: 0, y: 0, width: expect.closeTo(2001, 2), height: 40 },
+        '/barely-narrowed': { x: 0, y: 0, width: expect.closeTo(999.2, 2), height: 40 },
+        // Drawn without the perspective above it, the dialog's turn only narrows it: by cos 20deg about its middle.
+        '/dialog-tilted': { x: expect.closeTo(150 - 100 * Math.cos(Math.PI / 9), 3), y: 50, width: expect.closeTo(100 * Math.cos(Math.PI / 9), 3), height: 40 },
+      });
+    } finally {
+      await opened.close();
+      await worker.dispose({ signal: AbortSignal.timeout(30_000) });
+    }
+  });
+});

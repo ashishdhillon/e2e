@@ -22,7 +22,14 @@ import { CaptureScope } from './capture-scope.ts';
 import { checkReaderPage, readDocument } from './document-reader.ts';
 import { ElementList } from './element-list.ts';
 import { hasReadableDocument } from './frame-document.ts';
+import { frameScale, scaledChild } from './frame-transform.ts';
 import type { ListedTarget } from './refs.ts';
+
+/** The tree with no boxes: a document drawn where no box placed through its frame's layout, or a scale of it, says. */
+function withoutBoxes(node: SemanticNode): SemanticNode {
+  const { rect: _rect, origin: _origin, children, ...rest } = node;
+  return { ...rest, ...(children === undefined ? {} : { children: children.map(withoutBoxes) }) };
+}
 
 /**
  * The id of every observation's root: the main document's element under one
@@ -243,7 +250,9 @@ async function captureInto(
       truncated = true;
       continue;
     }
-    frameChildren.set(index, { tree: child.tree, inset });
+    // A frame a transform scales draws its document's boxes scaled; one it turns or mirrors draws them where no box says: none is given.
+    const scale = await scope.read(() => element.evaluate(frameScale));
+    frameChildren.set(index, scale === null ? { tree: withoutBoxes(child.tree), inset } : scaledChild({ tree: child.tree, inset }, scale));
     nodeCount += child.nodeCount;
     truncated ||= child.truncated;
   }

@@ -49,8 +49,8 @@ export function assembleTree(nodes: readonly RawObservedNode[], ids: readonly st
       // clipped to it, every box in the tree is in the top-level viewport's CSS
       // pixels, the space the screenshot and a point tap share, and a child that
       // overflows its frame cannot claim a point over the page around it. A
-      // frame under a CSS transform is not unwound: its boxes are where the
-      // untransformed frame would put them.
+      // frame under a CSS transform is placed before assembly: the web engine
+      // scales its tree and inset, or drops their boxes when no scale fits.
       children.unshift(placeInFrame(tree, contentBox({ border: raw.rect, inset: embedded.inset })));
     } else if (embedded !== undefined) {
       // An iframe with no box (display: none) still holds its document, every node of it hidden and nowhere on screen.

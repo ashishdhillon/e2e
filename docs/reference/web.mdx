@@ -672,6 +672,16 @@ for its steps:
 - An `agent.act` whose only change is in that frame never records a
   [replay](/cache#when-a-recording-is-written).
 
+An element in a frame that a CSS transform rotates, mirrors, skews, or
+tilts in 3D, on the frame or on an element around it, has no box. Its
+locators still act on it, but `tap({ position })` and `locator.screenshot()`
+fail with `LOCATOR_NOT_FOUND`, `boundingBox()` returns `null`, and the
+agent's semantic tree shows it with no box. A
+frame that a transform only moves or scales keeps its boxes where it is
+drawn. A transform the browser does not draw, such as one on a
+`display: contents` element, or on an element around a modal dialog that
+holds the frame, changes nothing.
+
 ```ts
 export interface FrameScreen extends ScreenQueries {
   locator(selector: string): Locator;

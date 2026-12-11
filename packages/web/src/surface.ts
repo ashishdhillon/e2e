@@ -75,6 +75,7 @@ import { captureObservation } from './observation-capture.ts';
 import { maskOptions, secureFieldMasks } from './observe.ts';
 import { clipOutsidePage, regionOptions } from './screenshot-region.ts';
 import { SHOWN_SELECTOR } from './shown-selector.ts';
+import { frameScale, scaleRect, type FrameScale } from './frame-transform.ts';
 import { withHiddenCaret } from './screenshot-caret.ts';
 import { readThroughNavigation } from './navigation-reads.ts';
 import { measureViewportIntersection } from './viewport-measure.ts';
@@ -942,7 +943,9 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
       const id = refs.storeLocated(
         pinned === undefined ? { kind: 'locator', locator } : { kind: 'element', element: pinned },
       );
-      return locatedNode({ id, revision: '' }, raw, frame.box);
+      const { scale } = frame;
+      const drawn = scale === undefined ? raw : { ...raw, rect: raw.rect === null ? null : scaleRect(raw.rect, scale), origin: raw.origin === null ? null : { x: raw.origin.x * scale.x, y: raw.origin.y * scale.y } };
+      return locatedNode({ id, revision: '' }, drawn, frame.box);
     });
   }
 
@@ -1080,12 +1083,14 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
    * the innermost frame's content box in the top-level viewport, where its
    * document's viewport starts, with the box of every frame around it, each
    * of which clips what shows of the ones inside (undefined for an expression
-   * in the main document, null for a frame with no box), and
+   * in the main document, null for a frame with no box, or one a transform on
+   * a frame of the chain turns or mirrors, which draws it elsewhere), the
+   * scale the frames of the chain draw its document at, and
    * whether a frame along the chain is hidden: a frame element's own `hidden`
    * state, read in the document around it, so a cross-origin frame reads too.
    * Every node in a hidden frame is hidden, and so are the frames under it.
    */
-  private async frameOf(page: Page, expression: LocatorExpression): Promise<{ box: LocatedFrame; hidden: boolean }> {
+  private async frameOf(page: Page, expression: LocatorExpression): Promise<{ box: LocatedFrame; scale?: FrameScale; hidden: boolean }> {
     let scope: Page | FrameLocator = page;
     const elements: Locator[] = [];
     let hidden = false;
@@ -1117,7 +1122,15 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
   private async frameGeometry(elements: readonly MeasurableFrame[], hidden: boolean): Promise<{ box: LocatedFrame; hidden: boolean }> {
     if (elements.length === 0) return { box: undefined, hidden };
     try {
-      const boxes = await Promise.all(elements.map(async (element) => {
+      const scales: FrameScale[] = [];
+      let scale: FrameScale = { x: 1, y: 1 };
+      for (const each of elements) {
+        const own = await each.evaluate(frameScale);
+        if (own === null) return { box: null, hidden };
+        scale = { x: scale.x * own.x, y: scale.y * own.y };
+        scales.push(scale);
+      }
+      const boxes = await Promise.all(elements.map(async (element, index) => {
         const border = await element.boundingBox();
         if (border === null) return null;
         const inset = await element.evaluate(readSemanticsFunction<{ kind: 'frameInset' }>, {
@@ -1125,13 +1138,13 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
           secureFieldSelector: SECURE_FIELD_SELECTOR,
           mode: { kind: 'frameInset' as const },
         });
-        return { border, inset };
+        return { border, inset: scaleRect(inset, scales[index] ?? scale) };
       }));
       const boxed = boxes.filter((box) => box !== null);
       const innermost = boxed.at(-1);
       // A frame with no box shows nothing of the frames inside it.
       if (innermost === undefined || boxed.length !== boxes.length) return { box: null, hidden };
-      return { box: { ...innermost, ancestors: boxed.slice(0, -1) }, hidden };
+      return { box: { ...innermost, ancestors: boxed.slice(0, -1) }, scale, hidden };
     } catch (cause) {
       throw translatePwError(cause, 'frame resolution');
     }
