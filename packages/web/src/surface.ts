@@ -53,7 +53,7 @@ import {
 } from '@e2e-dev/core/engine';
 import type { AppOpenOptions } from '@e2e-dev/core';
 import { unreachableReason } from '@e2e-dev/dom';
-import { classifyActionError, classifyInputError, dispatchLocatorAction, dispatchPointerAction } from './actions.ts';
+import { classifyActionError, classifyInputError, closedByChange, dispatchLocatorAction, dispatchPointerAction } from './actions.ts';
 import { BrowserConnection, isBrowserName, type BrowserName } from './browser-connection.ts';
 import { grantedPermissions, grantPermissions } from './permissions.ts';
 import { pressCharacter, pressCharacterOn, requireCharacterPress } from './press-character.ts';
@@ -976,8 +976,10 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
           if (character === undefined) await dispatchLocatorAction(target, action, currentOperation, (other) => refs.lookup(other));
           else await pressCharacterOn(target, page, character, currentOperation, tab.checkpoint(currentOperation.signal, action.kind));
         } catch (cause) {
-          // The input went out and its own tab closed: closing was what it did.
-          if (dispatchedInput(cause) && tab.closed()) return;
+          // The input went out and its own tab closed: closing was what it did. A check or uncheck counts only when
+          // its box reported the wanted state, since a click its log names performed can have changed nothing.
+          const sent = action.kind === 'check' || action.kind === 'uncheck' ? closedByChange(cause) : dispatchedInput(cause);
+          if (sent && tab.closed()) return;
           throw cause;
         }
       }),

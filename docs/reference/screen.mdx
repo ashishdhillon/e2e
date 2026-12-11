@@ -1233,6 +1233,20 @@ On the web engine, a checkbox or radio hidden under its own label (as in
 Element Plus) is clicked through that label. Anything else on top of the
 point the click lands on still fails `ACTION_FAILED`.
 
+On the web engine, `check()` and `uncheck()` on a native checkbox, directly or
+through its `<label>`, and `check()` on a native radio succeed when changing
+the control closes its own popup tab and the control ends in the wanted state
+after the app's `change` handlers run. They fail with `ACTION_FAILED` if the
+click is cancelled, a `change` handler sets the control back, or a `change`
+handler stops the event from propagating and closes the tab even if the control
+ends in the wanted state. Custom checkable controls with `role="checkbox"`, `role="switch"`,
+or `role="radio"` that close their tab also fail with `ACTION_FAILED`.
+Reverting the control and closing the tab can still pass if the revert runs in
+a later task, or in a `change` listener added while that `change` event is
+running, such as from `onchange` or an ancestor's `change` handler. A `change`
+listener added earlier, including from a `click` handler, is caught and fails
+with `ACTION_FAILED`.
+
 #### `uncheck`
 
 ```ts
