@@ -59,6 +59,21 @@ describe('Android state capture and restore', () => {
     expect(mock.calls.filter((c) => c.includes('rm -rf')).length).toBe(clearsBeforeEnd + 1);
   });
 
+  it('clears partial app data at close when extraction fails after the initial wipe', async () => {
+    const { runner, calls } = createAndroidRunner();
+    const appId = 'com.example.app';
+    const target = await bootStateHarness({
+      platform: 'android', bundleId: appId,
+      runner: { ...runner, execWithStdin: async () => ({ exitCode: 1, stdout: '', stderr: 'extraction failed' }) },
+    });
+    const data = await makeTar([{ name: 'files/token', content: 'credentials' }]);
+    const state = await packMobileStateBlob({ platform: 'android', appId }, [{ path: 'data.tar', data }]);
+    await expect(target.handle.storage!.set(state, stateCall())).rejects.toThrow('could not restore Android app data');
+    expect(calls.filter((call) => call.includes('rm -rf'))).toHaveLength(1);
+    await endAttempt(target);
+    expect(calls.filter((call) => call.includes('rm -rf'))).toHaveLength(2);
+  });
+
   it('supports direct root and su 0 with cd || exit 1 guards, chown, and restorecon', async () => {
     const sampleTar = await makeTar([{ name: 'files/session.json', content: '{"ok":true}' }]);
     for (const access of ['root', 'su-root'] as const) {
@@ -110,7 +125,8 @@ describe('Android state capture and restore', () => {
     await expect(hNoAccess.handle.storage!.get(stateCall())).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
 
     const secret = 'SUPER_SECRET_SESSION_TOKEN_999';
-    const hCorrupt = await bootStateHarness({ platform: 'android', bundleId: 'com.example.app', runner: createAndroidRunner({ captureStdout: Buffer.from(`not-a-tar ${secret}`) }).runner });
+    const corrupt = createAndroidRunner({ captureStdout: Buffer.from(`not-a-tar ${secret}`) });
+    const hCorrupt = await bootStateHarness({ platform: 'android', bundleId: 'com.example.app', runner: corrupt.runner });
     await expect(hCorrupt.handle.storage!.get(stateCall())).rejects.toMatchObject({ code: 'ENGINE_FAILURE', message: expect.not.stringContaining(secret) });
 
     const badRestore: EngineStorageData = await packMobileStateBlob(
@@ -120,5 +136,7 @@ describe('Android state capture and restore', () => {
     await expect(hCorrupt.handle.storage!.set(badRestore, stateCall())).rejects.toMatchObject({
       code: 'INVALID_STATE', message: 'session state archive is invalid',
     });
+    await endAttempt(hCorrupt);
+    expect(corrupt.calls.filter((call) => call.includes('rm -rf'))).toHaveLength(1);
   });
 });

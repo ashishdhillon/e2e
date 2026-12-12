@@ -222,19 +222,17 @@ export async function importIosContainerPreferences(
   }
 }
 
-/** Delete stale domains before unpacking so failed deletes remain discoverable on retry. */
-export async function clearStaleIosPreferences(
+/** Delete every existing domain before unpacking removes the filenames needed to find them. */
+export async function clearIosContainerPreferences(
   udid: string,
   containerDir: string,
   primaryPlistName: string,
   runner: StateCommandRunner,
   options: CommandExecOptions,
-  capturedPlists?: ReadonlyMap<string, Buffer>,
 ): Promise<void> {
   const resolved = resolveSafeIosPrefsDir(containerDir);
   if (resolved === undefined) return;
   for (const staleName of listContainerPlists(containerDir, primaryPlistName)) {
-    if (capturedPlists?.has(staleName)) continue;
     const plistPath = path.join(resolved.prefsDir, staleName);
     if (!isSafeIosPlistFile(plistPath)) {
       throw invalidState(`iOS preference target "${staleName}" is not a regular file`);

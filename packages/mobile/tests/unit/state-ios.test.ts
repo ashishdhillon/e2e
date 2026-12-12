@@ -1,6 +1,7 @@
 /** Unit tests for local iOS simulator session state capture, restore, and cleanup. */
 
-import { chmodSync, existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { devNull } from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -178,6 +179,34 @@ describe('iOS simulator state capture and restore', () => {
     expect(readFileSync(keep, 'utf8')).toBe('untouched');
   });
 
+  it('evicts a replaced domain before import fails and clears partially restored files at close', async () => {
+    const sim = makeSimulatorLayout('UDID-1', 'APP-1');
+    const suite = 'secondary.plist';
+    const defaults = new Map([[suite, 'old credentials']]);
+    writeFileSync(path.join(sim.dataDir, 'Library', 'Preferences', suite), 'old credentials');
+    const { runner } = createIosRunner(new Map([['UDID-1', { ...sim, defaults }]]));
+    const appId = 'com.example.app';
+    const target = await bootStateHarness({
+      platform: 'ios', bundleId: appId,
+      runner: {
+        ...runner,
+        execWithStdin: async (file, args, stdin, options) => args.includes('import')
+          ? { exitCode: 1, stdout: '', stderr: 'import failed' }
+          : runner.execWithStdin(file, args, stdin, options),
+      },
+    });
+    const state = await packMobileStateBlob({ platform: 'ios', appId }, [
+      { path: 'container.tar', data: await makeTar([{ name: 'Documents/token', content: 'new credentials' }]) },
+      { path: `preferences/${suite}`, data: Buffer.from('<plist><dict><key>signedIn</key><true/></dict></plist>') },
+    ]);
+    await expect(target.handle.storage!.set(state, stateCall())).rejects.toThrow('could not restore iOS preferences');
+    expect(defaults.has(suite)).toBe(false);
+    const token = path.join(sim.dataDir, 'Documents', 'token');
+    expect(readFileSync(token, 'utf8')).toBe('new credentials');
+    await endAttempt(target);
+    expect(existsSync(token)).toBe(false);
+  });
+
   it('clears destination App Groups, resets keychain, and deletes stale preferences when restoring an empty snapshot', async () => {
     const groupId = 'group.com.example.shared';
     const simA = makeSimulatorLayout('UDID-A', 'APP-A');
@@ -308,7 +337,7 @@ describe('iOS simulator state capture and restore', () => {
     const source = path.join(directory, 'live.db');
     writeFileSync(source, makeFakeSqlite('wal'));
     const marker = path.join(directory, 'staging-path');
-    writeFileSync(path.join(directory, 'sqlite3'), '#!/bin/sh\n[ "$2" = -cmd ] || exit 1\npwd > "$MARKER"\n/bin/cp "$1" "${4#.backup }"\n', { mode: 0o700 });
+    writeFileSync(path.join(directory, 'sqlite3'), '#!/bin/sh\n[ "$3" = -cmd ] || exit 1\npwd > "$MARKER"\n/bin/cp "$5" "${6#.backup }"\n', { mode: 0o700 });
     const options = { env: { PATH: directory, MARKER: marker }, signal: new AbortController().signal };
     await expect(defaultStateCommandRunner.backupSqlite(source, options)).rejects.toThrow(/DELETE journal mode/);
     const stagingPath = readFileSync(marker, 'utf8').trim();
@@ -324,6 +353,11 @@ describe('iOS simulator state capture and restore', () => {
 
     const srcDir = makeTempDir('e2e-sqlite-wal-src-');
     const dstDir = makeTempDir('e2e-sqlite-wal-dst-');
+    const config = makeTempDir('e2e-sqlite-config-');
+    const init = '.headers on\n.mode column\n.timer on\n';
+    mkdirSync(path.join(config, 'sqlite3'));
+    writeFileSync(path.join(config, '.sqliterc'), init);
+    writeFileSync(path.join(config, 'sqlite3', 'sqliterc'), init);
     const srcDb = path.join(srcDir, 'live.db');
     const writer = new DatabaseSync(srcDb);
     let backup: Buffer | undefined;
@@ -332,7 +366,9 @@ describe('iOS simulator state capture and restore', () => {
       expect(readFileSync(srcDb).includes('wal-only')).toBe(false);
       expect(readFileSync(`${srcDb}-wal`).includes('wal-only')).toBe(true);
       chmodSync(srcDir, 0o555);
-      backup = await defaultStateCommandRunner.backupSqlite(srcDb, execOptions);
+      backup = await defaultStateCommandRunner.backupSqlite(srcDb, {
+        ...execOptions, env: { ...process.env, HOME: config, XDG_CONFIG_HOME: config },
+      });
     } finally {
       chmodSync(srcDir, 0o700);
       writer.close();
@@ -345,7 +381,7 @@ describe('iOS simulator state capture and restore', () => {
     writeFileSync(restoredDb, backup!);
     const readOnly = await defaultStateCommandRunner.execText(
       'sqlite3',
-      [`file:${restoredDb}?mode=ro`, 'SELECT v FROM items;'],
+      ['-init', devNull, `file:${restoredDb}?mode=ro`, 'SELECT v FROM items;'],
       execOptions,
     );
     expect(readOnly.exitCode).toBe(0);

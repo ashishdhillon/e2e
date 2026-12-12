@@ -46,11 +46,8 @@ export interface PackDirectoryOptions {
 export interface ValidateTarOptions {
   readonly protectedPaths?: ReadonlySet<string>;
   readonly requireDirs?: ReadonlySet<string>;
-  readonly requireWritableDirectories?: boolean;
-  readonly caseInsensitive?: boolean;
+  readonly extractor?: 'node-tar' | 'toybox';
   readonly maxUncompressedBytes?: number;
-  /** Maximum symlink target byte length (100 for Android Toybox ustar compatibility). */
-  readonly maxSymlinkTargetBytes?: number;
 }
 
 /** Options for extracting a validated tar archive into an existing container directory. */
@@ -96,11 +93,22 @@ function isSafeRelativePath(relPath: string): boolean {
   return !relPath.split('/').some((seg) => seg === '' || seg === '.' || seg === '..');
 }
 
-function isInternalSymlink(entryRelPath: string, target: string, protectedKeys: ReadonlySet<string>, caseInsensitive: boolean): boolean {
-  if (target.length === 0 || target.includes('\0') || target.includes('\\') || target.startsWith('/')) return false;
-  const resolved = path.posix.normalize(path.posix.join(path.posix.dirname(entryRelPath), target));
-  if (resolved === '.' || resolved === '..' || resolved.startsWith('../') || resolved.startsWith('/')) return false;
-  return !matchesPrefix(resolved, protectedKeys, caseInsensitive);
+/** Resolve a link inside the container using the destination extractor's path rules. */
+function internalSymlinkTarget(
+  entryRelPath: string,
+  target: string,
+  protectedKeys: ReadonlySet<string>,
+  extractor: 'node-tar' | 'toybox',
+): string | undefined {
+  if (target.length === 0 || target.includes('\0') || target.includes('\\') || target.startsWith('/')) return undefined;
+  if (extractor === 'node-tar') {
+    const parts = target.split('/');
+    const firstName = parts.findIndex((part) => part !== '..' && part !== '.' && part !== '');
+    if (firstName !== -1 && parts.includes('..', firstName)) return undefined;
+  }
+  const resolved = path.posix.join(path.posix.dirname(entryRelPath), target);
+  if (resolved === '.' || resolved === '..' || resolved.startsWith('../') || resolved.startsWith('/')) return undefined;
+  return matchesPrefix(resolved, protectedKeys, extractor === 'node-tar') ? undefined : resolved;
 }
 
 function lstatOrUndefined(filePath: string): Stats | undefined {
@@ -166,6 +174,7 @@ export async function packDirectory(rootDir: string, options: PackDirectoryOptio
 
   const syntheticEntries: WriteEntry[] = [];
   const skipDiskPaths = new Set<string>();
+  const symlinkKeys = new Set<string>();
   const seenHardLinkInodes = new Set<string>();
   let accountedBytes = 0;
 
@@ -186,7 +195,11 @@ export async function packDirectory(rootDir: string, options: PackDirectoryOptio
       // Re-stat without following symlinks immediately before descent/read so an entry swapped
       // during an earlier awaited SQLite backup cannot pull external host files into the archive.
       const freshStat = lstatOrUndefined(abs);
-      if (freshStat === undefined || freshStat.isSymbolicLink()) continue;
+      if (freshStat === undefined) continue;
+      if (freshStat.isSymbolicLink()) {
+        symlinkKeys.add(normalizeKey(rel, true));
+        continue;
+      }
       if (freshStat.isDirectory()) {
         try {
           const canonicalChild = realpathSync.native(abs);
@@ -292,7 +305,8 @@ export async function packDirectory(rootDir: string, options: PackDirectoryOptio
         if ('isSymbolicLink' in stat && typeof stat.isSymbolicLink === 'function' && stat.isSymbolicLink()) {
           try {
             const target = readlinkSync(path.join(canonicalRoot, rel));
-            return isInternalSymlink(rel, target, excludeKeys, true);
+            const resolved = internalSymlinkTarget(rel, target, excludeKeys, 'node-tar');
+            return resolved !== undefined && !matchesPrefix(resolved, symlinkKeys, true);
           } catch {
             return false;
           }
@@ -319,7 +333,10 @@ export async function packDirectory(rootDir: string, options: PackDirectoryOptio
 export async function validateTarBuffer(tarBuffer: Buffer, options: ValidateTarOptions = {}): Promise<Buffer> {
   if (tarBuffer.length === 0) return tarBuffer;
   assertRawTar(tarBuffer);
-  const caseInsensitive = options.caseInsensitive ?? true;
+  const extractor = options.extractor ?? 'node-tar';
+  const caseInsensitive = extractor === 'node-tar';
+  const symlinkKeys = new Set<string>();
+  const symlinkTargets: string[] = [];
   const protectedKeys = buildKeySet(options.protectedPaths, caseInsensitive);
   const requireDirKeys = buildKeySet(options.requireDirs, caseInsensitive);
   const maxUncompressed = options.maxUncompressedBytes ?? MAX_STATE_UNCOMPRESSED_BYTES;
@@ -342,20 +359,22 @@ export async function validateTarBuffer(tarBuffer: Buffer, options: ValidateTarO
         throw invalidState('session state archive attempts to write a protected container path');
       }
       if (requireDirKeys.has(normalizeKey(rel, caseInsensitive)) && entry.type !== 'Directory') {
-        throw invalidState(`session state archive must not replace required directory "${rel}"`);
+        throw invalidState('session state archive must not replace required directory');
       }
-      if (options.requireWritableDirectories && entry.type === 'Directory' && ((entry.mode ?? 0) & 0o300) !== 0o300) {
-        throw invalidState(`Android session state directory "${rel}" must be writable and searchable by the app`);
+      if (extractor === 'toybox' && entry.type === 'Directory' && ((entry.mode ?? 0) & 0o300) !== 0o300) {
+        throw invalidState('Android session state directories must be writable and searchable by the app');
       }
       if (entry.type === 'SymbolicLink') {
         const target = entry.linkpath ?? '';
-        if (!isInternalSymlink(rel, target, protectedKeys, caseInsensitive)) {
-          throw invalidState('session state archive contains a symlink pointing outside the container');
+        const resolved = internalSymlinkTarget(rel, target, protectedKeys, extractor);
+        if (resolved === undefined) {
+          throw invalidState('session state archive contains an unsafe symlink');
         }
-        if (options.maxSymlinkTargetBytes !== undefined) {
-          if (Buffer.byteLength(rel, 'utf8') > options.maxSymlinkTargetBytes || Buffer.byteLength(target, 'utf8') > options.maxSymlinkTargetBytes) {
-            throw invalidState('session state archive symlink exceeds Android ustar length limit');
-          }
+        if (extractor === 'node-tar') {
+          symlinkKeys.add(normalizeKey(rel, true));
+          symlinkTargets.push(resolved);
+        } else if (Buffer.byteLength(rel) > TOYBOX_USTAR_MAX_BYTES || Buffer.byteLength(target) > TOYBOX_USTAR_MAX_BYTES) {
+          throw invalidState('session state archive symlink exceeds Android ustar length limit');
         }
       }
       totalBytes += entry.size;
@@ -367,6 +386,9 @@ export async function validateTarBuffer(tarBuffer: Buffer, options: ValidateTarO
   } catch (cause) {
     if (cause instanceof EngineError) throw cause;
     throw invalidState('session state archive is invalid');
+  }
+  if (symlinkTargets.some((target) => matchesPrefix(target, symlinkKeys, true))) {
+    throw invalidState('session state archive contains a symlink chain');
   }
   return tarBuffer;
 }
@@ -441,7 +463,7 @@ export async function canonicalizeAndroidTar(rawTar: Buffer): Promise<Buffer> {
     if (entry.type === 'SymbolicLink') {
       const target = entry.linkpath ?? '';
       if (
-        !isInternalSymlink(rel, target, protectedKeys, false) ||
+        internalSymlinkTarget(rel, target, protectedKeys, 'toybox') === undefined ||
         Buffer.byteLength(rel, 'utf8') > TOYBOX_USTAR_MAX_BYTES ||
         Buffer.byteLength(target, 'utf8') > TOYBOX_USTAR_MAX_BYTES
       ) {
@@ -475,8 +497,6 @@ export async function validateAndroidTar(tarBuffer: Buffer): Promise<Buffer> {
   if (tarBuffer.length === 0) return Buffer.alloc(0);
   return validateTarBuffer(tarBuffer, {
     protectedPaths: ANDROID_PROTECTED_PATHS,
-    caseInsensitive: false,
-    requireWritableDirectories: true,
-    maxSymlinkTargetBytes: TOYBOX_USTAR_MAX_BYTES,
+    extractor: 'toybox',
   });
 }

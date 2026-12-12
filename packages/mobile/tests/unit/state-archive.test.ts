@@ -1,6 +1,6 @@
 /** Unit tests for node-tar container packing/unpacking and Android tar validation. */
 
-import { chmodSync, existsSync, linkSync, lstatSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -60,6 +60,29 @@ describe('archive validation and extraction', () => {
     }
   });
 
+  it('drops links strict extraction cannot restore and rejects them in imported archives regardless of order', async () => {
+    const source = makeTempDir('e2e-link-source-');
+    mkdirSync(path.join(source, 'sub'));
+    writeFileSync(path.join(source, 'file'), 'ok');
+    symlinkSync('../file', path.join(source, 'sub', 'direct'));
+    symlinkSync('sub/direct', path.join(source, 'chain'));
+    symlinkSync('sub/../file', path.join(source, 'backtrack'));
+    const destination = makeTempDir('e2e-link-dest-');
+    await unpackDirectory(destination, await validateTarBuffer(await packDirectory(source)));
+    expect(readFileSync(path.join(destination, 'sub', 'direct'), 'utf8')).toBe('ok');
+    expect(lstatSync(path.join(destination, 'chain'), { throwIfNoEntry: false })).toBeUndefined();
+    expect(lstatSync(path.join(destination, 'backtrack'), { throwIfNoEntry: false })).toBeUndefined();
+
+    const links = [
+      { name: 'chain', type: 'symlink', linkname: 'sub/direct' },
+      { name: 'sub/direct', type: 'symlink', linkname: '../file' },
+    ] as const;
+    await expect(validateTarBuffer(await makeTar(links))).rejects.toThrow(/symlink chain/);
+    await expect(validateTarBuffer(await makeTar(links.toReversed()))).rejects.toThrow(/symlink chain/);
+    const backtrack = await makeTar([{ name: 'backtrack', type: 'symlink', linkname: 'sub/../file' }]);
+    await expect(validateTarBuffer(backtrack)).rejects.toThrow(/unsafe symlink/);
+  });
+
   it('does not follow symlinks in clearDirs and safely unpacks/clears read-only directories', async () => {
     const outsideDir = makeTempDir('e2e-outside-');
     writeFileSync(path.join(outsideDir, 'precious.txt'), 'do-not-delete');
@@ -93,7 +116,9 @@ describe('archive validation and extraction', () => {
       { name: './files/original', content: 'session' },
       { name: './files/alias', type: 'link', linkname: './files/original' },
     ]);
-    await expect(validateAndroidTar(raw)).rejects.toThrow(/writable/);
+    await expect(validateAndroidTar(raw)).rejects.toMatchObject({
+      code: 'INVALID_STATE', message: 'Android session state directories must be writable and searchable by the app',
+    });
     const destination = makeTempDir('e2e-android-extract-');
     await unpackDirectory(destination, await validateAndroidTar(await canonicalizeAndroidTar(raw)));
     const files = path.join(destination, 'files');

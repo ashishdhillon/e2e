@@ -306,8 +306,8 @@ session. When the personas don't need separate sessions,
 
 ## Two users in one test
 
-Use the `launch` fixture to add a second user with separate cookies,
-`screen`, and `agent`. List the second user's saved session in `sessions`
+Use the `launch` fixture to add a second user with a separate
+`screen` and `agent`. List the second user's saved session in `sessions`
 so its setup test runs first. Pass that session to `launch`.
 
 ```ts title="tests/review.e2e.ts"
@@ -325,6 +325,11 @@ test('a reviewer sees the comment', { session: 'author', sessions: ['reviewer'] 
   await expect(reviewer.screen.getByText('Ready for review')).toBeVisible();
 });
 ```
+
+- Browser contexts start signed out unless you pass `session` or `storage`.
+- On mobile, the new context takes another free device from the local pool.
+  Pass `session` to [restore app data](/reference/mobile#session-storage) on that
+  device. Without `session` or `storage`, it keeps the device's existing app data.
 
 The report lists the reviewer's steps and video under `reviewer`. The
 test closes both contexts automatically. See the [`launch` reference](/reference/context#launch)

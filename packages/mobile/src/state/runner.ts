@@ -6,7 +6,7 @@
 import { spawn } from 'node:child_process';
 import { closeSync, existsSync, mkdtempSync, openSync, rmSync } from 'node:fs';
 import { readFile, stat } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { devNull, tmpdir } from 'node:os';
 import path from 'node:path';
 import { EngineError } from '@e2e-dev/core/engine';
 import type { MobilePlatform } from '../options.ts';
@@ -83,7 +83,7 @@ export const defaultStateCommandRunner: StateCommandRunner = {
       closeSync(fd);
       const result = await spawnCollect(
         'sqlite3',
-        [path.resolve(dbPath), '-cmd', '.timeout 5000', '.backup backup.db'],
+        ['-init', devNull, '-cmd', '.timeout 5000', path.resolve(dbPath), '.backup backup.db'],
         undefined,
         { ...options, cwd: stagingDir },
       );
@@ -122,7 +122,7 @@ export const defaultStateCommandRunner: StateCommandRunner = {
       // to rollback journal mode (`DELETE`) lets restored apps open read-only on
       // first launch while keeping all committed WAL rows intact.
       if (data.length >= 20 && (data[18] === 2 || data[19] === 2)) {
-        const modeResult = await spawnCollect('sqlite3', [backupPath, 'PRAGMA journal_mode=DELETE;'], undefined, {
+        const modeResult = await spawnCollect('sqlite3', ['-init', devNull, backupPath, 'PRAGMA journal_mode=DELETE;'], undefined, {
           ...options,
           cwd: stagingDir,
         });
