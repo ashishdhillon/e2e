@@ -1,6 +1,6 @@
 /** Unit tests for local iOS simulator session state capture, restore, and cleanup. */
 
-import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -36,6 +36,7 @@ describe('iOS simulator state capture and restore', () => {
     writeFileSync(dbPath, makeFakeSqlite('base-page'));
     writeFileSync(`${dbPath}-wal`, '+wal-commit');
     writeFileSync(`${dbPath}-shm`, 'stale-shm');
+    writeFileSync(`${dbPath}-journal`, 'stale-rollback-journal');
     symlinkSync('session.json', path.join(simA.dataDir, 'Documents', 'current.json'));
     symlinkSync('/etc/hosts', path.join(simA.dataDir, 'Documents', 'outside-link'));
     writeFileSync(path.join(simA.dataDir, 'Library', 'Caches', 'big.bin'), 'cache');
@@ -94,6 +95,7 @@ describe('iOS simulator state capture and restore', () => {
     expect(lstatSync(path.join(simB.dataDir, 'Documents', 'current.json')).isSymbolicLink()).toBe(true);
     expect(readlinkSync(path.join(simB.dataDir, 'Documents', 'current.json'))).toBe('session.json');
     expect(readFileSync(path.join(simB.dataDir, 'Library', 'Application Support', 'app.sqlite')).toString('utf8', 200, 211)).toBe('+wal-commit');
+    expect(existsSync(path.join(simB.dataDir, 'Library', 'Application Support', 'app.sqlite-journal'))).toBe(false);
     expect(readFileSync(path.join(simB.dataDir, '.com.apple.mobile_container_manager.metadata.plist'), 'utf8')).toBe('meta-APP-UUID-B');
     expect(readFileSync(path.join(simB.groupDir!, 'shared-token.txt'), 'utf8')).toBe('group-alice');
     expect(defaultsB.get('com.example.app.plist')).toBe(plistA);
@@ -305,10 +307,14 @@ describe('iOS simulator state capture and restore', () => {
     const directory = makeTempDir('e2e-sqlite-mode-');
     const source = path.join(directory, 'live.db');
     writeFileSync(source, makeFakeSqlite('wal'));
-    writeFileSync(path.join(directory, 'sqlite3'), '#!/bin/sh\n[ "$2" = -cmd ] || exit 1\n/bin/cp "$1" "${4#.backup }"\n', { mode: 0o700 });
-    const options = { env: { PATH: directory }, signal: new AbortController().signal };
+    const marker = path.join(directory, 'staging-path');
+    writeFileSync(path.join(directory, 'sqlite3'), '#!/bin/sh\n[ "$2" = -cmd ] || exit 1\npwd > "$MARKER"\n/bin/cp "$1" "${4#.backup }"\n', { mode: 0o700 });
+    const options = { env: { PATH: directory, MARKER: marker }, signal: new AbortController().signal };
     await expect(defaultStateCommandRunner.backupSqlite(source, options)).rejects.toThrow(/DELETE journal mode/);
-    expect(readdirSync(directory).toSorted()).toEqual(['live.db', 'sqlite3']);
+    const stagingPath = readFileSync(marker, 'utf8').trim();
+    expect(stagingPath).not.toBe(realpathSync(directory));
+    expect(existsSync(stagingPath)).toBe(false);
+    expect(readdirSync(directory).toSorted()).toEqual(['live.db', 'sqlite3', 'staging-path']);
   });
 
   it('produces a standalone backup of a WAL-mode SQLite database that opens read-only on first launch without -shm', async () => {
@@ -325,8 +331,10 @@ describe('iOS simulator state capture and restore', () => {
       writer.exec("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; CREATE TABLE items(v TEXT); INSERT INTO items VALUES ('wal-only');");
       expect(readFileSync(srcDb).includes('wal-only')).toBe(false);
       expect(readFileSync(`${srcDb}-wal`).includes('wal-only')).toBe(true);
+      chmodSync(srcDir, 0o555);
       backup = await defaultStateCommandRunner.backupSqlite(srcDb, execOptions);
     } finally {
+      chmodSync(srcDir, 0o700);
       writer.close();
     }
     expect(backup).toBeDefined();

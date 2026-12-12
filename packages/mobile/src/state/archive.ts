@@ -28,7 +28,6 @@ import {
   assertRawTar,
   isEnoent,
   MAX_STATE_UNCOMPRESSED_BYTES,
-  SQLITE_BACKUP_PREFIX,
   SQLITE_HEADER,
 } from './codec.ts';
 
@@ -170,7 +169,7 @@ export async function packDirectory(rootDir: string, options: PackDirectoryOptio
   const seenHardLinkInodes = new Set<string>();
   let accountedBytes = 0;
 
-  // Walk once to take consistent online SQLite backups (skipping racy -wal/-shm)
+  // Walk once to take consistent online SQLite backups (skipping live sidecars)
   // and materialize duplicate hard links as regular File entries so `tar` never emits `Link`.
   const visit = async (dirAbs: string, relPrefix: string): Promise<void> => {
     let dirents;
@@ -181,7 +180,6 @@ export async function packDirectory(rootDir: string, options: PackDirectoryOptio
       throw cause;
     }
     for (const entry of dirents) {
-      if (entry.name.startsWith(SQLITE_BACKUP_PREFIX)) continue;
       const rel = relPrefix === '' ? entry.name : `${relPrefix}/${entry.name}`;
       if (matchesPrefix(rel, excludeKeys, true)) continue;
       const abs = path.join(dirAbs, entry.name);
@@ -222,6 +220,7 @@ export async function packDirectory(rootDir: string, options: PackDirectoryOptio
           skipDiskPaths.add(rel);
           skipDiskPaths.add(`${rel}-wal`);
           skipDiskPaths.add(`${rel}-shm`);
+          skipDiskPaths.add(`${rel}-journal`);
         }
         continue;
       }
@@ -270,7 +269,6 @@ export async function packDirectory(rootDir: string, options: PackDirectoryOptio
 
   const topLevelDiskPaths: string[] = [];
   for (const name of readdirSync(canonicalRoot)) {
-    if (name.startsWith(SQLITE_BACKUP_PREFIX)) continue;
     if (matchesPrefix(name, excludeKeys, true)) continue;
     // Prefix with `./` so top-level names starting with `@` are never treated as archive inputs by `tar`.
     topLevelDiskPaths.push(`./${name}`);
@@ -289,8 +287,6 @@ export async function packDirectory(rootDir: string, options: PackDirectoryOptio
       filter: (entryPath, stat) => {
         const rel = normalizeEntryPath(entryPath);
         if (rel === '') return true;
-        const base = path.posix.basename(rel);
-        if (base.startsWith(SQLITE_BACKUP_PREFIX)) return false;
         if (matchesPrefix(rel, excludeKeys, true)) return false;
         if (skipDiskPaths.has(rel)) return false;
         if ('isSymbolicLink' in stat && typeof stat.isSymbolicLink === 'function' && stat.isSymbolicLink()) {

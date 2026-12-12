@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SETTINGS_SNAPSHOT } from '../helpers/fake-client.ts';
 import { cleanup, contextOn, harness, openHandle, operation, testCall, IOS_TARGET, OWNER, HOST_TAG } from '../helpers/harness.ts';
 import { surfaceOf } from '../../src/handle.ts';
-import { observed, screenRootOf } from '../helpers/engine.ts';
+import { deferred, observed, screenRootOf } from '../helpers/engine.ts';
 
 // The harness's project root, `/project`, is not on disk: a build under it
 // counts as present, so `installApp` reaches the fake client.
@@ -195,11 +195,18 @@ describe('lifecycle', () => {
     const second = await target.worker.open({ signal: new AbortController().signal });
     const third = await target.worker.open({ signal: new AbortController().signal });
     const primaryDispose = vi.spyOn(surfaceOf(target.handle)!, 'dispose');
-    const thirdDispose = vi.spyOn(surfaceOf(third)!, 'dispose');
+    const finish = deferred();
+    vi.spyOn(surfaceOf(third)!, 'dispose').mockReturnValueOnce(finish.promise);
     vi.spyOn(surfaceOf(second)!, 'dispose').mockRejectedValueOnce(new Error('scrub failed'));
-    await expect(target.worker.dispose(cleanup())).rejects.toThrow('scrub failed');
+    const disposal = target.worker.dispose(cleanup());
+    try {
+      const nextTurn = new Promise<string>((resolve) => setImmediate(() => resolve('pending')));
+      await expect(Promise.race([disposal, nextTurn])).resolves.toBe('pending');
+    } finally {
+      finish.resolve();
+    }
+    await expect(disposal).rejects.toThrow('scrub failed');
     expect(primaryDispose).toHaveBeenCalledOnce();
-    expect(thirdDispose).toHaveBeenCalledOnce();
   });
 
   it('opens a second handle on another free device of the pool, and refuses one when none is free', async () => {

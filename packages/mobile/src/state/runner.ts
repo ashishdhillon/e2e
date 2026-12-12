@@ -4,13 +4,13 @@
  */
 
 import { spawn } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
-import { closeSync, existsSync, openSync, rmSync } from 'node:fs';
+import { closeSync, existsSync, mkdtempSync, openSync, rmSync } from 'node:fs';
 import { readFile, stat } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { EngineError } from '@e2e-dev/core/engine';
 import type { MobilePlatform } from '../options.ts';
-import { isValidSqliteDatabase, MAX_STATE_UNCOMPRESSED_BYTES, SQLITE_BACKUP_PREFIX } from './codec.ts';
+import { isValidSqliteDatabase, MAX_STATE_UNCOMPRESSED_BYTES } from './codec.ts';
 
 /** Result of one host subprocess command. */
 export interface CommandTextResult {
@@ -76,20 +76,16 @@ export const defaultStateCommandRunner: StateCommandRunner = {
   },
   async backupSqlite(dbPath, options) {
     if (!existsSync(dbPath)) return undefined;
-    // Stage the online backup inside the database's own parent directory (mode 0o600), never in shared /tmp.
-    const parentDir = path.dirname(dbPath);
-    const backupName = `${SQLITE_BACKUP_PREFIX}${randomBytes(6).toString('hex')}.db`;
-    const backupPath = path.join(parentDir, backupName);
-    let created = false;
+    const stagingDir = mkdtempSync(path.join(tmpdir(), 'e2e-sqlite-'));
+    const backupPath = path.join(stagingDir, 'backup.db');
     try {
       const fd = openSync(backupPath, 'wx', 0o600);
       closeSync(fd);
-      created = true;
       const result = await spawnCollect(
         'sqlite3',
-        [dbPath, '-cmd', '.timeout 5000', `.backup ${backupName}`],
+        [path.resolve(dbPath), '-cmd', '.timeout 5000', '.backup backup.db'],
         undefined,
-        { ...options, cwd: parentDir },
+        { ...options, cwd: stagingDir },
       );
       if (result.exitCode !== 0) {
         if (!existsSync(dbPath)) return undefined;
@@ -128,7 +124,7 @@ export const defaultStateCommandRunner: StateCommandRunner = {
       if (data.length >= 20 && (data[18] === 2 || data[19] === 2)) {
         const modeResult = await spawnCollect('sqlite3', [backupPath, 'PRAGMA journal_mode=DELETE;'], undefined, {
           ...options,
-          cwd: parentDir,
+          cwd: stagingDir,
         });
         if (modeResult.exitCode !== 0 || modeResult.stdout.toString().trim().toLowerCase() !== 'delete' || (await stat(backupPath)).size > maxBytes) {
           throw new EngineError('ENGINE_FAILURE', `could not switch SQLite backup for "${path.basename(dbPath)}" to DELETE journal mode`, { retryable: false });
@@ -140,11 +136,7 @@ export const defaultStateCommandRunner: StateCommandRunner = {
       }
       return data;
     } finally {
-      if (created) {
-        for (const suffix of ['', '-journal', '-wal', '-shm']) {
-          rmSync(`${backupPath}${suffix}`, { force: true });
-        }
-      }
+      rmSync(stagingDir, { recursive: true, force: true });
     }
   },
 };

@@ -492,7 +492,10 @@ limit. Physical iOS devices, non-macOS iOS hosts, remote daemons selected by
 
 - **iOS:** Use dedicated simulators. Capture reads the live app container,
   App Groups and preferences, using `sqlite3 .backup` for databases. Restore
-  replaces the **whole simulator keychain** and cleanup resets it.
+  replaces the **whole simulator keychain** and cleanup resets it. Keep the
+  app installed until cleanup finishes. If you uninstall it, the worker can't
+  verify App Group cleanup and blocks reuse. Reinstall the same build before
+  retrying cleanup.
 - **Android:** User 0 must be active. Capture stops the app and reads
   `/data/data/<package>` through `run-as` or root, excluding `cache`,
   `code_cache`, and `lib`. Save last or call `app.open()` again. Restore and

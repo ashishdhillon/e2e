@@ -284,9 +284,12 @@ export async function clearIosState(
     dataDir = await resolveIosDataContainer(context.deviceId, context.appId, runner, execOpts, false);
   } catch (cause) {
     if (cause instanceof EngineError && cause.code === 'INVALID_STATE') {
-      // The test uninstalled the app; still reset the simulator keychain so no restored credentials remain.
       await resetIosKeychain(context.deviceId, runner, execOpts);
-      return;
+      throw new EngineError(
+        'ENGINE_FAILURE',
+        `cannot verify App Group cleanup for uninstalled app "${context.appId}" on simulator ${context.deviceId}; reinstall the same build before retrying cleanup`,
+        { retryable: false, cause },
+      );
     }
     throw cause;
   }

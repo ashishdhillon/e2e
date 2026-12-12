@@ -36,8 +36,6 @@ const MAX_MANIFEST_BYTES = 16 * 1024;
 
 /** 16-byte header at offset 0 of every SQLite 3 database file. */
 export const SQLITE_HEADER = Buffer.from('SQLite format 3\0', 'ascii');
-/** Prefix for transient staging files created by `backupSqlite` alongside a database. */
-export const SQLITE_BACKUP_PREFIX = '.e2e-sqlite-backup-';
 
 const SAFE_IDENTIFIER = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 

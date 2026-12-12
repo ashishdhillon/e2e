@@ -1,5 +1,6 @@
 /** Unit tests for session state lifecycle, dirty-state scrubbing, core launch() round-trip, and DeviceProvider.storage. */
 
+import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { gzipSync } from 'node:zlib';
@@ -35,6 +36,35 @@ function blobState(payload: unknown, expiresAt?: string): EngineStorageData {
 }
 
 describe('mobile session state lifecycle', () => {
+  it('retains the cleanup receipt when uninstall hides a restored App Group', async () => {
+    const groupId = 'group.com.example.shared';
+    const sim = makeSimulatorLayout('UDID-1', 'APP-1', groupId);
+    const defaults = new Map<string, string>();
+    const installed = { ...sim, groups: new Map([[groupId, sim.groupDir!]]), defaults };
+    const devices = new Map([['UDID-1', installed]]);
+    const { runner, calls } = createIosRunner(devices);
+    const options = { platform: 'ios' as const, bundleId: 'com.example.app', runId: randomUUID(), runner };
+    const target = await bootStateHarness(options);
+    const snapshot = await packMobileStateBlob({ platform: 'ios', appId: options.bundleId }, [
+      { path: 'container.tar', data: Buffer.alloc(0) },
+      { path: `app-groups/${groupId}/container.tar`, data: await makeTar([{ name: 'token', content: 'alice' }]) },
+      { path: `app-groups/${groupId}/preferences/${groupId}.plist`, data: Buffer.from('<plist><dict><key>loggedIn</key><true/></dict></plist>') },
+    ]);
+    await target.handle.storage!.set(snapshot, stateCall());
+    devices.clear();
+    const resets = calls.filter((call) => call.includes('keychain UDID-1 reset')).length;
+    await expect(endAttempt(target)).rejects.toMatchObject({ code: 'ENGINE_FAILURE', message: expect.stringContaining('App Group cleanup') });
+    expect(calls.filter((call) => call.includes('keychain UDID-1 reset'))).toHaveLength(resets + 1);
+    await expect(target.worker.dispose(stateCall())).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
+    const token = path.join(sim.groupDir!, 'token');
+    expect(readFileSync(token, 'utf8')).toBe('alice');
+    expect(defaults.has(`${groupId}.plist`)).toBe(true);
+    devices.set('UDID-1', installed);
+    await bootStateHarness(options);
+    expect(existsSync(token)).toBe(false);
+    expect(defaults.size).toBe(0);
+  });
+
   it('retries failed secondary preference deletes before the next attempt', async () => {
     const sim = makeSimulatorLayout('UDID-PREFS', 'APP-PREFS');
     const suite = 'UITest Session.plist';
@@ -90,7 +120,7 @@ describe('mobile session state lifecycle', () => {
     const sim = makeSimulatorLayout('UDID-1', 'APP-1');
     writeFileSync(sim.keychainPath, makeFakeSqlite('secret'));
     const { runner } = createIosRunner(new Map([['UDID-1', sim]]), { failKeychainResetCount: { remaining: 2 } });
-    const options = { platform: 'ios' as const, bundleId: 'com.example.app', runId: 'replace-local-session', runner };
+    const options = { platform: 'ios' as const, bundleId: 'com.example.app', runId: randomUUID(), runner };
     const first = await bootStateHarness(options);
     await first.handle.storage!.get(stateCall());
     await expect(endAttempt(first)).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
