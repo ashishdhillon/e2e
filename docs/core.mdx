@@ -262,6 +262,7 @@ await using next = await launch(web(), { app: { url: 'https://shop.example.com' 
 ```
 
 On mobile, install the app before restoring and call `app.open()` afterward.
+`context.create({ storage })` needs another free device in the local pool.
 Use a dedicated iOS simulator: the snapshot includes its entire keychain.
 On Android, reading storage stops the app, and Keystore keys stay on the
 device. See [mobile storage support](/mobile#what-differs-from-the-web).

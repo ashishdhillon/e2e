@@ -571,8 +571,8 @@ A dash usually means a type error with the engine's `test` or
 [`createTest`](/reference/test#createtest). A few calls compile and fail at runtime.
 
 - `screen.navigate()` throws `UNSUPPORTED_CAPABILITY` on Electron and desktop. On desktop, `screen.back()` does too.
-- `context.storage.get()` and `context.storage.set()` throw `UNSUPPORTED_CAPABILITY` on Electron, desktop, and mobile without provider storage.
-- `launch({ name, session })` fails on Electron, which can't save sessions, and on mobile, where a provider lease can't open a second context.
+- `context.storage.get()` and `context.storage.set()` throw `UNSUPPORTED_CAPABILITY` on Electron, desktop, and unsupported mobile devices.
+- `launch({ name, session })` fails on Electron, which can't save sessions, and on leased devices. A second mobile context needs another free device in the local pool.
 - `launch({ name })` fails on a web target without a fresh browser context.
 - `dispose()` fails on the test's own context.
 - `logs` and `errors` on a screen throw `UNSUPPORTED_CAPABILITY` on desktop.

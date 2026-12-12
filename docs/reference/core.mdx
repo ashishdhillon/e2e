@@ -320,9 +320,12 @@ a browser, or app data on [supported mobile devices](/mobile#what-differs-from-t
 | `set(storage)` | `Promise<void>` |
 | `clear()` | `Promise<void>` |
 
-`set` closes the app if it runs and replaces the whole storage with what
-`get()` returned, and `clear` closes it and empties it. The app stays
-closed: open it again with `app.open()`. The blob holds credentials in the clear: keep it out of logs
+`set` closes the app if it's running and replaces the whole storage with what
+`get()` returned. `clear` clears browser storage or resets the mobile app.
+On iOS, it leaves keychain items in place, so the app may stay signed in.
+Both leave the app closed. Open it again with `app.open()`.
+
+The blob holds credentials in the clear: keep it out of logs
 and version control. Restored in the same process, the same `Blob` object
 `get()` returned has the secret values of the context that read it redacted,
 and is refused with `SESSION_MISMATCH` by a context of another engine, engine
