@@ -173,8 +173,8 @@ export interface DeviceStorageContext {
  * device reuse across handles.
  *
  * - `set` must replace the app's persisted storage wholesale (never merge).
- * - Treat `EngineStorageData` as credentials: never log, cache unencrypted on
- *   disk, or echo storage bytes in error messages or diagnostics.
+ * - Treat `EngineStorageData` as credentials. Never persist, cache, log, or
+ *   echo storage bytes in error messages or diagnostics.
  * - Like `record`, these hooks must not rely on in-memory state `acquire` kept
  *   in the runner process.
  */

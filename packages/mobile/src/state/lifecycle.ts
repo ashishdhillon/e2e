@@ -7,10 +7,11 @@
  * under a single operation budget.
  */
 
-import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { z } from 'zod';
 import {
   EngineError,
   raceAbort,
@@ -48,10 +49,7 @@ export interface SlotTaintKey {
   readonly leaseId?: string | undefined;
 }
 
-interface SlotTaintRecord {
-  readonly appIds: readonly string[];
-  readonly undrained: boolean;
-}
+const receipt = z.object({ appIds: z.array(z.string().refine(isValidAppId)), undrained: z.boolean() });
 
 function taintRunDir(runId: string, targetName: string): string {
   const runHash = createHash('sha256').update(JSON.stringify([runId, targetName])).digest('hex');
@@ -63,37 +61,32 @@ function taintFilePath(slot: SlotTaintKey): string {
   return path.join(taintRunDir(slot.runId, slot.targetName), `${slotHash}.json`);
 }
 
-function readSlotTaint(slot: SlotTaintKey): SlotTaintRecord | undefined {
+/** Only a missing receipt proves that a replacement worker can start clean. */
+function readSlotTaint(slot: SlotTaintKey): string[] {
   try {
-    const parsed: unknown = JSON.parse(readFileSync(taintFilePath(slot), 'utf8'));
-    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return undefined;
-    const candidate = parsed as Partial<Record<'appIds' | 'undrained', unknown>>;
-    const appIds = Array.isArray(candidate.appIds)
-      ? candidate.appIds.filter((id): id is string => typeof id === 'string' && isValidAppId(id))
-      : [];
-    const undrained = candidate.undrained === true;
-    if (!undrained && appIds.length === 0) return undefined;
-    return { appIds, undrained };
-  } catch {
-    return undefined;
+    const prior = receipt.parse(JSON.parse(readFileSync(taintFilePath(slot), 'utf8')));
+    if (!prior.undrained) return prior.appIds;
+  } catch (cause) {
+    if (cause instanceof Error && 'code' in cause && cause.code === 'ENOENT') return [];
   }
+  throw new EngineError('ENGINE_FAILURE', 'mobile storage slot has an unreadable receipt or an undrained operation; use a clean device in a new run', { retryable: false });
 }
 
-function writeSlotTaint(slot: SlotTaintKey, record: SlotTaintRecord): void {
+/** Replace the last complete receipt atomically, never exposing a partial update. */
+function writeSlotTaint(slot: SlotTaintKey, dirty: ReadonlySet<string>, undrained: boolean): void {
   const file = taintFilePath(slot);
-  if (!record.undrained && record.appIds.length === 0) {
-    try {
-      rmSync(file, { force: true });
-    } catch {
-      // Best-effort cleanup of empty taint receipt.
-    }
-    return;
-  }
+  const temporary = file + '.' + randomUUID();
   try {
+    if (!undrained && dirty.size === 0) {
+      rmSync(file, { force: true });
+      return;
+    }
     mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-    writeFileSync(file, JSON.stringify({ appIds: record.appIds, undrained: record.undrained }), { mode: 0o600 });
+    writeFileSync(temporary, JSON.stringify({ appIds: [...dirty], undrained }), { flag: 'wx', mode: 0o600 });
+    renameSync(temporary, file);
   } catch {
-    // Keep in-memory dirty tracking if tmpdir is unavailable.
+    try { rmSync(temporary, { force: true }); } catch {}
+    throw new EngineError('ENGINE_FAILURE', 'could not persist the mobile storage cleanup receipt in the OS temporary directory', { retryable: false });
   }
 }
 
@@ -128,37 +121,14 @@ async function withOperationBudget<T>(
   run: (signal: AbortSignal) => Promise<T>,
 ): Promise<T> {
   if (operation.signal.aborted) throw cancelled(`${label} cancelled`);
-  const timeout = new AbortController();
-  let didTimeout = false;
-  const timer = setTimeout(() => {
-    didTimeout = true;
-    timeout.abort();
-  }, Math.max(1, operation.timeoutMs));
-  const combined = AbortSignal.any([operation.signal, timeout.signal]);
-  let onAbort: (() => void) | undefined;
-  const aborted = new Promise<never>((_resolve, reject) => {
-    onAbort = () => {
-      reject(
-        didTimeout
-          ? new EngineError('OPERATION_TIMEOUT', `${label} timed out after ${operation.timeoutMs}ms`, { retryable: false })
-          : cancelled(`${label} cancelled`),
-      );
-    };
-    combined.addEventListener('abort', onAbort, { once: true });
-  });
+  const timeout = AbortSignal.timeout(Math.max(1, Math.ceil(operation.timeoutMs)));
+  const signal = AbortSignal.any([operation.signal, timeout]);
   try {
-    const work = run(combined);
-    void work.catch(() => undefined);
-    return await Promise.race([work, aborted]);
+    return await raceAbort(() => run(signal), signal, label);
   } catch (cause) {
-    if (didTimeout) {
-      throw new EngineError('OPERATION_TIMEOUT', `${label} timed out after ${operation.timeoutMs}ms`, { retryable: false });
-    }
     if (operation.signal.aborted) throw cancelled(`${label} cancelled`);
+    if (timeout.aborted) throw new EngineError('OPERATION_TIMEOUT', `${label} timed out after ${operation.timeoutMs}ms`, { retryable: false });
     throw cause;
-  } finally {
-    if (onAbort !== undefined) combined.removeEventListener('abort', onAbort);
-    clearTimeout(timer);
   }
 }
 
@@ -171,40 +141,11 @@ export function createLeaseStorageBackend(options: {
   readonly targetName: string;
   readonly env: Readonly<Record<string, string | undefined>>;
 }): StorageBackend {
-  const { provider, lease, platform, runId, targetName, env } = options;
+  const { provider, lease, ...context } = options;
   return {
-    get: (call) =>
-      getLeaseStorage(provider, lease, {
-        platform,
-        appId: call.appId,
-        runId,
-        targetName,
-        env,
-        timeoutMs: call.timeoutMs,
-        signal: call.signal,
-        ...(call.onMutate === undefined ? {} : { onMutate: call.onMutate }),
-      }),
-    set: (storage, call) =>
-      setLeaseStorage(provider, lease, storage, {
-        platform,
-        appId: call.appId,
-        runId,
-        targetName,
-        env,
-        timeoutMs: call.timeoutMs,
-        signal: call.signal,
-        ...(call.onMutate === undefined ? {} : { onMutate: call.onMutate }),
-      }),
-    clear: (call) =>
-      clearLeaseStorage(provider, lease, {
-        platform,
-        appId: call.appId,
-        runId,
-        targetName,
-        env,
-        timeoutMs: call.timeoutMs,
-        signal: call.signal,
-      }),
+    get: (call) => getLeaseStorage(provider, lease, { ...context, ...call }),
+    set: (storage, call) => setLeaseStorage(provider, lease, storage, { ...context, ...call }),
+    clear: (call) => clearLeaseStorage(provider, lease, { ...context, ...call }),
   };
 }
 
@@ -215,13 +156,12 @@ export function createLeaseStorageBackend(options: {
 export class MobileStateLifecycle {
   private backend: StorageBackend | undefined;
   private slot: SlotTaintKey | undefined;
-  private undrained = false;
-  private unsupportedReason = 'mobile session state requires a device provider that implements `storage`';
+  private pending = 0;
   private readonly dirtyAppIds = new Set<string>();
-  private readonly inflight = new Set<Promise<unknown>>();
 
   constructor(
     private readonly trackDeviceCommand: <T>(pending: Promise<T>) => Promise<T>,
+    private readonly settleDeviceCommands: (signal: AbortSignal) => Promise<void>,
     private readonly onScreenMutated: () => void,
   ) {}
 
@@ -232,207 +172,93 @@ export class MobileStateLifecycle {
 
   /** A clean surface can register its lease revocation listener without yielding. */
   get needsCleanup(): boolean {
-    return this.inflight.size > 0 || this.dirtyAppIds.size > 0;
+    return this.pending > 0 || this.dirtyAppIds.size > 0;
   }
 
   /** Binds the active worker's storage backend and loads any uncleared taint left on this slot by a previous worker. */
-  attach(
-    backend: StorageBackend | undefined,
-    options?: { readonly slot?: SlotTaintKey | undefined; readonly unsupportedReason?: string | undefined },
-  ): void {
+  attach(backend: StorageBackend | undefined, { slot }: { readonly slot: SlotTaintKey }): void {
     this.backend = backend;
-    this.slot = backend === undefined ? undefined : options?.slot;
-    this.undrained = false;
-    this.dirtyAppIds.clear();
-    this.unsupportedReason =
-      options?.unsupportedReason ?? 'mobile session state requires a device provider that implements `storage`';
+    this.slot = backend === undefined ? undefined : slot;
     if (this.slot !== undefined) {
-      const prior = readSlotTaint(this.slot);
-      if (prior !== undefined) {
-        this.undrained = prior.undrained;
-        for (const appId of prior.appIds) this.dirtyAppIds.add(appId);
-      }
+      for (const appId of readSlotTaint(this.slot)) this.dirtyAppIds.add(appId);
     }
   }
 
-  /**
-   * Reconciles any dirty state left on this slot by a prior worker that failed
-   * final cleanup or crashed: refuses reuse if a prior storage hook never
-   * drained, and otherwise clears every dirty app before this worker serves a
-   * test.
-   */
-  async reconcileOnStart(signal: AbortSignal): Promise<void> {
-    if (this.undrained) {
-      throw new EngineError(
-        'ENGINE_FAILURE',
-        'mobile storage slot has an undrained storage operation from a previous worker and cannot be reused safely',
-        { retryable: false },
-      );
-    }
-    if (this.dirtyAppIds.size === 0) return;
-    await this.scrubDirty({ timeoutMs: DEFAULT_CLEANUP_TIMEOUT_MS, signal }, async () => undefined);
-  }
-
-  /** Drops in-memory state during `dispose` after cleanup has run; any uncleared slot taint stays persisted for replacement workers. */
+  /** Late settlements after disposal must not overwrite a replacement worker's receipt. */
   detach(): void {
     this.backend = undefined;
     this.slot = undefined;
-    this.undrained = false;
     this.dirtyAppIds.clear();
   }
 
-  private syncSlotTaint(): void {
-    if (this.slot === undefined) return;
-    writeSlotTaint(this.slot, { appIds: [...this.dirtyAppIds], undrained: this.undrained });
+  /** Publish before dispatch. The real hook, not the caller's deadline, owns the marker. */
+  private trackState<T>(run: () => Promise<T>): Promise<T> {
+    const slot = this.slot;
+    if (slot === undefined) throw unsupported('mobile session storage is unavailable on this device');
+    writeSlotTaint(slot, this.dirtyAppIds, true);
+    this.pending++;
+    return this.trackDeviceCommand(run().finally(() => {
+      this.pending--;
+      if (this.slot === slot) writeSlotTaint(slot, this.dirtyAppIds, this.pending > 0);
+    }));
   }
 
-  private markDirty(appId: string): void {
-    if (this.backend === undefined) return;
-    if (!this.dirtyAppIds.has(appId)) {
-      this.dirtyAppIds.add(appId);
-      this.syncSlotTaint();
-    }
-  }
-
-  /** Registers one state promise in both the surface's command set and `inflight` until it settles. */
-  private trackState<T>(pending: Promise<T>): Promise<T> {
-    this.trackDeviceCommand(pending);
-    this.inflight.add(pending);
-    pending.then(
-      () => this.inflight.delete(pending),
-      () => this.inflight.delete(pending),
-    );
-    return pending;
-  }
-
-  /** Captures `appId`'s persisted state through the attached backend and marks the app dirty. */
-  async capture(appId: string, operation: Pick<EngineCall, 'signal' | 'timeoutMs'>): Promise<EngineStorageData> {
-    const backend = this.requireBackend();
-    let mutated = false;
-    const onMutate = (): void => {
-      mutated = true;
-      this.markDirty(appId);
-    };
-    try {
-      return await withOperationBudget(operation, 'capturing mobile session state', (budgetSignal) =>
-        this.trackState(
-          backend
-            .get({
-              appId,
-              timeoutMs: operation.timeoutMs,
-              signal: budgetSignal,
-              onMutate,
-            })
-            .then((result) => {
-              this.markDirty(appId);
-              return result;
-            }),
-        ),
-      );
-    } finally {
-      if (mutated) this.onScreenMutated();
-    }
-  }
-
-  /** Restores `state` for `appId` through the attached backend and marks the app dirty. */
-  async restore(appId: string, state: EngineStorageData, operation: Pick<EngineCall, 'signal' | 'timeoutMs'>): Promise<void> {
-    const backend = this.requireBackend();
-    let mutated = false;
-    const markMutated = (): void => {
-      mutated = true;
-      this.markDirty(appId);
-    };
-    try {
-      await withOperationBudget(operation, 'restoring mobile session state', (budgetSignal) =>
-        this.trackState(
-          backend
-            .set(state, {
-              appId,
-              timeoutMs: operation.timeoutMs,
-              signal: budgetSignal,
-              onMutate: markMutated,
-            })
-            .then(() => {
-              markMutated();
-            }),
-        ),
-      );
-    } finally {
-      if (mutated) this.onScreenMutated();
-    }
-  }
-
-  /** Retries any dirty-app cleanup that failed in an earlier attempt before opening the next handle. */
-  async scrubOnRetry(signal: AbortSignal, drainDeviceInflight: (signal: AbortSignal) => Promise<void>): Promise<void> {
-    if (this.undrained) {
-      throw new EngineError(
-        'ENGINE_FAILURE',
-        'mobile storage slot has an undrained storage operation and cannot be reused safely',
-        { retryable: false },
-      );
-    }
-    if (this.dirtyAppIds.size === 0) return;
-    await this.scrubDirty({ timeoutMs: DEFAULT_CLEANUP_TIMEOUT_MS, signal }, drainDeviceInflight);
-  }
-
-  /** Drains any timed-out state hooks, then clears every dirty app under one shared cleanup budget. */
-  async drainAndScrub(
-    context: { readonly signal: AbortSignal; readonly timeoutMs?: number | undefined },
-    drainDeviceInflight: (signal: AbortSignal) => Promise<void>,
-  ): Promise<void> {
-    const budgetMs = context.timeoutMs ?? DEFAULT_CLEANUP_TIMEOUT_MS;
-    const deadline = Date.now() + Math.max(1, budgetMs);
-    if (this.inflight.size > 0) {
-      try {
-        await withOperationBudget(
-          { timeoutMs: Math.max(1, deadline - Date.now()), signal: context.signal },
-          'settling in-flight mobile session state',
-          async (budgetSignal) => {
-            while (this.inflight.size > 0) {
-              await raceAbort(Promise.allSettled(this.inflight), budgetSignal, 'settling in-flight mobile session state');
-            }
-          },
-        );
-      } catch (cause) {
-        this.undrained = true;
-        this.syncSlotTaint();
-        throw cause;
-      }
-    }
-    if (this.dirtyAppIds.size === 0) return;
-    await this.scrubDirty({ timeoutMs: Math.max(1, deadline - Date.now()), signal: context.signal }, drainDeviceInflight);
-  }
-
-  private async scrubDirty(
-    context: Pick<EngineCall, 'signal' | 'timeoutMs'>,
-    drainDeviceInflight: (signal: AbortSignal) => Promise<void>,
-  ): Promise<void> {
+  /** Capture or restore marks the app dirty on success or at the first partial mutation. */
+  private operate<T>(
+    appId: string,
+    operation: EngineCall,
+    label: string,
+    run: (backend: StorageBackend, call: StateBackendCall) => Promise<T>,
+  ): Promise<T> {
     const backend = this.backend;
-    if (this.dirtyAppIds.size === 0 || backend === undefined) return;
-    const deadline = Date.now() + Math.max(1, context.timeoutMs);
+    if (backend === undefined) throw unsupported('mobile session storage is unavailable on this device');
+    return withOperationBudget(operation, label, (signal) => this.trackState(async () => {
+      let mutated = false;
+      const onMutate = (): void => {
+        mutated = true;
+        this.dirtyAppIds.add(appId);
+      };
+      try {
+        const result = await run(backend, { appId, timeoutMs: operation.timeoutMs, signal, onMutate });
+        this.dirtyAppIds.add(appId);
+        return result;
+      } finally {
+        if (mutated) this.onScreenMutated();
+      }
+    }));
+  }
+
+  /** Reads the app's persisted storage. */
+  capture(appId: string, operation: EngineCall): Promise<EngineStorageData> {
+    return this.operate(appId, operation, 'capturing mobile session state', (backend, call) => backend.get(call));
+  }
+
+  /** Replaces the app's persisted storage. */
+  restore(appId: string, state: EngineStorageData, operation: EngineCall): Promise<void> {
+    return this.operate(appId, operation, 'restoring mobile session state', async (backend, call) => {
+      await backend.set(state, call);
+      call.onMutate?.();
+    });
+  }
+
+  /** The surface tracks the actual hook promises, even after the caller times out. */
+  async drainAndScrub({ signal, timeoutMs = DEFAULT_CLEANUP_TIMEOUT_MS }: { readonly signal: AbortSignal; readonly timeoutMs?: number | undefined }): Promise<void> {
+    const backend = this.backend;
+    if (!this.needsCleanup || backend === undefined) return;
+    const deadline = Date.now() + timeoutMs;
     try {
-      await withOperationBudget(context, 'clearing restored mobile session state', async (budgetSignal) => {
-        await drainDeviceInflight(budgetSignal);
-        for (const dirtyApp of this.dirtyAppIds) {
+      await withOperationBudget({ signal, timeoutMs }, 'clearing restored mobile session state', async (budgetSignal) => {
+        await this.settleDeviceCommands(budgetSignal);
+        for (const appId of this.dirtyAppIds) {
           if (budgetSignal.aborted) return;
-          await this.trackState(
-            backend.clear({
-              appId: dirtyApp,
-              timeoutMs: Math.max(1, deadline - Date.now()),
-              signal: budgetSignal,
-            }),
-          );
-          this.dirtyAppIds.delete(dirtyApp);
-          this.syncSlotTaint();
+          await this.trackState(async () => {
+            await backend.clear({ appId, timeoutMs: Math.max(1, deadline - Date.now()), signal: budgetSignal });
+            this.dirtyAppIds.delete(appId);
+          });
         }
       });
     } finally {
       this.onScreenMutated();
     }
-  }
-
-  private requireBackend(): StorageBackend {
-    if (this.backend === undefined) throw unsupported(this.unsupportedReason);
-    return this.backend;
   }
 }

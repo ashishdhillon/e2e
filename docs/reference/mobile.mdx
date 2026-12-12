@@ -478,6 +478,16 @@ timeout; the next attempt waits for them to finish.
 | `location` | `<bundle id> / <screen title>`, the replay cache's anchor. The title is the navigation bar's on iOS and the toolbar's on Android. |
 | `storage` | Opt-in for any `DeviceProvider` implementing `storage` (`DeviceProviderStorage`: `get`, `set`, `clear`, returning `EngineStorageData`). Needs a reverse-DNS `app.bundleId`. Storage saved or restored on a handle is cleared when that handle closes so credentials do not leak into later sessionless tests. Omitted when no `storage` provider is configured. Available from `@e2e-dev/mobile` 0.14.0. |
 
+### Storage cleanup
+
+Before a storage operation, the worker writes a receipt in the OS temporary
+directory. It records pending work and which apps need cleanup, not the
+snapshot. A replacement worker clears those apps before reusing the device.
+If cleanup fails, the worker fails to start with `ENGINE_FAILURE` and retries
+cleanup on the next start. If the receipt is unreadable or a previous worker
+left an operation pending, that slot can't be reused in this run. Check that
+the operation has stopped and clean the device before starting a new run.
+
 ### App
 
 Use `app.open()` and `app.close()` to launch and quit the pinned app.

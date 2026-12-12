@@ -1,0 +1,80 @@
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { DeviceProviderStorage } from '../../src/provider.ts';
+import { deferred } from '../helpers/engine.ts';
+import { harness } from '../helpers/harness.ts';
+
+const call = { signal: new AbortController().signal, origin: 'test', timeoutMs: 5_000 } as const;
+const snapshot = { data: new Blob(['session']) };
+
+/** Two workers on the same prepared provider binding, without sharing any surface state. */
+async function slot(set: DeviceProviderStorage['set']) {
+  const clear = vi.fn(async () => {});
+  const device = {
+    name: 'receipt-test',
+    acquire: async () => ({ id: 'leased', daemon: { baseUrl: 'https://farm.example.test' } }),
+    release: async () => {},
+    storage: { get: async () => snapshot, set, clear },
+  };
+  const options = { device, bundleId: 'com.example.app' };
+  const original = harness(options);
+  const prepared = await original.prepare({ runId: 'storage-receipt' });
+  const worker = prepared.workers![0]!;
+  await original.start({ worker });
+  const handle = await original.open();
+  return { original, handle, clear, replace: () => harness(options).start({ worker }) };
+}
+
+describe('storage receipts', () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it('blocks replacements before the first mutation and recovers after a late restore settles', async () => {
+    const started = deferred();
+    const finish = deferred();
+    const { original, handle, clear, replace } = await slot(async () => {
+      started.resolve();
+      await finish.promise;
+    });
+    const pending = handle.storage!.set(snapshot, call);
+    await started.promise;
+    try {
+      await expect(replace()).rejects.toMatchObject({ code: 'ENGINE_FAILURE', message: expect.stringContaining('undrained') });
+      await expect(handle.dispose({ ...call, timeoutMs: 10 })).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
+    } finally {
+      finish.resolve();
+      await pending;
+    }
+    await original.open();
+    expect(clear).toHaveBeenCalledTimes(1);
+    await replace();
+    expect(clear).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses to dispatch without a writable receipt and refuses a corrupted receipt', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'mobile-receipt-'));
+    const blocked = join(root, 'file');
+    writeFileSync(blocked, 'not a directory');
+    const variable = process.platform === 'win32' ? 'TEMP' : 'TMPDIR';
+    vi.stubEnv(variable, root);
+    try {
+      const set = vi.fn(async () => {});
+      const { handle, replace } = await slot(set);
+      vi.stubEnv(variable, blocked);
+      await expect(handle.storage!.set(snapshot, call)).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
+      expect(set).not.toHaveBeenCalled();
+      vi.stubEnv(variable, root);
+      await handle.storage!.set(snapshot, call);
+      const files = readdirSync(root, { recursive: true, encoding: 'utf8' }).filter((name) => name.endsWith('.json'));
+      expect(files).toHaveLength(1);
+      for (const corrupt of ['{', '{"undrained":false,"appIds":[123]}']) {
+        writeFileSync(join(root, files[0]!), corrupt);
+        await expect(replace()).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
+      }
+      await handle.dispose(call);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});

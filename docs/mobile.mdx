@@ -758,7 +758,7 @@ worker disposal if cleanup fails) so credentials never leak into later
 sessionless tests; call `context.onMutate?.()` before mutating device storage
 so an aborted or partially failed `set()` is cleared too. `set()` must replace
 the app's persisted storage wholesale (never merge), and providers must treat
-`EngineStorageData` as credentials — never log, cache unencrypted on disk, or
+`EngineStorageData` as credentials. Never persist, cache, log, or
 echo storage bytes in error messages. Leaving `storage` out omits `storage` on
 that provider's leases.
 </Accordion>
