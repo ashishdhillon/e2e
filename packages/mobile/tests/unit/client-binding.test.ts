@@ -40,7 +40,7 @@ it('omits storage on opened handles when AGENT_DEVICE_DAEMON_BASE_URL points at 
   vi.stubEnv('AGENT_DEVICE_DAEMON_BASE_URL', 'https://ambient.example');
   const engine = mobile({ platform: 'android', device: 'R5CT1234ABC' });
   const worker = await engine.start({
-    app: { declared: obj({ bundleId: 'com.example.app' }) },
+    app: { declared: { bundleId: 'com.example.app' } },
     projectRoot: '/project',
     worker: { binding: { device: 'R5CT1234ABC' }, session: 'e2e-android-0', runId: 'run', targetName: 'android' },
     headed: false,

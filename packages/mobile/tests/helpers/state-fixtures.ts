@@ -9,11 +9,9 @@ import type { EngineCall } from '@e2e-dev/core/engine';
 import type { MobilePlatform } from '../../src/options.ts';
 import { SQLITE_HEADER } from '../../src/state/codec.ts';
 import type { StateCommandRunner } from '../../src/state/index.ts';
-import { pruneDirtySlotLedger } from '../../src/state/lifecycle.ts';
 import { harness, type Harness } from './harness.ts';
 
 const tempDirs: string[] = [];
-const tempRuns: Array<readonly [string, string]> = [];
 
 export function makeTempDir(prefix = 'e2e-mobile-state-test-'): string {
   const dir = mkdtempSync(path.join(tmpdir(), prefix));
@@ -23,10 +21,6 @@ export function makeTempDir(prefix = 'e2e-mobile-state-test-'): string {
 
 export function cleanupTempDirs(): void {
   while (tempDirs.length > 0) rmSync(tempDirs.pop()!, { recursive: true, force: true });
-  while (tempRuns.length > 0) {
-    const [runId, targetName] = tempRuns.pop()!;
-    pruneDirtySlotLedger(runId, targetName);
-  }
 }
 
 /** Builds a structurally valid 512-byte SQLite 3 database page containing `tag`. */
@@ -60,7 +54,7 @@ export async function bootStateHarness(options: {
   pinned?: boolean;
   deviceId?: string;
   deviceKind?: 'simulator' | 'emulator' | 'device';
-  runId?: string;
+  receiptDir?: string;
   slot?: number;
   runner: StateCommandRunner;
 }): Promise<Harness> {
@@ -75,13 +69,13 @@ export async function bootStateHarness(options: {
   );
   const id = options.deviceId ?? (options.platform === 'ios' ? 'UDID-1' : 'emulator-5554');
   const kind = options.deviceKind ?? (options.platform === 'ios' ? 'simulator' : 'emulator');
-  const runId = options.runId ?? randomUUID();
-  tempRuns.push([runId, options.platform]);
+  const runId = randomUUID();
   h.fake.respond('devices.boot', () => ({ platform: options.platform, target: 'mobile', device: 'Test Device', id, kind, booted: true }));
   await h.start({
     worker: {
       binding: {},
       session: h.runtime.pool.sessionFor(runId, options.slot ?? 0, options.platform),
+      receiptDir: options.receiptDir ?? makeTempDir(),
       runId,
       targetName: options.platform,
     },

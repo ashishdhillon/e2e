@@ -1,6 +1,5 @@
 /** Unit tests for session state lifecycle, dirty-state scrubbing, core launch() round-trip, and DeviceProvider.storage. */
 
-import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { gzipSync } from 'node:zlib';
@@ -19,6 +18,7 @@ import {
   makeFakeSqlite,
   makeSimulatorLayout,
   makeTar,
+  makeTempDir,
   startAttempt,
   stateCall,
 } from '../helpers/state-fixtures.ts';
@@ -43,7 +43,7 @@ describe('mobile session state lifecycle', () => {
     const installed = { ...sim, groups: new Map([[groupId, sim.groupDir!]]), defaults };
     const devices = new Map([['UDID-1', installed]]);
     const { runner, calls } = createIosRunner(devices);
-    const options = { platform: 'ios' as const, bundleId: 'com.example.app', runId: randomUUID(), runner };
+    const options = { platform: 'ios' as const, bundleId: 'com.example.app', receiptDir: makeTempDir(), runner };
     const target = await bootStateHarness(options);
     const snapshot = await packMobileStateBlob({ platform: 'ios', appId: options.bundleId }, [
       { path: 'container.tar', data: Buffer.alloc(0) },
@@ -120,7 +120,7 @@ describe('mobile session state lifecycle', () => {
     const sim = makeSimulatorLayout('UDID-1', 'APP-1');
     writeFileSync(sim.keychainPath, makeFakeSqlite('secret'));
     const { runner } = createIosRunner(new Map([['UDID-1', sim]]), { failKeychainResetCount: { remaining: 2 } });
-    const options = { platform: 'ios' as const, bundleId: 'com.example.app', runId: randomUUID(), runner };
+    const options = { platform: 'ios' as const, bundleId: 'com.example.app', receiptDir: makeTempDir(), runner };
     const first = await bootStateHarness(options);
     await first.handle.storage!.get(stateCall());
     await expect(endAttempt(first)).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
