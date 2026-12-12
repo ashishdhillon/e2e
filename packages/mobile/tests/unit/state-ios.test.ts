@@ -1,7 +1,8 @@
 /** Unit tests for local iOS simulator session state capture, restore, and cleanup. */
 
-import { existsSync, lstatSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { EngineStorageData } from '@e2e-dev/core/engine';
 import { packMobileStateBlob, SQLITE_HEADER } from '../../src/state/codec.ts';
@@ -51,6 +52,9 @@ describe('iOS simulator state capture and restore', () => {
     const plistA = '<?xml version="1.0"?><plist version="1.0"><dict><key>loggedIn</key><true/></dict></plist>';
     const groupPlistA = '<?xml version="1.0"?><plist version="1.0"><dict><key>org</key><string>acme</string></dict></plist>';
     const defaultsA = new Map([['com.example.app.plist', plistA], [`${groupId}.plist`, groupPlistA]]);
+    const suite = 'UITest Session 東京.plist';
+    defaultsA.set(suite, plistA);
+    writeFileSync(path.join(simA.dataDir, 'Library', 'Preferences', suite), plistA);
     const defaultsB = new Map([['stale-suite.plist', '<plist><dict/></plist>']]);
     writeFileSync(path.join(simB.dataDir, 'Library', 'Preferences', 'stale-suite.plist'), 'stale');
 
@@ -93,6 +97,7 @@ describe('iOS simulator state capture and restore', () => {
     expect(readFileSync(path.join(simB.dataDir, '.com.apple.mobile_container_manager.metadata.plist'), 'utf8')).toBe('meta-APP-UUID-B');
     expect(readFileSync(path.join(simB.groupDir!, 'shared-token.txt'), 'utf8')).toBe('group-alice');
     expect(defaultsB.get('com.example.app.plist')).toBe(plistA);
+    expect(defaultsB.get(suite)).toBe(plistA);
     expect(defaultsB.get(`${groupId}.plist`)).toBe(groupPlistA);
     expect(defaultsB.has('stale-suite.plist')).toBe(false);
     expect(readFileSync(simB.keychainPath).toString('utf8', 200, 207)).toBe('+kc-wal');
@@ -145,6 +150,10 @@ describe('iOS simulator state capture and restore', () => {
       [await packMobileStateBlob(manifest, [container, { path: 'preferences/com.example.app.plist', data: Buffer.from('<plist><broken') }]), /not a valid plist/],
       [await packMobileStateBlob(manifest, [container, { path: 'keychain.db', data: Buffer.concat([SQLITE_HEADER, Buffer.from('short')]) }]), /not a valid SQLite database/],
     ];
+    for (const name of ['Documents', 'Library/Caches', 'tmp']) {
+      const data = await makeTar([{ name, content: 'not a directory' }]);
+      badStates.push([await packMobileStateBlob(manifest, [{ path: 'container.tar', data }]), /must not replace required directory/]);
+    }
     for (const [bad, reason] of badStates) {
       await expect(hR.handle.storage!.set(bad, stateCall())).rejects.toMatchObject({ code: 'INVALID_STATE', message: expect.stringMatching(reason) });
     }
@@ -292,6 +301,16 @@ describe('iOS simulator state capture and restore', () => {
     expect(calls.slice(callsBefore).some((c) => c.includes('terminate'))).toBe(false);
   });
 
+  it.skipIf(process.platform === 'win32')('removes the backup and fails if SQLite cannot switch to DELETE mode', async () => {
+    const directory = makeTempDir('e2e-sqlite-mode-');
+    const source = path.join(directory, 'live.db');
+    writeFileSync(source, makeFakeSqlite('wal'));
+    writeFileSync(path.join(directory, 'sqlite3'), '#!/bin/sh\n[ "$2" = -cmd ] || exit 1\n/bin/cp "$1" "${4#.backup }"\n', { mode: 0o700 });
+    const options = { env: { PATH: directory }, signal: new AbortController().signal };
+    await expect(defaultStateCommandRunner.backupSqlite(source, options)).rejects.toThrow(/DELETE journal mode/);
+    expect(readdirSync(directory).toSorted()).toEqual(['live.db', 'sqlite3']);
+  });
+
   it('produces a standalone backup of a WAL-mode SQLite database that opens read-only on first launch without -shm', async () => {
     const execOptions = { env: process.env, signal: new AbortController().signal };
     const probe = await defaultStateCommandRunner.execText('sqlite3', ['--version'], execOptions).catch(() => undefined);
@@ -300,17 +319,16 @@ describe('iOS simulator state capture and restore', () => {
     const srcDir = makeTempDir('e2e-sqlite-wal-src-');
     const dstDir = makeTempDir('e2e-sqlite-wal-dst-');
     const srcDb = path.join(srcDir, 'live.db');
-    const init = await defaultStateCommandRunner.execText(
-      'sqlite3',
-      [
-        srcDb,
-        'PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; CREATE TABLE items(v TEXT); INSERT INTO items VALUES (\'wal-only\');',
-      ],
-      execOptions,
-    );
-    expect(init.exitCode).toBe(0);
-
-    const backup = await defaultStateCommandRunner.backupSqlite(srcDb, execOptions);
+    const writer = new DatabaseSync(srcDb);
+    let backup: Buffer | undefined;
+    try {
+      writer.exec("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; CREATE TABLE items(v TEXT); INSERT INTO items VALUES ('wal-only');");
+      expect(readFileSync(srcDb).includes('wal-only')).toBe(false);
+      expect(readFileSync(`${srcDb}-wal`).includes('wal-only')).toBe(true);
+      backup = await defaultStateCommandRunner.backupSqlite(srcDb, execOptions);
+    } finally {
+      writer.close();
+    }
     expect(backup).toBeDefined();
     expect(backup![18]).toBe(1);
     expect(backup![19]).toBe(1);

@@ -47,6 +47,7 @@ export interface PackDirectoryOptions {
 export interface ValidateTarOptions {
   readonly protectedPaths?: ReadonlySet<string>;
   readonly requireDirs?: ReadonlySet<string>;
+  readonly requireWritableDirectories?: boolean;
   readonly caseInsensitive?: boolean;
   readonly maxUncompressedBytes?: number;
   /** Maximum symlink target byte length (100 for Android Toybox ustar compatibility). */
@@ -347,6 +348,9 @@ export async function validateTarBuffer(tarBuffer: Buffer, options: ValidateTarO
       if (requireDirKeys.has(normalizeKey(rel, caseInsensitive)) && entry.type !== 'Directory') {
         throw invalidState(`session state archive must not replace required directory "${rel}"`);
       }
+      if (options.requireWritableDirectories && entry.type === 'Directory' && ((entry.mode ?? 0) & 0o300) !== 0o300) {
+        throw invalidState(`Android session state directory "${rel}" must be writable and searchable by the app`);
+      }
       if (entry.type === 'SymbolicLink') {
         const target = entry.linkpath ?? '';
         if (!isInternalSymlink(rel, target, protectedKeys, caseInsensitive)) {
@@ -419,15 +423,24 @@ export async function canonicalizeAndroidTar(rawTar: Buffer): Promise<Buffer> {
   assertRawTar(rawTar);
   const protectedKeys = buildKeySet(ANDROID_PROTECTED_PATHS, false);
   const cleanEntries: WriteEntry[] = [];
+  const regularFiles = new Map<string, Buffer>();
   let totalBytes = 0;
 
   for await (const entry of entries(rawTar, { strict: true })) {
     const rel = normalizeEntryPath(entry.path);
-    const body = entry.type === 'File' ? Buffer.from(await entry.bytes()) : undefined;
-    if (entry.type !== 'File') await entry.bytes();
+    const bytes = await entry.bytes();
     if (rel === '' && entry.type === 'Directory') continue;
-    if (!ALLOWED_TAR_TYPES.has(entry.type) || !isSafeRelativePath(rel) || matchesPrefix(rel, protectedKeys, false)) {
+    const type = entry.type === 'Link' ? 'File' : entry.type;
+    if ((type !== 'File' && type !== 'Directory' && type !== 'SymbolicLink') || !isSafeRelativePath(rel) || matchesPrefix(rel, protectedKeys, false)) {
       throw invalidState('Android tar contains an invalid entry');
+    }
+    let body: Buffer | undefined;
+    if (entry.type === 'Link') {
+      body = regularFiles.get(normalizeEntryPath(entry.linkpath ?? ''));
+      if (!body) throw invalidState('Android tar hard link must point to an earlier regular file');
+    } else if (entry.type === 'File') {
+      body = Buffer.from(bytes);
+      regularFiles.set(rel, body);
     }
     if (entry.type === 'SymbolicLink') {
       const target = entry.linkpath ?? '';
@@ -447,7 +460,7 @@ export async function canonicalizeAndroidTar(rawTar: Buffer): Promise<Buffer> {
       new WriteEntry(
         {
           path: rel,
-          type: entry.type as 'File' | 'Directory' | 'SymbolicLink',
+          type,
           ...(entry.mode === undefined ? {} : { mode: entry.mode }),
           ...(entry.mtime === undefined ? {} : { mtime: entry.mtime }),
           ...(entry.type === 'SymbolicLink' && entry.linkpath !== undefined ? { linkpath: entry.linkpath } : {}),
@@ -467,6 +480,7 @@ export async function validateAndroidTar(tarBuffer: Buffer): Promise<Buffer> {
   return validateTarBuffer(tarBuffer, {
     protectedPaths: ANDROID_PROTECTED_PATHS,
     caseInsensitive: false,
+    requireWritableDirectories: true,
     maxSymlinkTargetBytes: TOYBOX_USTAR_MAX_BYTES,
   });
 }

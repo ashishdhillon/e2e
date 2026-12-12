@@ -35,6 +35,22 @@ function blobState(payload: unknown, expiresAt?: string): EngineStorageData {
 }
 
 describe('mobile session state lifecycle', () => {
+  it('retries failed secondary preference deletes before the next attempt', async () => {
+    const sim = makeSimulatorLayout('UDID-PREFS', 'APP-PREFS');
+    const suite = 'UITest Session.plist';
+    const defaults = new Map([[suite, '<plist><dict><key>session</key><true/></dict></plist>']]);
+    writeFileSync(path.join(sim.dataDir, 'Library', 'Preferences', suite), defaults.get(suite)!);
+    const { runner, calls } = createIosRunner(new Map([['UDID-PREFS', { ...sim, defaults }]]), { failPreferenceDeleteOnce: suite });
+    const target = await bootStateHarness({ platform: 'ios', bundleId: 'com.example.app', deviceId: 'UDID-PREFS', runner });
+    await target.handle.storage!.get(stateCall());
+    await expect(endAttempt(target)).rejects.toThrow(/could not clear stale iOS preferences/);
+    expect(defaults.has(suite)).toBe(true);
+    await startAttempt(target);
+    expect(defaults.has(suite)).toBe(false);
+    expect(calls.filter((call) => call.includes('defaults delete') && call.endsWith(suite))).toHaveLength(2);
+    await endAttempt(target);
+  });
+
   it('retries failed cleanup on open, scrubs after failed capture, and scrubs on dispose', async () => {
     const sim = makeSimulatorLayout('UDID-RETRY', 'APP-RETRY');
     writeFileSync(path.join(sim.dataDir, 'Documents', 'token.txt'), 'alice-secret');

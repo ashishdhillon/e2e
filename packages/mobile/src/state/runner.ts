@@ -130,9 +130,12 @@ export const defaultStateCommandRunner: StateCommandRunner = {
           ...options,
           cwd: parentDir,
         });
-        if (modeResult.exitCode === 0 && (await stat(backupPath)).size <= maxBytes) {
-          const normalized = await readFile(backupPath);
-          if (isValidSqliteDatabase(normalized)) data = normalized;
+        if (modeResult.exitCode !== 0 || modeResult.stdout.toString().trim().toLowerCase() !== 'delete' || (await stat(backupPath)).size > maxBytes) {
+          throw new EngineError('ENGINE_FAILURE', `could not switch SQLite backup for "${path.basename(dbPath)}" to DELETE journal mode`, { retryable: false });
+        }
+        data = await readFile(backupPath);
+        if (!isValidSqliteDatabase(data) || data[18] !== 1 || data[19] !== 1) {
+          throw new EngineError('ENGINE_FAILURE', `invalid rollback journal backup for "${path.basename(dbPath)}"`, { retryable: false });
         }
       }
       return data;

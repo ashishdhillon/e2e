@@ -73,7 +73,7 @@ function isSafeIosPlistFile(plistPath: string): boolean {
 }
 
 /** Lists valid, symlink-free `.plist` domain filenames under `<containerDir>/Library/Preferences/`. */
-export function listContainerPlists(containerDir: string, primaryPlistName: string): Set<string> {
+function listContainerPlists(containerDir: string, primaryPlistName: string): Set<string> {
   const names = new Set<string>();
   const resolved = resolveSafeIosPrefsDir(containerDir);
   if (resolved === undefined) return names;
@@ -154,23 +154,20 @@ export async function exportIosContainerPreferences(
   return exported;
 }
 
-/** Imports captured sandboxed plists through `cfprefsd` and deletes any stale cached domains not in the snapshot. */
-export async function applyIosContainerPreferences(
+/** Imports captured sandboxed plists through `cfprefsd` after unpacking the container. */
+export async function importIosContainerPreferences(
   udid: string,
   containerDir: string,
-  existingPlists: ReadonlySet<string>,
   capturedPlists: ReadonlyMap<string, Buffer>,
   runner: StateCommandRunner,
   options: CommandExecOptions,
 ): Promise<void> {
-  if (capturedPlists.size === 0 && existingPlists.size === 0) return;
-  // Re-validate Library/Preferences after unpack so an archive symlink cannot redirect `defaults import`/`delete`.
+  if (capturedPlists.size === 0) return;
   let resolved = resolveSafeIosPrefsDir(containerDir);
   if (resolved === undefined) {
     throw invalidState('iOS container Library/Preferences is not a safe directory');
   }
-  // Only create Library/Preferences on disk when importing captured plists; stale-domain `defaults delete` needs no directory.
-  if (capturedPlists.size > 0 && !resolved.exists) {
+  if (!resolved.exists) {
     const canonicalRoot = realpathSync.native(containerDir);
     let current = canonicalRoot;
     let restoredLibMode: { readonly dir: string; readonly mode: number } | undefined;
@@ -223,9 +220,22 @@ export async function applyIosContainerPreferences(
       );
     }
   }
-  for (const staleName of existingPlists) {
-    if (capturedPlists.has(staleName)) continue;
-    const plistPath = path.join(prefsDir, staleName);
+}
+
+/** Delete stale domains before unpacking so failed deletes remain discoverable on retry. */
+export async function clearStaleIosPreferences(
+  udid: string,
+  containerDir: string,
+  primaryPlistName: string,
+  runner: StateCommandRunner,
+  options: CommandExecOptions,
+  capturedPlists?: ReadonlyMap<string, Buffer>,
+): Promise<void> {
+  const resolved = resolveSafeIosPrefsDir(containerDir);
+  if (resolved === undefined) return;
+  for (const staleName of listContainerPlists(containerDir, primaryPlistName)) {
+    if (capturedPlists?.has(staleName)) continue;
+    const plistPath = path.join(resolved.prefsDir, staleName);
     if (!isSafeIosPlistFile(plistPath)) {
       throw invalidState(`iOS preference target "${staleName}" is not a regular file`);
     }

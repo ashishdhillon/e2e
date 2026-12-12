@@ -40,7 +40,6 @@ export const SQLITE_HEADER = Buffer.from('SQLite format 3\0', 'ascii');
 export const SQLITE_BACKUP_PREFIX = '.e2e-sqlite-backup-';
 
 const SAFE_IDENTIFIER = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
-const SAFE_PLIST_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*\.plist$/;
 
 /** One raw binary file packed inside the outer mobile storage `.tar.gz` archive. */
 export interface SnapshotFile {
@@ -59,9 +58,9 @@ export function isValidGroupId(value: string): boolean {
   return SAFE_IDENTIFIER.test(value) && !value.includes('..');
 }
 
-/** True when `value` is a safe ASCII `.plist` filename within component limits. */
+/** True when `value` is one safe `.plist` filename within component limits. */
 export function isValidPlistName(value: string): boolean {
-  return SAFE_PLIST_NAME.test(value) && !value.includes('..') && value.length <= 255;
+  return value.endsWith('.plist') && value.length > '.plist'.length && !value.includes('/') && isCleanSnapshotPath(value) && Buffer.byteLength(value) <= 255;
 }
 
 function isCleanSnapshotPath(relPath: string): boolean {

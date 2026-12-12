@@ -20,9 +20,9 @@ import {
 import { packDirectory, unpackDirectory, validateTarBuffer } from './archive.ts';
 import { captureIosKeychain, resetIosKeychain, restoreIosKeychain, simulatorKeychainPath } from './ios-keychain.ts';
 import {
-  applyIosContainerPreferences,
+  clearStaleIosPreferences,
   exportIosContainerPreferences,
-  listContainerPlists,
+  importIosContainerPreferences,
   validatePlistMap,
 } from './ios-prefs.ts';
 import { installBeforeRestoreHint, type CommandExecOptions, type MobileStateContext, type StateCommandRunner } from './runner.ts';
@@ -58,8 +58,6 @@ const IOS_DATA_PROTECTED: ReadonlySet<string> = new Set([
   // Preferences are managed exclusively through live `cfprefsd` import/delete, never raw archive entries.
   'Library/Preferences',
 ]);
-/** Paths that must remain real directories so `cfprefsd` preference operations cannot be redirected by an archive symlink. */
-const IOS_REQUIRED_DIRS: ReadonlySet<string> = new Set(['Library']);
 const IOS_DATA_CLEAR_DIRS: readonly string[] = ['tmp'];
 const IOS_DATA_ENSURE_DIRS: readonly string[] = ['Documents', 'Library', 'Library/Preferences', 'Library/Caches', 'tmp'];
 
@@ -203,7 +201,7 @@ export async function restoreIosState(
   };
   await validateTarBuffer(data.containerTar, {
     protectedPaths: IOS_DATA_PROTECTED,
-    requireDirs: IOS_REQUIRED_DIRS,
+    requireDirs: new Set(IOS_DATA_ENSURE_DIRS),
     maxUncompressedBytes: remainingUncompressed,
   });
   consumeRestore(data.containerTar.length);
@@ -211,7 +209,7 @@ export async function restoreIosState(
   for (const groupTar of data.appGroups.values()) {
     await validateTarBuffer(groupTar, {
       protectedPaths: IOS_GROUP_PROTECTED,
-      requireDirs: IOS_REQUIRED_DIRS,
+      requireDirs: new Set(['Library', ...IOS_GROUP_CLEAR_DIRS]),
       maxUncompressedBytes: remainingUncompressed,
     });
     consumeRestore(groupTar.length);
@@ -250,30 +248,24 @@ export async function restoreIosState(
   await terminateIosApp(context.deviceId, context.appId, runner, execOpts);
   if (signal.aborted) throw cancelled('restoring mobile session state cancelled');
 
-  const existingContainerPlists = listContainerPlists(dataDir, `${context.appId}.plist`);
   context.onMutate?.();
+  await clearStaleIosPreferences(context.deviceId, dataDir, `${context.appId}.plist`, runner, execOpts, data.preferences);
   await unpackDirectory(dataDir, data.containerTar, {
     preserve: IOS_DATA_PRESERVE,
     clearDirs: IOS_DATA_CLEAR_DIRS,
     ensureDirs: IOS_DATA_ENSURE_DIRS,
   });
-  await applyIosContainerPreferences(context.deviceId, dataDir, existingContainerPlists, data.preferences, runner, execOpts);
+  await importIosContainerPreferences(context.deviceId, dataDir, data.preferences, runner, execOpts);
 
   for (const [groupId, groupDir] of destGroups) {
     if (!existsSync(groupDir)) continue;
-    const existingGroupPlists = listContainerPlists(groupDir, `${groupId}.plist`);
+    const preferences = data.appGroupPreferences.get(groupId);
+    await clearStaleIosPreferences(context.deviceId, groupDir, `${groupId}.plist`, runner, execOpts, preferences);
     await unpackDirectory(groupDir, data.appGroups.get(groupId), {
       preserve: IOS_GROUP_PRESERVE,
       clearDirs: IOS_GROUP_CLEAR_DIRS,
     });
-    await applyIosContainerPreferences(
-      context.deviceId,
-      groupDir,
-      existingGroupPlists,
-      data.appGroupPreferences.get(groupId) ?? new Map(),
-      runner,
-      execOpts,
-    );
+    if (preferences) await importIosContainerPreferences(context.deviceId, groupDir, preferences, runner, execOpts);
   }
 
   await restoreIosKeychain(context.deviceId, dataDir, data.keychainDb, runner, execOpts);
@@ -302,22 +294,20 @@ export async function clearIosState(
   const destGroups = await resolveIosAppGroups(context.deviceId, context.appId, runner, execOpts);
   await terminateIosApp(context.deviceId, context.appId, runner, execOpts);
 
-  const existingContainerPlists = listContainerPlists(dataDir, `${context.appId}.plist`);
+  await clearStaleIosPreferences(context.deviceId, dataDir, `${context.appId}.plist`, runner, execOpts);
   await unpackDirectory(dataDir, undefined, {
     preserve: IOS_DATA_PRESERVE,
     clearDirs: IOS_DATA_CLEAR_DIRS,
     ensureDirs: IOS_DATA_ENSURE_DIRS,
   });
-  await applyIosContainerPreferences(context.deviceId, dataDir, existingContainerPlists, new Map(), runner, execOpts);
 
   for (const [groupId, groupDir] of destGroups) {
     if (!existsSync(groupDir)) continue;
-    const existingGroupPlists = listContainerPlists(groupDir, `${groupId}.plist`);
+    await clearStaleIosPreferences(context.deviceId, groupDir, `${groupId}.plist`, runner, execOpts);
     await unpackDirectory(groupDir, undefined, {
       preserve: IOS_GROUP_PRESERVE,
       clearDirs: IOS_GROUP_CLEAR_DIRS,
     });
-    await applyIosContainerPreferences(context.deviceId, groupDir, existingGroupPlists, new Map(), runner, execOpts);
   }
 
   if (existsSync(simulatorKeychainPath(dataDir, context.deviceId))) {

@@ -247,9 +247,11 @@ like a document-based app, needs `headed: true` or
 ## Keep a signed-in state
 
 `context.storage.get()` reads a browser context's cookies and local storage
-or a mobile app's persisted data as one `Blob`. Pass it to `launch(engine, { app, storage })` in a later run to start signed in.
-`storage.set(blob)` replaces the storage of an open context, and
-`storage.clear()` empties it. An engine with no storage to read throws
+or a mobile app's persisted data as one `Blob`. Pass it to
+`launch(engine, { app, storage })` in a later run to start signed in.
+`storage.set(blob)` replaces the storage of an open context. `storage.clear()`
+clears browser storage or resets the mobile app. On iOS, the reset leaves
+keychain items in place, so the app may stay signed in. An engine with no storage to read throws
 `UNSUPPORTED_CAPABILITY`.
 
 In a browser, you can also reuse the login in a second context:

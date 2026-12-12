@@ -87,6 +87,23 @@ describe('archive validation and extraction', () => {
     expect(existsSync(roDir)).toBe(false);
   });
 
+  it('makes read-only Android directories extractable and expands only known hard links on capture', async () => {
+    const raw = await makeTar([
+      { name: './files', type: 'directory', mode: 0o555 },
+      { name: './files/original', content: 'session' },
+      { name: './files/alias', type: 'link', linkname: './files/original' },
+    ]);
+    await expect(validateAndroidTar(raw)).rejects.toThrow(/writable/);
+    const destination = makeTempDir('e2e-android-extract-');
+    await unpackDirectory(destination, await validateAndroidTar(await canonicalizeAndroidTar(raw)));
+    const files = path.join(destination, 'files');
+    expect(lstatSync(files).mode & 0o700).toBe(0o700);
+    expect(readFileSync(path.join(files, 'original'), 'utf8')).toBe('session');
+    expect(readFileSync(path.join(files, 'alias'), 'utf8')).toBe('session');
+    const unsafe = await makeTar([{ name: 'alias', type: 'link', linkname: '../outside' }]);
+    await expect(canonicalizeAndroidTar(unsafe)).rejects.toThrow(/earlier regular file/);
+  });
+
   it('validates and canonicalizes Android tar streams, enforcing protected paths and Toybox ustar symlink bounds', async () => {
     const badAndroidCases: readonly [readonly TestTarEntry[], RegExp][] = [
       [[{ name: '../escape', content: 'x' }], /invalid path/i],

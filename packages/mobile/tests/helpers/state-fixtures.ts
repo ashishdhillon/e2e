@@ -133,7 +133,7 @@ export async function makeTar(entries: readonly TestTarEntry[]): Promise<Buffer>
     );
   });
   const chunks: Uint8Array[] = [];
-  for await (const chunk of create({ portable: true, preservePaths: true }, writeEntries)) {
+  for await (const chunk of create({ preservePaths: true }, writeEntries)) {
     chunks.push(chunk);
   }
   return Buffer.concat(chunks);
@@ -179,11 +179,13 @@ export function createIosRunner(
     kickstartSysFails?: boolean;
     backupReturnsUndefined?: boolean;
     failTerminate?: boolean;
+    failPreferenceDeleteOnce?: string;
     failKeychainResetCount?: { remaining: number };
   } = {},
 ) {
   const calls: string[] = [];
   const sqliteBackups: string[] = [];
+  let failDelete = options.failPreferenceDeleteOnce;
   const runner: StateCommandRunner = {
     hostPlatform: options.hostPlatform ?? 'darwin',
     async execText(file, args) {
@@ -214,6 +216,10 @@ export function createIosRunner(
         return { exitCode: 0, stdout: '', stderr: '' };
       }
       if (file === 'xcrun' && args[3] === 'defaults' && args[4] === 'delete') {
+        if (failDelete === path.basename(args[5]!)) {
+          failDelete = undefined;
+          return { exitCode: 1, stdout: '', stderr: 'temporary failure' };
+        }
         const sim = sims.get(args[2]!);
         sim?.defaults?.delete(path.basename(args[5]!));
         rmSync(args[5]!, { force: true });

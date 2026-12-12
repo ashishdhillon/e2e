@@ -189,6 +189,19 @@ describe('lifecycle', () => {
     expect(h.sessions.at(-1)).toMatch(new RegExp(`^e2e-${OWNER}-run_1-${IOS_TARGET}-0-ctx-[0-9a-f]{8}$`));
   });
 
+  it('reports extra context cleanup failures after disposing every device', async () => {
+    const target = harness({ device: ['iPhone 17', 'iPhone 17 Pro', 'iPhone 16'] });
+    await openHandle(target);
+    const second = await target.worker.open({ signal: new AbortController().signal });
+    const third = await target.worker.open({ signal: new AbortController().signal });
+    const primaryDispose = vi.spyOn(surfaceOf(target.handle)!, 'dispose');
+    const thirdDispose = vi.spyOn(surfaceOf(third)!, 'dispose');
+    vi.spyOn(surfaceOf(second)!, 'dispose').mockRejectedValueOnce(new Error('scrub failed'));
+    await expect(target.worker.dispose(cleanup())).rejects.toThrow('scrub failed');
+    expect(primaryDispose).toHaveBeenCalledOnce();
+    expect(thirdDispose).toHaveBeenCalledOnce();
+  });
+
   it('opens a second handle on another free device of the pool, and refuses one when none is free', async () => {
     const h = harness({ device: ['iPhone 17', 'iPhone 17 Pro'] });
     await openHandle(h);

@@ -14,6 +14,7 @@ export default defineConfig({
       {
         test: {
           name: 'unit',
+          env: { AGENT_DEVICE_DAEMON_BASE_URL: '' },
           include: ['tests/unit/**/*.test.ts'],
           testTimeout: 30_000,
           hookTimeout: 30_000,
