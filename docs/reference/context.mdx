@@ -562,7 +562,7 @@ await agent.act('Pay with the saved card');
 | `forward` on a screen | yes | - | - | - |
 | `logs`, `errors` on a screen | yes | yes | - | - |
 | [`keyboard.dismiss`, `keyboard.isShown`](/reference/mobile#screen) on a screen | - | - | - | yes |
-| `context.storage.get`, `context.storage.set` | yes | - | - | - |
+| `context.storage.get`, `context.storage.set` | yes | - | - | with provider storage |
 | [`launch({ name })`](#launch) on the same target | yes | yes | - | yes |
 | `launch({ name, session })` | yes | - | - | - |
 
@@ -570,8 +570,8 @@ A dash usually means a type error with the engine's `test` or
 [`createTest`](/reference/test#createtest). A few calls compile and fail at runtime.
 
 - `screen.navigate()` throws `UNSUPPORTED_CAPABILITY` on Electron and desktop. On desktop, `screen.back()` does too.
-- `context.storage.get()` and `context.storage.set()` throw `UNSUPPORTED_CAPABILITY` on Electron, desktop, and mobile.
-- `launch({ name, session })` fails on Electron and mobile, where setup tests cannot save sessions.
+- `context.storage.get()` and `context.storage.set()` throw `UNSUPPORTED_CAPABILITY` on Electron, desktop, and mobile without provider storage.
+- `launch({ name, session })` fails on Electron, which can't save sessions, and on mobile, where a provider lease can't open a second context.
 - `launch({ name })` fails on a web target without a fresh browser context.
 - `dispose()` fails on the test's own context.
 - `logs` and `errors` on a screen throw `UNSUPPORTED_CAPABILITY` on desktop.

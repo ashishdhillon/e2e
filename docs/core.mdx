@@ -253,6 +253,8 @@ of an open context, and `storage.clear()` clears it. On mobile, you need a
 `DeviceProvider` that implements `storage` (available from `@e2e-dev/mobile`
 0.14.0). Without storage support, `get()` and `set()` throw `UNSUPPORTED_CAPABILITY`.
 
+In a browser, you can also reuse the login in a second context:
+
 ```ts
 const storage = await context.storage.get();
 await using next = await launch(web(), { app: { url: 'https://shop.example.com' }, storage });
