@@ -6,7 +6,7 @@ Mobile device providers can implement `storage` to let tests reuse a signed-in s
 
 ```ts
 const provider: DeviceProvider = {
-  ...cloudDevices,
+  ...cloudDevices(options),
   storage: { get, set, clear },
 };
 ```
