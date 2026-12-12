@@ -61,6 +61,8 @@ export interface MobileResource {
   readonly runId: string;
   /** The target, for a device provider's recording of the lease. */
   readonly targetName: string;
+  /** Shared by replacement workers even if their temporary directories differ. */
+  readonly receiptDir?: string | undefined;
 }
 
 /** What a target's `provision` binds devices with, in the vocabulary a provider's request speaks. */

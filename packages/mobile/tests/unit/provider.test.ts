@@ -136,6 +136,7 @@ describe('device provider', () => {
       session: `e2e-${OWNER}-run_1-${IOS_TARGET}-${slot}`,
       runId: 'run-1',
       targetName: 'ios',
+      receiptDir: expect.any(String),
     })));
     expect(JSON.parse(JSON.stringify(prepared.resources))).toEqual(prepared.resources);
 

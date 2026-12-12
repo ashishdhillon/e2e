@@ -43,22 +43,21 @@ export function isValidAppId(value: string): boolean {
 
 /** Identifies one prepared worker slot across worker replacements (including child processes). */
 export interface SlotTaintKey {
-  readonly runId: string;
-  readonly targetName: string;
+  readonly directory: string;
   readonly session: string;
   readonly leaseId?: string | undefined;
 }
 
 const receipt = z.object({ appIds: z.array(z.string().refine(isValidAppId)), undrained: z.boolean() });
 
-function taintRunDir(runId: string, targetName: string): string {
-  const runHash = createHash('sha256').update(JSON.stringify([runId, targetName])).digest('hex');
-  return path.join(tmpdir(), 'e2e-mobile-storage-taint', runHash);
+/** Pick a private per-run path; only the first storage operation needs to create it. */
+export function receiptDirectory(): string {
+  return path.resolve(tmpdir(), `e2e-mobile-storage-taint-${randomUUID()}`);
 }
 
 function taintFilePath(slot: SlotTaintKey): string {
   const slotHash = createHash('sha256').update(JSON.stringify([slot.session, slot.leaseId ?? null])).digest('hex');
-  return path.join(taintRunDir(slot.runId, slot.targetName), `${slotHash}.json`);
+  return path.join(slot.directory, `${slotHash}.json`);
 }
 
 /** Only a missing receipt proves that a replacement worker can start clean. */
@@ -68,8 +67,9 @@ function readSlotTaint(slot: SlotTaintKey): string[] {
     if (!prior.undrained) return prior.appIds;
   } catch (cause) {
     if (cause instanceof Error && 'code' in cause && cause.code === 'ENOENT') return [];
+    throw new EngineError('ENGINE_FAILURE', 'mobile storage slot has an unreadable receipt; use a clean device in a new run', { retryable: false, cause });
   }
-  throw new EngineError('ENGINE_FAILURE', 'mobile storage slot has an unreadable receipt or an undrained operation; use a clean device in a new run', { retryable: false });
+  throw new EngineError('ENGINE_FAILURE', 'mobile storage slot has an undrained operation; use a clean device in a new run', { retryable: false });
 }
 
 /** Replace the last complete receipt atomically, never exposing a partial update. */
@@ -84,16 +84,16 @@ function writeSlotTaint(slot: SlotTaintKey, dirty: ReadonlySet<string>, undraine
     mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
     writeFileSync(temporary, JSON.stringify({ appIds: [...dirty], undrained }), { flag: 'wx', mode: 0o600 });
     renameSync(temporary, file);
-  } catch {
+  } catch (cause) {
     try { rmSync(temporary, { force: true }); } catch {}
-    throw new EngineError('ENGINE_FAILURE', 'could not persist the mobile storage cleanup receipt in the OS temporary directory', { retryable: false });
+    throw new EngineError('ENGINE_FAILURE', 'could not persist the mobile storage cleanup receipt in the OS temporary directory', { retryable: false, cause });
   }
 }
 
 /** Removes any slot taint receipts left by one run when `prepare` finishes. */
-export function pruneDirtySlotLedger(runId: string, targetName: string): void {
+export function pruneDirtySlotLedger(directory: string): void {
   try {
-    rmSync(taintRunDir(runId, targetName), { recursive: true, force: true });
+    rmSync(directory, { recursive: true, force: true });
   } catch {
     // Best-effort cleanup when the run ends.
   }
@@ -215,8 +215,10 @@ export class MobileStateLifecycle {
     return withOperationBudget(operation, label, (signal) => this.trackState(async () => {
       let mutated = false;
       const onMutate = (): void => {
+        if (mutated) return;
         mutated = true;
         this.dirtyAppIds.add(appId);
+        this.onScreenMutated();
       };
       try {
         const result = await run(backend, { appId, timeoutMs: operation.timeoutMs, signal, onMutate });

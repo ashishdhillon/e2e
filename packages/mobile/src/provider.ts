@@ -10,7 +10,7 @@
  * a machine down the hall are each one small provider in user code.
  */
 
-import { ConfigurationError, EngineError, ENGINE_ERROR_CODES, type EngineErrorCode, type EngineStorageData } from '@e2e-dev/core/engine';
+import { ConfigurationError, EngineError, type EngineStorageData } from '@e2e-dev/core/engine';
 import type { DeviceClientConfig, DeviceDaemon, SlotBinding } from './bindings.ts';
 import { message } from './errors.ts';
 import { obj } from './objects.ts';
@@ -257,9 +257,21 @@ export async function recordLease(provider: RecordingDeviceProvider, lease: Devi
   return recording;
 }
 
-const KNOWN_ENGINE_ERROR_CODES: ReadonlySet<string> = new Set(ENGINE_ERROR_CODES);
+/** Recognizes storage failures even when the provider loads its own copy of core. */
+function storageErrorCode(cause: unknown): EngineError['code'] {
+  if (!(cause instanceof Error) || cause.name !== 'EngineError' || !('code' in cause)) return 'ENGINE_FAILURE';
+  switch (cause.code) {
+    case 'INVALID_STATE':
+    case 'UNSUPPORTED_CAPABILITY':
+    case 'OPERATION_TIMEOUT':
+    case 'CANCELLED':
+      return cause.code;
+    default:
+      return 'ENGINE_FAILURE';
+  }
+}
 
-/** Translates a provider state hook failure while preserving engine error codes and cancellation. */
+/** Translates a provider state hook failure while preserving storage error codes and cancellation. */
 function wrapLeaseStateError(
   provider: DeviceProvider,
   lease: DeviceLease,
@@ -268,13 +280,7 @@ function wrapLeaseStateError(
   signal: AbortSignal,
 ): EngineError {
   if (signal.aborted) return cancelled(`${action} from device provider "${provider.name}" cancelled`);
-  const candidateCode =
-    cause instanceof Error && cause.name === 'EngineError' ? (cause as { code?: unknown }).code : undefined;
-  const code: EngineErrorCode =
-    typeof candidateCode === 'string' && KNOWN_ENGINE_ERROR_CODES.has(candidateCode)
-      ? (candidateCode as EngineErrorCode)
-      : 'ENGINE_FAILURE';
-  return new EngineError(code, `device provider "${provider.name}" ${action} failed for lease ${lease.id}`, {
+  return new EngineError(storageErrorCode(cause), `device provider "${provider.name}" ${action} failed for lease ${lease.id}`, {
     retryable: false,
     cause,
   });

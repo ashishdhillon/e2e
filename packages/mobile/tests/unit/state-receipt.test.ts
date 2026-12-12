@@ -1,9 +1,9 @@
 import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { DeviceProviderStorage } from '../../src/provider.ts';
-import { deferred } from '../helpers/engine.ts';
+import { deferred, observed } from '../helpers/engine.ts';
 import { harness } from '../helpers/harness.ts';
 
 const call = { signal: new AbortController().signal, origin: 'test', timeoutMs: 5_000 } as const;
@@ -24,7 +24,7 @@ async function slot(set: DeviceProviderStorage['set']) {
   const worker = prepared.workers![0]!;
   await original.start({ worker });
   const handle = await original.open();
-  return { original, handle, clear, replace: () => harness(options).start({ worker }) };
+  return { original, handle, clear, receiptDir: worker.receiptDir!, replace: () => harness(options).start({ worker }) };
 }
 
 describe('storage receipts', () => {
@@ -52,25 +52,41 @@ describe('storage receipts', () => {
     expect(clear).toHaveBeenCalledTimes(1);
   });
 
-  it('refuses to dispatch without a writable receipt and refuses a corrupted receipt', async () => {
+  it('invalidates observed nodes when a restore mutates but has not settled by its deadline', async () => {
+    const finish = deferred();
+    const { original, handle } = await slot(async (_lease, _state, context) => {
+      context.onMutate?.();
+      await finish.promise;
+    });
+    const about = await observed(original, 'About');
+    try {
+      await expect(handle.storage!.set(snapshot, { ...call, timeoutMs: 25 })).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
+      await expect(handle.perform!(about.ref, { kind: 'tap' }, call)).rejects.toMatchObject({ code: 'NODE_STALE' });
+    } finally {
+      finish.resolve();
+      await handle.dispose(call);
+    }
+  });
+
+  it('pins receipts directly under the original temp root and preserves write and read failures', async () => {
     const root = mkdtempSync(join(tmpdir(), 'mobile-receipt-'));
-    const blocked = join(root, 'file');
-    writeFileSync(blocked, 'not a directory');
     const variable = process.platform === 'win32' ? 'TEMP' : 'TMPDIR';
     vi.stubEnv(variable, root);
     try {
       const set = vi.fn(async () => {});
-      const { handle, replace } = await slot(set);
-      vi.stubEnv(variable, blocked);
-      await expect(handle.storage!.set(snapshot, call)).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
+      const { handle, replace, receiptDir } = await slot(set);
+      expect(dirname(receiptDir)).toBe(root);
+      vi.stubEnv(variable, join(root, 'other'));
+      writeFileSync(receiptDir, 'not a directory');
+      await expect(handle.storage!.set(snapshot, call)).rejects.toMatchObject({ code: 'ENGINE_FAILURE', cause: expect.any(Error) });
       expect(set).not.toHaveBeenCalled();
-      vi.stubEnv(variable, root);
+      rmSync(receiptDir);
       await handle.storage!.set(snapshot, call);
-      const files = readdirSync(root, { recursive: true, encoding: 'utf8' }).filter((name) => name.endsWith('.json'));
+      const files = readdirSync(receiptDir);
       expect(files).toHaveLength(1);
       for (const corrupt of ['{', '{"undrained":false,"appIds":[123]}']) {
-        writeFileSync(join(root, files[0]!), corrupt);
-        await expect(replace()).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
+        writeFileSync(join(receiptDir, files[0]!), corrupt);
+        await expect(replace()).rejects.toMatchObject({ code: 'ENGINE_FAILURE', cause: expect.any(Error) });
       }
       await handle.dispose(call);
     } finally {

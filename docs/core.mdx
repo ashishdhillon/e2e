@@ -247,9 +247,11 @@ like a document-based app, needs `headed: true` or
 ## Keep a signed-in state
 
 `context.storage.get()` reads a browser context's cookies and local storage
-as one `Blob`. Pass it to `launch()` to start signed in. `storage.set(blob)` replaces the storage
-of an open context, and `storage.clear()` empties it. An engine with no
-storage to read, such as `mobile()`, throws `UNSUPPORTED_CAPABILITY`.
+or a mobile provider's app data as one `Blob`. Pass it to `launch(engine, { app, storage })`
+in a later run to start signed in. `storage.set(blob)` replaces the storage
+of an open context, and `storage.clear()` clears it. On mobile, you need a
+`DeviceProvider` that implements `storage` (available from `@e2e-dev/mobile`
+0.14.0). Without storage support, `get()` and `set()` throw `UNSUPPORTED_CAPABILITY`.
 
 ```ts
 const storage = await context.storage.get();

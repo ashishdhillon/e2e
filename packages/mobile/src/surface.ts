@@ -82,7 +82,7 @@ import { previousLocale, requireLocale } from './locale.ts';
 import type { DevicePool } from './pool.ts';
 import { bootRequest, untilAborted } from './warm.ts';
 import { recordLease, travelledLease, type DeviceLease, type RecordingDeviceProvider } from './provider.ts';
-import { createLeaseStorageBackend, isValidAppId, MobileStateLifecycle } from './state/lifecycle.ts';
+import { createLeaseStorageBackend, isValidAppId, MobileStateLifecycle, receiptDirectory } from './state/lifecycle.ts';
 import {
   cancelled,
   installedIdentity,
@@ -861,7 +861,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       }
       throw cause;
     }
-    const slot = { runId: worker.runId, targetName: worker.targetName, session, leaseId: binding.leaseId };
+    const slot = { directory: worker.receiptDir ?? receiptDirectory(), session, leaseId: binding.leaseId };
     this.stateLifecycle.attach(
       storageProvider === undefined || lease === undefined
         ? undefined
