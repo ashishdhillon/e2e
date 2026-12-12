@@ -75,6 +75,16 @@ describe('Android state capture and restore', () => {
     }
   });
 
+  it.each(['10', ''])('refuses to access user 0 when the active Android user is %j', async (currentUser) => {
+    const mock = createAndroidRunner({ currentUser });
+    const target = { platform: 'android' as const, bundleId: 'com.example.app', runner: mock.runner };
+    const { handle } = await bootStateHarness(target);
+    const state = await packMobileStateBlob({ platform: target.platform, appId: target.bundleId }, []);
+    await expect(handle.storage!.get(stateCall())).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    await expect(handle.storage!.set(state, stateCall())).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    expect(mock.calls.some((command) => /run-as|force-stop|rm -rf/.test(command))).toBe(false);
+  });
+
   it('handles empty data, resolves ANDROID_SDK_ROOT, and distinguishes offline, missing, unrooted, and corrupted tar errors', async () => {
     const fakeSdk = makeTempDir('e2e-android-sdk-');
     const adbPath = path.join(fakeSdk, 'platform-tools', 'adb');
@@ -107,6 +117,8 @@ describe('Android state capture and restore', () => {
       { platform: 'android', appId: 'com.example.app' },
       [{ path: 'data.tar', data: Buffer.from(secret) }],
     );
-    await expect(hCorrupt.handle.storage!.set(badRestore, stateCall())).rejects.toMatchObject({ code: 'INVALID_STATE', message: expect.not.stringContaining(secret) });
+    await expect(hCorrupt.handle.storage!.set(badRestore, stateCall())).rejects.toMatchObject({
+      code: 'INVALID_STATE', message: 'session state archive is invalid',
+    });
   });
 });

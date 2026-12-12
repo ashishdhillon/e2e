@@ -13,8 +13,6 @@ import {
   isValidGroupId,
   isValidSqliteDatabase,
   MAX_STATE_UNCOMPRESSED_BYTES,
-  MOBILE_STATE_FORMAT,
-  MOBILE_STATE_VERSION,
   packMobileStateBlob,
   type SnapshotFile,
   type SnapshotLimits,
@@ -109,7 +107,7 @@ export async function captureIosState(
     }
   };
   const dataDir = await resolveIosDataContainer(context.deviceId, context.appId, runner, execOpts, false);
-  context.onCaptureStart?.();
+  context.onMutate?.();
   const groups = await resolveIosAppGroups(context.deviceId, context.appId, runner, execOpts);
 
   const snapshotSqlite = async (filePath: string, remainingBytes: number): Promise<Buffer | undefined> => {
@@ -180,11 +178,7 @@ export async function captureIosState(
     files.push({ path: 'keychain.db', data: keychainDb });
   }
 
-  return packMobileStateBlob(
-    { format: MOBILE_STATE_FORMAT, version: MOBILE_STATE_VERSION, platform: 'ios', appId: context.appId },
-    files,
-    limits,
-  );
+  return packMobileStateBlob({ platform: 'ios', appId: context.appId }, files, limits);
 }
 
 /** Validates and replaces a local iOS simulator's persisted app state from `data`. */
@@ -251,13 +245,13 @@ export async function restoreIosState(
   }
 
   if (signal.aborted) throw cancelled('restoring mobile session state cancelled');
-  context.onMutate?.();
 
   // Stop the app first so open file handles and cached UserDefaults do not overwrite restored files.
   await terminateIosApp(context.deviceId, context.appId, runner, execOpts);
   if (signal.aborted) throw cancelled('restoring mobile session state cancelled');
 
   const existingContainerPlists = listContainerPlists(dataDir, `${context.appId}.plist`);
+  context.onMutate?.();
   await unpackDirectory(dataDir, data.containerTar, {
     preserve: IOS_DATA_PRESERVE,
     clearDirs: IOS_DATA_CLEAR_DIRS,

@@ -130,8 +130,9 @@ describe('iOS simulator state capture and restore', () => {
 
     const validPlist = Buffer.from('<?xml version="1.0"?><plist version="1.0"><dict><key>a</key><true/></dict></plist>');
     const manifest = { platform: 'ios' as const, appId: 'com.example.app' };
-    const badStates: EngineStorageData[] = [
-      await packMobileStateBlob(manifest, [
+    const container = { path: 'container.tar', data: await makeTar([{ name: 'Documents', type: 'directory' }]) };
+    const badStates: [EngineStorageData, RegExp][] = [
+      [await packMobileStateBlob(manifest, [
         {
           path: 'container.tar',
           data: await makeTar([
@@ -139,16 +140,31 @@ describe('iOS simulator state capture and restore', () => {
             { name: 'Library', type: 'symlink', linkname: 'Documents' },
           ]),
         },
-      ]),
-      await packMobileStateBlob(manifest, [{ path: `preferences/${'p'.repeat(260)}.plist`, data: validPlist }]),
-      await packMobileStateBlob(manifest, [{ path: 'preferences/com.example.app.plist', data: Buffer.from('<plist><broken') }]),
-      await packMobileStateBlob(manifest, [{ path: 'keychain.db', data: Buffer.concat([SQLITE_HEADER, Buffer.from('short')]) }]),
+      ]), /must not replace required directory/],
+      [await packMobileStateBlob(manifest, [container, { path: `preferences/${'p'.repeat(260)}.plist`, data: validPlist }]), /invalid iOS preference file name/],
+      [await packMobileStateBlob(manifest, [container, { path: 'preferences/com.example.app.plist', data: Buffer.from('<plist><broken') }]), /not a valid plist/],
+      [await packMobileStateBlob(manifest, [container, { path: 'keychain.db', data: Buffer.concat([SQLITE_HEADER, Buffer.from('short')]) }]), /not a valid SQLite database/],
     ];
-    for (const bad of badStates) {
-      await expect(hR.handle.storage!.set(bad, stateCall())).rejects.toMatchObject({ code: 'INVALID_STATE' });
+    for (const [bad, reason] of badStates) {
+      await expect(hR.handle.storage!.set(bad, stateCall())).rejects.toMatchObject({ code: 'INVALID_STATE', message: expect.stringMatching(reason) });
     }
+    await endAttempt(hR);
     expect(r.calls.some((c) => c.includes('terminate') || c.includes('defaults'))).toBe(false);
     expect(readFileSync(path.join(simR.dataDir, 'Documents', 'keep.txt'), 'utf8')).toBe('precious');
+  });
+
+  it('does not schedule a wipe when termination fails before the first restore write', async () => {
+    const sim = makeSimulatorLayout('UDID-1', 'APP-1');
+    const keep = path.join(sim.dataDir, 'Documents', 'keep.txt');
+    writeFileSync(keep, 'untouched');
+    const { runner, calls } = createIosRunner(new Map([['UDID-1', sim]]), { failTerminate: true });
+    const appId = 'com.example.app';
+    const target = await bootStateHarness({ platform: 'ios', bundleId: appId, runner });
+    const state = await packMobileStateBlob({ platform: 'ios', appId }, [{ path: 'container.tar', data: Buffer.alloc(0) }]);
+    await expect(target.handle.storage!.set(state, stateCall())).rejects.toThrow('could not terminate');
+    await endAttempt(target);
+    expect(calls.filter((command) => command.includes('terminate'))).toHaveLength(1);
+    expect(readFileSync(keep, 'utf8')).toBe('untouched');
   });
 
   it('clears destination App Groups, resets keychain, and deletes stale preferences when restoring an empty snapshot', async () => {

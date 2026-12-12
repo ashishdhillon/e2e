@@ -70,6 +70,20 @@ describe('mobile session state lifecycle', () => {
     expect(existsSync(sim.keychainPath)).toBe(false);
   });
 
+  it('retries failed cleanup when another session acquires the same local device', async () => {
+    const sim = makeSimulatorLayout('UDID-1', 'APP-1');
+    writeFileSync(sim.keychainPath, makeFakeSqlite('secret'));
+    const { runner } = createIosRunner(new Map([['UDID-1', sim]]), { failKeychainResetCount: { remaining: 2 } });
+    const options = { platform: 'ios' as const, bundleId: 'com.example.app', runId: 'replace-local-session', runner };
+    const first = await bootStateHarness(options);
+    await first.handle.storage!.get(stateCall());
+    await expect(endAttempt(first)).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
+    await expect(first.worker.dispose(stateCall())).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
+    expect(existsSync(sim.keychainPath)).toBe(true);
+    await bootStateHarness({ ...options, slot: 1 });
+    expect(existsSync(sim.keychainPath)).toBe(false);
+  });
+
   it('rejects bad envelopes, remote daemon env, display-name bundleIds, and unpinned apps without mutating', async () => {
     const sim = makeSimulatorLayout('UDID-1', 'APP-1');
     writeFileSync(path.join(sim.dataDir, 'Documents', 'keep.txt'), 'original');
@@ -95,11 +109,9 @@ describe('mobile session state lifecycle', () => {
       { data: new Blob(['not gzip'], { type: 'application/gzip' }) },
       await rawArchive({ format: 'SECRET_FORMAT_SENTINEL_999', version: 1, platform: 'ios', appId: 'com.example.app' }),
       await rawArchive({ format: 'mobile-app-state', version: 99, platform: 'ios', appId: 'com.example.app' }),
-      await packMobileStateBlob({ platform: 'android', appId: 'com.example.app' }, []),
-      await packMobileStateBlob({ platform: 'ios', appId: 'com.secret.SENTINEL_APP_999' }, []),
       await rawArchive(
         { format: 'mobile-app-state', version: 1, platform: 'ios', appId: 'com.example.app' },
-        [{ name: 'secretKeyName.bin', content: 'x' }],
+        [{ name: 'container.tar', content: '' }, { name: 'secretKeyName.bin', content: 'x' }],
       ),
     ];
     for (const bad of badStates) {
@@ -108,8 +120,15 @@ describe('mobile session state lifecycle', () => {
       const msg = (err as Error).message;
       expect(msg).not.toContain('secretKeyName');
       expect(msg).not.toContain('SECRET_FORMAT_SENTINEL_999');
-      expect(msg).not.toContain('SENTINEL_APP_999');
     }
+    const wrongPlatform = await packMobileStateBlob({ platform: 'android', appId: 'com.example.app' }, []);
+    const wrongApp = await packMobileStateBlob({ platform: 'ios', appId: 'com.secret.SENTINEL_APP_999' }, []);
+    await expect(h.handle.storage!.set(wrongPlatform, stateCall())).rejects.toMatchObject({
+      code: 'INVALID_STATE', message: 'saved session is for platform "android", not "ios"',
+    });
+    await expect(h.handle.storage!.set(wrongApp, stateCall())).rejects.toMatchObject({
+      code: 'INVALID_STATE', message: 'saved session is for a different app than "com.example.app"',
+    });
     await endAttempt(h);
     expect(calls).toEqual([]);
     expect(readFileSync(path.join(sim.dataDir, 'Documents', 'keep.txt'), 'utf8')).toBe('original');

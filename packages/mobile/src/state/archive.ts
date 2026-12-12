@@ -25,6 +25,7 @@ import { EngineError } from '@e2e-dev/core/engine';
 import { create, entries, extract, WriteEntry, type PackInput } from 'tar';
 import { invalidState } from '../support.ts';
 import {
+  assertRawTar,
   isEnoent,
   MAX_STATE_UNCOMPRESSED_BYTES,
   SQLITE_BACKUP_PREFIX,
@@ -320,6 +321,7 @@ export async function packDirectory(rootDir: string, options: PackDirectoryOptio
 /** Validates a raw tar buffer before any container or device mutation. */
 export async function validateTarBuffer(tarBuffer: Buffer, options: ValidateTarOptions = {}): Promise<Buffer> {
   if (tarBuffer.length === 0) return tarBuffer;
+  assertRawTar(tarBuffer);
   const caseInsensitive = options.caseInsensitive ?? true;
   const protectedKeys = buildKeySet(options.protectedPaths, caseInsensitive);
   const requireDirKeys = buildKeySet(options.requireDirs, caseInsensitive);
@@ -364,7 +366,7 @@ export async function validateTarBuffer(tarBuffer: Buffer, options: ValidateTarO
     }
   } catch (cause) {
     if (cause instanceof EngineError) throw cause;
-    throw invalidState(`session state archive is invalid: ${cause instanceof Error ? cause.message : String(cause)}`);
+    throw invalidState('session state archive is invalid');
   }
   return tarBuffer;
 }
@@ -402,7 +404,7 @@ export async function unpackDirectory(destDir: string, tarBuffer: Buffer | undef
       });
     } catch (cause) {
       if (cause instanceof EngineError) throw cause;
-      throw invalidState(`could not unpack session state archive: ${cause instanceof Error ? cause.message : String(cause)}`);
+      throw invalidState('could not unpack session state archive');
     }
   }
 
@@ -414,6 +416,7 @@ export async function unpackDirectory(destDir: string, tarBuffer: Buffer | undef
 /** Validates an Android `adb shell tar` capture stream and re-packs safe entries (dropping external symlinks on capture). */
 export async function canonicalizeAndroidTar(rawTar: Buffer): Promise<Buffer> {
   if (rawTar.length === 0) return Buffer.alloc(0);
+  assertRawTar(rawTar);
   const protectedKeys = buildKeySet(ANDROID_PROTECTED_PATHS, false);
   const cleanEntries: WriteEntry[] = [];
   let totalBytes = 0;
@@ -424,7 +427,7 @@ export async function canonicalizeAndroidTar(rawTar: Buffer): Promise<Buffer> {
     if (entry.type !== 'File') await entry.bytes();
     if (rel === '' && entry.type === 'Directory') continue;
     if (!ALLOWED_TAR_TYPES.has(entry.type) || !isSafeRelativePath(rel) || matchesPrefix(rel, protectedKeys, false)) {
-      throw invalidState(`Android tar contains invalid entry "${entry.path}"`);
+      throw invalidState('Android tar contains an invalid entry');
     }
     if (entry.type === 'SymbolicLink') {
       const target = entry.linkpath ?? '';

@@ -928,20 +928,20 @@ export function cloudDevices(options: { provider: string; plugin: string; device
 - Both saving (`session.save()`) and restoring (`{ session }`) clear the
   app's persisted state when the attempt ends (on local iOS simulators, this
   also resets the simulator keychain; on local Android devices, capture and
-  cleanup cover `/data/data/<package>` only — not app-specific external
+  cleanup cover `/data/data/<package>` only, not app-specific external
   storage, `/data/user_de/0/<package>`, or Android `AccountManager` accounts,
   so clear those separately if your app stores credentials there; a
   `DeviceProvider` with `storage` defines its own cleanup through `clear`), so
   signed-in credentials do not carry into a later sessionless test on that
   worker.
-- On Android, Android Keystore keys are device-bound and cannot be exported:
+- On Android, user 0 must be active. Keystore keys are device-bound and cannot be exported:
   apps using `expo-secure-store`, `EncryptedSharedPreferences`, or
   `react-native-keychain` only decrypt restored sessions on the same emulator
   (`workers: 1`), while unencrypted storage (`SharedPreferences`,
   `AsyncStorage`, SQLite, MMKV, WebView) transfers across emulators. Android
   capture stops the app (`am force-stop --user 0`) before archiving
   `/data/data/<package>` so SQLite databases and their WAL files form a
-  crash-consistent snapshot, which leaves the device on the launcher — call
+  crash-consistent snapshot. This leaves the device on the launcher. Call
   `session.save()` at the end of `test.setup` (or call `app.open()` again
   before making further screen assertions).
 - When `AGENT_DEVICE_DAEMON_BASE_URL` points a non-provider target at a remote

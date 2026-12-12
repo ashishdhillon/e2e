@@ -5,12 +5,21 @@
  */
 
 import { promisify } from 'node:util';
-import { gunzip as gunzipCb } from 'node:zlib';
-import { create, entries as tarEntries, WriteEntry } from 'tar';
+import { createGzip, gunzip as gunzipCb } from 'node:zlib';
+import { codecStream, create, entries as tarEntries, WriteEntry, zlibCodecs } from 'tar';
 import { EngineError, type EngineStorageData } from '@e2e-dev/core/engine';
+import type { MobilePlatform } from '../options.ts';
 import { invalidState } from '../support.ts';
 
 const gunzipAsync = promisify(gunzipCb);
+const codecs = zlibCodecs();
+
+/** Reject compression before tar's automatic codec detection can bypass the byte budget. */
+export function assertRawTar(bytes: Buffer): void {
+  if (codecs.some((codec) => codec.detect(bytes))) {
+    throw invalidState('expected an uncompressed tar archive inside mobile session state');
+  }
+}
 
 /** Format identifier in `manifest.json` inside `@e2e-dev/mobile`'s `.tar.gz` `EngineStorageData` Blob. */
 export const MOBILE_STATE_FORMAT = 'mobile-app-state';
@@ -81,7 +90,7 @@ async function readStreamBounded(stream: ReadableStream<Uint8Array>, maxBytes: n
  * compressed byte caps.
  */
 export async function packMobileStateBlob(
-  manifest: Readonly<Record<string, unknown>>,
+  { platform, appId }: { readonly platform: MobilePlatform; readonly appId: string },
   files: readonly SnapshotFile[],
   limits?: SnapshotLimits,
 ): Promise<EngineStorageData> {
@@ -90,11 +99,12 @@ export async function packMobileStateBlob(
 
   let payloadBytes = 0;
   const seen = new Set<string>(['manifest.json']);
+  const manifest = Buffer.from(JSON.stringify({ format: MOBILE_STATE_FORMAT, version: MOBILE_STATE_VERSION, platform, appId }));
+  if (manifest.length > MAX_MANIFEST_BYTES) {
+    throw new EngineError('ENGINE_FAILURE', 'mobile session state manifest exceeds the size limit', { retryable: false });
+  }
   const writeEntries: WriteEntry[] = [
-    new WriteEntry(
-      { path: 'manifest.json', type: 'File', mode: 0o600 },
-      Buffer.from(JSON.stringify(manifest), 'utf8'),
-    ),
+    new WriteEntry({ path: 'manifest.json', type: 'File', mode: 0o600 }, manifest),
   ];
 
   for (const file of files) {
@@ -111,7 +121,18 @@ export async function packMobileStateBlob(
     writeEntries.push(new WriteEntry({ path: file.path, type: 'File', mode: 0o600 }, file.data));
   }
 
-  const stream = create({ gzip: true, portable: true }, writeEntries);
+  let tarBytes = 0;
+  const stream = create({ portable: true }, writeEntries)
+    .pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        tarBytes += chunk.byteLength;
+        if (tarBytes > maxUncompressed + OUTER_TAR_OVERHEAD_BYTES) {
+          throw new EngineError('ENGINE_FAILURE', 'mobile session state archive exceeds the session state limit', { retryable: false });
+        }
+        controller.enqueue(chunk);
+      },
+    }))
+    .pipeThrough(codecStream(createGzip(), true));
   const gz = await readStreamBounded(stream, maxCompressed, 'mobile session state');
   return { data: new Blob([new Uint8Array(gz)], { type: 'application/gzip' }) };
 }
@@ -149,6 +170,7 @@ export async function unpackMobileStateBlob(
     throw invalidState('mobile session state could not be decompressed');
   }
 
+  assertRawTar(tarBuf);
   const files = new Map<string, Buffer>();
   let manifestBuf: Buffer | undefined;
   let payloadBytes = 0;

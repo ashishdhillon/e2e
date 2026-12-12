@@ -55,11 +55,9 @@ export interface MobileStateContext {
   readonly appId: string;
   readonly hasAppPath?: boolean | undefined;
   readonly env: Readonly<Record<string, string | undefined>>;
-  readonly runner?: StateCommandRunner;
-  /** Called right before mutating device state during restore so attempt cleanup knows state was applied. */
+  readonly runner?: StateCommandRunner | undefined;
+  /** Schedule cleanup after capture preflight or immediately before the first restore write. */
   readonly onMutate?: () => void;
-  /** Called after capture preflight passes so even a failed capture still scrubs the signed-in device at attempt end. */
-  readonly onCaptureStart?: () => void;
 }
 
 /** Default production command runner backed by `node:child_process`. */

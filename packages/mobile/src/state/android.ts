@@ -10,12 +10,7 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import { EngineError, type EngineStorageData } from '@e2e-dev/core/engine';
 import { invalidState, unsupported } from '../support.ts';
-import {
-  MAX_STATE_UNCOMPRESSED_BYTES,
-  MOBILE_STATE_FORMAT,
-  MOBILE_STATE_VERSION,
-  packMobileStateBlob,
-} from './codec.ts';
+import { MAX_STATE_UNCOMPRESSED_BYTES, packMobileStateBlob } from './codec.ts';
 import { installBeforeRestoreHint, type CommandExecOptions, type MobileStateContext, type StateCommandRunner } from './runner.ts';
 import { canonicalizeAndroidTar, validateAndroidTar } from './archive.ts';
 
@@ -111,6 +106,10 @@ async function probeAndroidAccess(
   runner: StateCommandRunner,
   options: CommandExecOptions,
 ): Promise<AndroidAccessMode> {
+  const user = await runner.execText(adb, ['-s', serial, 'shell', 'am', 'get-current-user'], options);
+  if (user.exitCode !== 0 || user.stdout.trim() !== '0') {
+    throw unsupported('Android session storage requires user 0 to be active');
+  }
   const runAs = await runner.execText(adb, ['-s', serial, 'shell', 'run-as', appId, 'pwd'], options);
   if (runAs.exitCode === 0 && !/not debuggable|is unknown|permission denied/i.test(`${runAs.stdout}\n${runAs.stderr}`)) {
     return 'run-as';
@@ -151,7 +150,7 @@ export async function captureAndroidState(
   const execOpts: CommandExecOptions = { env: context.env, signal };
   await assertAndroidInstalled(adb, context.deviceId, context.appId, runner, execOpts, false);
   const mode = await probeAndroidAccess(adb, context.deviceId, context.appId, runner, execOpts);
-  context.onCaptureStart?.();
+  context.onMutate?.();
   // Stop the app before tarring so SQLite databases and their -wal files form one crash-consistent snapshot.
   await forceStopAndroidApp(adb, context.deviceId, context.appId, 'before session capture', runner, execOpts);
 
@@ -183,10 +182,7 @@ export async function captureAndroidState(
     }
   }
   const files = canonicalTar.length === 0 ? [] : [{ path: 'data.tar', data: canonicalTar }];
-  return packMobileStateBlob(
-    { format: MOBILE_STATE_FORMAT, version: MOBILE_STATE_VERSION, platform: 'android', appId: context.appId },
-    files,
-  );
+  return packMobileStateBlob({ platform: 'android', appId: context.appId }, files);
 }
 
 /** Validates and replaces a local Android emulator/device's persisted app data from `data`. */

@@ -2,6 +2,7 @@
 
 import { chmodSync, existsSync, linkSync, lstatSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { gzipSync } from 'node:zlib';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   canonicalizeAndroidTar,
@@ -10,11 +11,33 @@ import {
   validateAndroidTar,
   validateTarBuffer,
 } from '../../src/state/archive.ts';
+import { packMobileStateBlob, unpackMobileStateBlob } from '../../src/state/codec.ts';
 import { cleanupTempDirs, listTarPaths, makeTar, makeTempDir, type TestTarEntry } from '../helpers/state-fixtures.ts';
 
 afterEach(cleanupTempDirs);
 
 describe('archive validation and extraction', () => {
+  it('counts headers and padding against the same outer tar budget on save and restore', async () => {
+    const manifest = { platform: 'ios' as const, appId: 'com.example.app' };
+    const files = Array.from({ length: 1100 }, (_, index) => ({ path: `entry-${index}`, data: Buffer.from('x') }));
+    const limits = { maxUncompressedBytes: files.length };
+    const small = await packMobileStateBlob(manifest, files.slice(0, 3), limits);
+    expect((await unpackMobileStateBlob(small, limits)).files.size).toBe(3);
+    await expect(packMobileStateBlob(manifest, files, limits)).rejects.toMatchObject({ code: 'ENGINE_FAILURE', message: expect.stringContaining('archive exceeds') });
+    const large = await packMobileStateBlob(manifest, files);
+    await expect(unpackMobileStateBlob(large, limits)).rejects.toMatchObject({ code: 'INVALID_STATE', message: expect.stringContaining('exceeds') });
+  });
+
+  it('refuses a second compression layer before tar can inflate it', async () => {
+    const state = await packMobileStateBlob({ platform: 'android', appId: 'com.example.app' }, []);
+    const compressed = Buffer.from(await state.data.arrayBuffer());
+    const nested = { data: new Blob([gzipSync(compressed)]) };
+    const expected = { code: 'INVALID_STATE', message: expect.stringContaining('uncompressed tar') };
+    await expect(unpackMobileStateBlob(nested)).rejects.toMatchObject(expected);
+    await expect(validateTarBuffer(compressed)).rejects.toMatchObject(expected);
+    await expect(canonicalizeAndroidTar(compressed)).rejects.toMatchObject(expected);
+  });
+
   it('rejects traversal, protected paths, disallowed entry types, and external symlinks', async () => {
     const protectedPaths = new Set(['.com.apple.mobile_container_manager.metadata.plist', 'SystemData']);
 

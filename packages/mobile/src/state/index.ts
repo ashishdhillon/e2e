@@ -23,7 +23,7 @@ import {
   type SnapshotLimits,
 } from './codec.ts';
 import { captureIosState, clearIosState, restoreIosState, type IosAppStateData } from './ios.ts';
-import { isValidAppId, type StorageBackend } from './lifecycle.ts';
+import { isValidAppId, type StateBackendCall, type StorageBackend } from './lifecycle.ts';
 import { defaultStateCommandRunner, type MobileStateContext, type StateCommandRunner } from './runner.ts';
 
 export type { StateCommandRunner } from './runner.ts';
@@ -46,30 +46,15 @@ export function createLocalStorageBackend(options: {
   readonly env: Readonly<Record<string, string | undefined>>;
   readonly runner?: StateCommandRunner | undefined;
 }): StorageBackend {
-  const baseContext = (appId: string, hooks?: { readonly onMutate?: () => void; readonly onCaptureStart?: () => void }): MobileStateContext => ({
-    platform: options.platform,
-    deviceId: options.deviceId,
-    deviceKind: options.deviceKind,
+  const context = ({ appId, onMutate }: StateBackendCall): MobileStateContext => ({
+    ...options,
     appId,
-    hasAppPath: options.hasAppPath,
-    env: options.env,
-    ...(hooks?.onMutate === undefined ? {} : { onMutate: hooks.onMutate }),
-    ...(hooks?.onCaptureStart === undefined ? {} : { onCaptureStart: hooks.onCaptureStart }),
-    ...(options.runner === undefined ? {} : { runner: options.runner }),
+    ...(onMutate === undefined ? {} : { onMutate }),
   });
   return {
-    get: (call) =>
-      captureMobileState(
-        baseContext(call.appId, call.onMutate === undefined ? undefined : { onCaptureStart: call.onMutate }),
-        call.signal,
-      ),
-    set: (storage, call) =>
-      restoreMobileState(
-        storage,
-        baseContext(call.appId, call.onMutate === undefined ? undefined : { onMutate: call.onMutate }),
-        call.signal,
-      ),
-    clear: (call) => clearMobileState(baseContext(call.appId), call.signal),
+    get: (call) => captureMobileState(context(call), call.signal),
+    set: (storage, call) => restoreMobileState(storage, context(call), call.signal),
+    clear: (call) => clearMobileState(context(call), call.signal),
   };
 }
 
@@ -159,7 +144,8 @@ export async function parseMobileAppState(
       continue;
     }
     const parts = entryPath.split('/');
-    if (parts.length === 2 && parts[0] === 'preferences' && isValidPlistName(parts[1]!)) {
+    if (parts.length === 2 && parts[0] === 'preferences') {
+      if (!isValidPlistName(parts[1]!)) throw invalidState('invalid iOS preference file name');
       preferences.set(parts[1]!, bytes);
       continue;
     }

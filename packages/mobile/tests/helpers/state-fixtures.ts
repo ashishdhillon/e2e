@@ -178,6 +178,7 @@ export function createIosRunner(
     kickstartFgFails?: boolean;
     kickstartSysFails?: boolean;
     backupReturnsUndefined?: boolean;
+    failTerminate?: boolean;
     failKeychainResetCount?: { remaining: number };
   } = {},
 ) {
@@ -194,7 +195,7 @@ export function createIosRunner(
         const lines = [...(sim.groups?.entries() ?? [])].map(([id, dir]) => `${id}\t${dir}`);
         return { exitCode: 0, stdout: lines.length === 0 ? '' : `${lines.join('\n')}\n`, stderr: '' };
       }
-      if (file === 'xcrun' && args[1] === 'terminate') return { exitCode: 0, stdout: '', stderr: '' };
+      if (file === 'xcrun' && args[1] === 'terminate') return { exitCode: options.failTerminate ? 1 : 0, stdout: '', stderr: '' };
       if (file === 'xcrun' && args[1] === 'keychain' && args[3] === 'reset') {
         if (options.failKeychainResetCount && options.failKeychainResetCount.remaining > 0) {
           options.failKeychainResetCount.remaining -= 1;
@@ -259,6 +260,7 @@ export function createIosRunner(
 
 /** Scripted Android StateCommandRunner for adb shell -T tests. */
 export function createAndroidRunner(options: {
+  currentUser?: string;
   installed?: boolean;
   offline?: boolean;
   access?: 'run-as' | 'root' | 'su-root' | 'none';
@@ -275,6 +277,7 @@ export function createAndroidRunner(options: {
       executables.push(file);
       calls.push([file, ...args].join(' '));
       if (options.offline) return { exitCode: 1, stdout: '', stderr: 'adb: device offline' };
+      if (args.includes('get-current-user')) return { exitCode: 0, stdout: options.currentUser ?? '0', stderr: '' };
       if (args.includes('pm') && args.includes('path')) {
         return options.installed === false
           ? { exitCode: 1, stdout: '', stderr: '' }
