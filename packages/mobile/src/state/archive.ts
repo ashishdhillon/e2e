@@ -22,7 +22,7 @@ import {
 } from 'node:fs';
 import path from 'node:path';
 import { EngineError } from '@e2e-dev/core/engine';
-import { create, entries, extract, WriteEntry, type PackInput } from 'tar';
+import { create, entries, EntryData, extract, Header, UnpackBase, WriteEntry, type PackInput } from 'tar';
 import { invalidState } from '../support.ts';
 import {
   assertRawTar,
@@ -60,6 +60,7 @@ export interface UnpackDirectoryOptions {
 const ANDROID_PROTECTED_PATHS: ReadonlySet<string> = new Set(['lib']);
 const ALLOWED_TAR_TYPES: ReadonlySet<string> = new Set(['File', 'Directory', 'SymbolicLink']);
 const TOYBOX_USTAR_MAX_BYTES = 100;
+const strictTar = new UnpackBase({ cwd: '/container', fs: {}, strict: true });
 
 function normalizeKey(relPath: string, caseInsensitive: boolean): string {
   return caseInsensitive ? relPath.normalize('NFKD').toLowerCase() : relPath;
@@ -93,22 +94,26 @@ function isSafeRelativePath(relPath: string): boolean {
   return !relPath.split('/').some((seg) => seg === '' || seg === '.' || seg === '..');
 }
 
-/** Resolve a link inside the container using the destination extractor's path rules. */
+/** Run the extractor's filesystem-free checks without leaking paths from tar warnings. */
+function canExtract(entry: EntryData): boolean {
+  try {
+    return strictTar.check(entry);
+  } catch {
+    return false;
+  }
+}
+
+/** Resolve a relative link without crossing the container or a protected path. */
 function internalSymlinkTarget(
   entryRelPath: string,
   target: string,
   protectedKeys: ReadonlySet<string>,
-  extractor: 'node-tar' | 'toybox',
+  caseInsensitive: boolean,
 ): string | undefined {
   if (target.length === 0 || target.includes('\0') || target.includes('\\') || target.startsWith('/')) return undefined;
-  if (extractor === 'node-tar') {
-    const parts = target.split('/');
-    const firstName = parts.findIndex((part) => part !== '..' && part !== '.' && part !== '');
-    if (firstName !== -1 && parts.includes('..', firstName)) return undefined;
-  }
   const resolved = path.posix.join(path.posix.dirname(entryRelPath), target);
   if (resolved === '.' || resolved === '..' || resolved.startsWith('../') || resolved.startsWith('/')) return undefined;
-  return matchesPrefix(resolved, protectedKeys, extractor === 'node-tar') ? undefined : resolved;
+  return matchesPrefix(resolved, protectedKeys, caseInsensitive) ? undefined : resolved;
 }
 
 function lstatOrUndefined(filePath: string): Stats | undefined {
@@ -305,7 +310,9 @@ export async function packDirectory(rootDir: string, options: PackDirectoryOptio
         if ('isSymbolicLink' in stat && typeof stat.isSymbolicLink === 'function' && stat.isSymbolicLink()) {
           try {
             const target = readlinkSync(path.join(canonicalRoot, rel));
-            const resolved = internalSymlinkTarget(rel, target, excludeKeys, 'node-tar');
+            const link = new EntryData(new Header({ type: 'SymbolicLink', path: entryPath, linkpath: target }));
+            if (!canExtract(link)) return false;
+            const resolved = internalSymlinkTarget(rel, target, excludeKeys, true);
             return resolved !== undefined && !matchesPrefix(resolved, symlinkKeys, true);
           } catch {
             return false;
@@ -345,12 +352,17 @@ export async function validateTarBuffer(tarBuffer: Buffer, options: ValidateTarO
   try {
     for await (const entry of entries(tarBuffer, { strict: true })) {
       const rel = normalizeEntryPath(entry.path);
+      if (!ALLOWED_TAR_TYPES.has(entry.type)) {
+        throw invalidState(`session state archive contains unsupported entry type "${entry.type}"`);
+      }
+      if (extractor === 'node-tar' && !canExtract(entry)) {
+        throw invalidState(entry.type === 'SymbolicLink'
+          ? 'session state archive contains an unsafe symlink'
+          : 'session state archive contains an invalid path');
+      }
       if (rel === '' && entry.type === 'Directory') {
         await entry.bytes();
         continue;
-      }
-      if (!ALLOWED_TAR_TYPES.has(entry.type)) {
-        throw invalidState(`session state archive contains unsupported entry type "${entry.type}"`);
       }
       if (!isSafeRelativePath(rel)) {
         throw invalidState('session state archive contains an invalid path');
@@ -366,7 +378,7 @@ export async function validateTarBuffer(tarBuffer: Buffer, options: ValidateTarO
       }
       if (entry.type === 'SymbolicLink') {
         const target = entry.linkpath ?? '';
-        const resolved = internalSymlinkTarget(rel, target, protectedKeys, extractor);
+        const resolved = internalSymlinkTarget(rel, target, protectedKeys, caseInsensitive);
         if (resolved === undefined) {
           throw invalidState('session state archive contains an unsafe symlink');
         }
@@ -463,7 +475,7 @@ export async function canonicalizeAndroidTar(rawTar: Buffer): Promise<Buffer> {
     if (entry.type === 'SymbolicLink') {
       const target = entry.linkpath ?? '';
       if (
-        internalSymlinkTarget(rel, target, protectedKeys, 'toybox') === undefined ||
+        internalSymlinkTarget(rel, target, protectedKeys, false) === undefined ||
         Buffer.byteLength(rel, 'utf8') > TOYBOX_USTAR_MAX_BYTES ||
         Buffer.byteLength(target, 'utf8') > TOYBOX_USTAR_MAX_BYTES
       ) {

@@ -565,7 +565,7 @@ await agent.act('Pay with the saved card');
 | [`keyboard.dismiss`, `keyboard.isShown`](/reference/mobile#screen) on a screen | - | - | - | yes |
 | `context.storage.get`, `context.storage.set` | yes | - | - | with provider storage |
 | [`launch({ name })`](#launch) on the same target | yes | yes | - | yes |
-| `launch({ name, session })` | yes | - | - | - |
+| `launch({ name, session })` | yes | - | - | [yes, on supported local devices](/reference/mobile#session-storage) |
 
 A dash usually means a type error with the engine's `test` or
 [`createTest`](/reference/test#createtest). A few calls compile and fail at runtime.

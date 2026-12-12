@@ -67,11 +67,13 @@ describe('archive validation and extraction', () => {
     symlinkSync('../file', path.join(source, 'sub', 'direct'));
     symlinkSync('sub/direct', path.join(source, 'chain'));
     symlinkSync('sub/../file', path.join(source, 'backtrack'));
+    symlinkSync('C:notes', path.join(source, 'drive'));
     const destination = makeTempDir('e2e-link-dest-');
     await unpackDirectory(destination, await validateTarBuffer(await packDirectory(source)));
     expect(readFileSync(path.join(destination, 'sub', 'direct'), 'utf8')).toBe('ok');
     expect(lstatSync(path.join(destination, 'chain'), { throwIfNoEntry: false })).toBeUndefined();
     expect(lstatSync(path.join(destination, 'backtrack'), { throwIfNoEntry: false })).toBeUndefined();
+    expect(lstatSync(path.join(destination, 'drive'), { throwIfNoEntry: false })).toBeUndefined();
 
     const links = [
       { name: 'chain', type: 'symlink', linkname: 'sub/direct' },
@@ -79,8 +81,13 @@ describe('archive validation and extraction', () => {
     ] as const;
     await expect(validateTarBuffer(await makeTar(links))).rejects.toThrow(/symlink chain/);
     await expect(validateTarBuffer(await makeTar(links.toReversed()))).rejects.toThrow(/symlink chain/);
-    const backtrack = await makeTar([{ name: 'backtrack', type: 'symlink', linkname: 'sub/../file' }]);
-    await expect(validateTarBuffer(backtrack)).rejects.toThrow(/unsafe symlink/);
+    for (const linkname of ['sub/../file', 'C:notes', 'c:/notes']) {
+      const unsafe = await makeTar([{ name: 'link', type: 'symlink', linkname }]);
+      await expect(validateTarBuffer(unsafe)).rejects.toMatchObject({
+        code: 'INVALID_STATE', message: 'session state archive contains an unsafe symlink',
+      });
+    }
+    await expect(validateTarBuffer(await makeTar([{ name: 'C:notes', content: 'data' }]))).rejects.toThrow(/invalid path/);
   });
 
   it('does not follow symlinks in clearDirs and safely unpacks/clears read-only directories', async () => {
