@@ -865,7 +865,11 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       }
       throw cause;
     }
-    const slot = { directory: resource.receiptDir ?? receiptDirectory(), session, leaseId: binding.leaseId };
+    const slot = {
+      directory: resource.receiptDir ?? receiptDirectory(),
+      session: binding.leaseId === undefined ? `${this.options.platform}:${booted.id}` : session,
+      leaseId: binding.leaseId,
+    };
     const deviceKind = typeof booted.kind === 'string' ? booted.kind : undefined;
     const isRemoteDaemon = binding.client?.stateDir === undefined && !ambientDaemonIsLocal();
     const hostPlatform = this.stateRunner?.hostPlatform ?? process.platform;
@@ -894,7 +898,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
           env: process.env,
           runner: this.stateRunner,
         }),
-        { slot: { ...slot, session: `${this.options.platform}:${booted.id}` } },
+        { slot },
       );
     }
     await this.stateLifecycle.drainAndScrub({ signal });

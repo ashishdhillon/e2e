@@ -59,6 +59,9 @@ describe('mobile session state lifecycle', () => {
     const token = path.join(sim.groupDir!, 'token');
     expect(readFileSync(token, 'utf8')).toBe('alice');
     expect(defaults.has(`${groupId}.plist`)).toBe(true);
+    await expect(bootStateHarness({ ...options, runner: { ...runner, hostPlatform: 'linux' } })).rejects.toMatchObject({
+      code: 'ENGINE_FAILURE', message: expect.stringContaining('needs cleanup'),
+    });
     devices.set('UDID-1', installed);
     await bootStateHarness(options);
     expect(existsSync(token)).toBe(false);
