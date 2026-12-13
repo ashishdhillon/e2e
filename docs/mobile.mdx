@@ -714,6 +714,10 @@ fails the run as a configuration error with the provider's code, such as
 `INVALID_CONFIG` (exit code 2); any other error is
 `ENGINE_FAILURE` (exit code 3).
 
+For providers with `storage`, `release` must revoke the old lease's access
+before wiping app data. A worker may have failed to clear credentials or
+still have a write in flight. Don't reuse the device until the wipe succeeds.
+
 **`client`** is agent-device client configuration, as JSON data, applied on
 top of the session name and the `daemon` address. A lease that sets
 `session`, `daemonBaseUrl`, `daemonAuthToken`, `daemonTransport`,

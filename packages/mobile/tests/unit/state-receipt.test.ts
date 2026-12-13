@@ -24,7 +24,13 @@ async function slot(set: DeviceProviderStorage['set']) {
   const worker = prepared.workers![0]!;
   await original.start({ worker });
   const handle = await original.open();
-  return { original, handle, clear, receiptDir: worker.receiptDir!, replace: () => harness(options).start({ worker }) };
+  return {
+    original, handle, clear, receiptDir: worker.receiptDir!,
+    replace: () => harness(options).start({ worker }),
+    replaceWithoutStorage: async () => {
+      await harness({ ...options, device: { ...device, storage: undefined } }).start({ worker });
+    },
+  };
 }
 
 describe('storage receipts', () => {
@@ -33,7 +39,7 @@ describe('storage receipts', () => {
   it('blocks replacements before the first mutation and recovers after a late restore settles', async () => {
     const started = deferred();
     const finish = deferred();
-    const { original, handle, clear, replace } = await slot(async () => {
+    const { original, handle, clear, replace, replaceWithoutStorage } = await slot(async () => {
       started.resolve();
       await finish.promise;
     });
@@ -41,6 +47,7 @@ describe('storage receipts', () => {
     await started.promise;
     try {
       await expect(replace()).rejects.toMatchObject({ code: 'ENGINE_FAILURE', message: expect.stringContaining('undrained') });
+      await expect(replaceWithoutStorage()).rejects.toMatchObject({ code: 'ENGINE_FAILURE', message: expect.stringContaining('undrained') });
       await expect(handle.dispose({ ...call, timeoutMs: 10 })).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
     } finally {
       finish.resolve();
@@ -50,6 +57,17 @@ describe('storage receipts', () => {
     expect(clear).toHaveBeenCalledTimes(1);
     await replace();
     expect(clear).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses a replacement without storage until a worker clears the dirty lease', async () => {
+    const { handle, clear, replace, replaceWithoutStorage } = await slot(async () => {});
+    await handle.storage!.set(snapshot, call);
+    clear.mockRejectedValueOnce(new Error('cleanup failed'));
+    await expect(handle.dispose(call)).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
+    await expect(replaceWithoutStorage()).rejects.toMatchObject({ code: 'ENGINE_FAILURE', retryable: false });
+    await replace();
+    expect(clear).toHaveBeenCalledTimes(2);
+    await replaceWithoutStorage();
   });
 
   it('invalidates observed nodes when a restore mutates but has not settled by its deadline', async () => {

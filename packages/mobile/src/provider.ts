@@ -120,6 +120,7 @@ export interface DeviceProvider {
   /** Label in progress lines and error messages. */
   readonly name: string;
   acquire(request: DeviceRequest): Promise<DeviceLease>;
+  /** Revoke outstanding access and wipe app data before reuse, even if worker cleanup failed or is still in flight. */
   release(lease: DeviceLease, context: DeviceReleaseContext): Promise<void>;
   /**
    * Records the leased device for an attempt that records video, in place of

@@ -175,13 +175,15 @@ export class MobileStateLifecycle {
     return this.pending > 0 || this.dirtyAppIds.size > 0;
   }
 
-  /** Binds the active worker's storage backend and loads any uncleared taint left on this slot by a previous worker. */
+  /** Check the previous worker's receipt even if this worker has no storage hooks. */
   attach(backend: StorageBackend | undefined, { slot }: { readonly slot: SlotTaintKey }): void {
-    this.backend = backend;
-    this.slot = backend === undefined ? undefined : slot;
-    if (this.slot !== undefined) {
-      for (const appId of readSlotTaint(this.slot)) this.dirtyAppIds.add(appId);
+    const appIds = readSlotTaint(slot);
+    if (appIds.length > 0 && backend === undefined) {
+      throw new EngineError('ENGINE_FAILURE', 'mobile storage slot needs cleanup but storage is unavailable; use a clean device in a new run', { retryable: false });
     }
+    this.backend = backend;
+    this.slot = slot;
+    for (const appId of appIds) this.dirtyAppIds.add(appId);
   }
 
   /** Late settlements after disposal must not overwrite a replacement worker's receipt. */
