@@ -676,9 +676,11 @@ An element in a frame that a CSS transform rotates, mirrors, skews, or
 tilts in 3D, on the frame or on an element around it, has no box. Its
 locators still act on it, but `tap({ position })` and `locator.screenshot()`
 fail with `LOCATOR_NOT_FOUND`, `boundingBox()` returns `null`, and the
-agent's semantic tree shows it with no box. A
-frame that a transform only moves or scales keeps its boxes where it is
-drawn. A transform the browser does not draw, such as one on a
+agent's semantic tree shows it with no box. So does an element in a frame
+inside `transform-style: preserve-3d` whose transforms would draw it
+differently if each element were flattened, as Chromium does for some
+styles. A frame that a transform only moves or scales keeps its boxes where
+it is drawn. A transform the browser does not draw, such as one on a
 `display: contents` element, or on an element around a modal dialog that
 holds the frame, changes nothing.
 

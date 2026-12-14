@@ -24,7 +24,8 @@ interface Rect {
  * Page-side: how much the iframe `frame` is drawn enlarged or shrunk along
  * each axis in its document's viewport, as the transforms on it and the
  * elements it is drawn in place it; null when they turn, mirror, or skew
- * it, or tilt it under a perspective, so no scale of its boxes
+ * it, or tilt it under a perspective, or keep it in a 3D space that would
+ * draw it otherwise if each element flattened it, so no scale of its boxes
  * says where its document shows. An element that draws no transform
  * (`display: contents`, an inline box that is not replaced) is passed
  * over, and an element in the top layer (a modal dialog, an open popover,
@@ -116,9 +117,15 @@ export function frameScale(frame: Element): FrameScale | null {
     }
     return false;
   };
+  // A transform with its z axis dropped: how an element draws into the plane above it when that flattens it.
+  const flatten = ({ m11, m12, m14, m21, m22, m24, m41, m42, m44 }: DOMMatrix): DOMMatrix => DOMMatrix.fromMatrix({ m11, m12, m14, m21, m22, m24, m41, m42, m44 });
   // The transforms of a run of elements kept in one 3D space compose before the browser flattens the run into the plane
   // above it: two turns that each only narrow the frame can turn it over together, so the run is checked as one.
   let run = new DOMMatrix();
+  // The same run flattened at each element, as the browser draws it when a property `keeps3d` does not know of groups
+  // the run all the same: Chromium groups for more properties than CSS Transforms 2 names. A run whose two results
+  // turn, mirror, scale, or tilt the frame differently could be drawn either way, so no scale says where it shows.
+  let flat = new DOMMatrix();
   for (let node: Element | null = frame, top = false; node !== null && !top; node = drawnParent(node)) {
     top = inTopLayer(node);
     const style = getComputedStyle(node);
@@ -127,11 +134,14 @@ export function frameScale(frame: Element): FrameScale | null {
     // A move toward or away from the viewer under a perspective only enlarges or shrinks the frame; a tilt there does not.
     if (perspectiveOver(node) && ![matrix.m13, matrix.m23, matrix.m31, matrix.m32].every(near)) return null;
     run = matrix.multiply(run);
+    flat = flatten(matrix).multiply(flat);
     if (!top && preservedBy(node)) continue;
     // The frame lies in the plane z = 0, which a perspective of the run's own (m34) leaves flat unless the run also
     // tilts, which moves x or y into w (m14, m24).
     if (!(near(run.m12) && near(run.m21) && run.m11 > 0 && run.m22 > 0 && near(run.m14) && near(run.m24))) return null;
+    if (![run.m11 - flat.m11, run.m12 - flat.m12, run.m21 - flat.m21, run.m22 - flat.m22, run.m14 - flat.m14, run.m24 - flat.m24].every(near)) return null;
     run = new DOMMatrix();
+    flat = new DOMMatrix();
   }
   // The laid-out border box from the computed size, which keeps the fractions `offsetWidth` rounds away.
   const style = getComputedStyle(frame);
