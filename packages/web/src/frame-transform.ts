@@ -131,36 +131,29 @@ async function sessionOf(frame: Frame): Promise<{ session: CDPSession; root: Fra
  * How the browser draws the iframe `element`, in `session`'s coordinates,
  * against its laid-out border box: null when it is not drawn as one upright
  * rectangle. The protocol knows no Playwright handle, so the element is kept
- * on its window and found among the frame owners `session` draws.
+ * on its window and read back in the document `session` draws it in.
  */
 async function drawnSize(session: CDPSession, element: ElementHandle): Promise<{ drawn: Size; laid: Size } | null> {
   const key = `e2e.frame.${randomUUID()}`;
   const laid = await element.evaluate(readFrame, key);
   try {
-    const ids: string[] = [];
-    const walk = ({ frame, childFrames = [] }: { frame: { id: string }; childFrames?: { frame: { id: string } }[] }): void => {
-      ids.push(frame.id);
-      childFrames.forEach(walk);
+    // Every document `session` draws has its main world among these, and only the element's document keeps it under `key`.
+    const contexts: number[] = [];
+    const created = ({ context }: { context: { id: number; auxData?: Record<string, unknown> } }): void => {
+      if (context.auxData?.['isDefault'] === true) contexts.push(context.id);
     };
-    walk((await session.send('Page.getFrameTree')).frameTree);
-    const owners = await Promise.all(ids.map(async (frameId) => {
-      // The main frame, and a frame gone since the tree was read, has no owner.
-      const owner = await session.send('DOM.getFrameOwner', { frameId }).catch(() => undefined);
-      if (owner === undefined) return undefined;
-      const { object } = await session.send('DOM.resolveNode', { backendNodeId: owner.backendNodeId });
-      if (object.objectId === undefined) return undefined;
-      const { result } = await session.send('Runtime.callFunctionOn', {
-        objectId: object.objectId,
-        functionDeclaration: 'function (key) { return globalThis[key] === this; }',
-        arguments: [{ value: key }],
-        returnByValue: true,
-      });
-      await session.send('Runtime.releaseObject', { objectId: object.objectId });
-      return result.value === true ? owner.backendNodeId : undefined;
+    session.on('Runtime.executionContextCreated', created);
+    await session.send('Runtime.enable');
+    session.off('Runtime.executionContextCreated', created);
+    const found = await Promise.all(contexts.map(async (contextId) => {
+      // A context whose document went away since it was listed holds nothing.
+      const evaluated = await session.send('Runtime.evaluate', { expression: `globalThis[${JSON.stringify(key)}]`, contextId }).catch(() => undefined);
+      return evaluated?.result.subtype === 'node' ? evaluated.result.objectId : undefined;
     }));
-    const backendNodeId = owners.find((each) => each !== undefined);
-    if (backendNodeId === undefined) return null;
-    const { quads } = await session.send('DOM.getContentQuads', { backendNodeId });
+    const objectId = found.find((each) => each !== undefined);
+    if (objectId === undefined) return null;
+    // An element the browser draws no box for has no quads to give, and is placed nowhere like a frame not drawn upright.
+    const quads = await session.send('DOM.getContentQuads', { objectId }).then((answer) => answer.quads, () => []);
     if (quads.length !== 1) return null;
     // The corners start at the element's own top left and go clockwise as laid out, so a turn or a mirror moves them.
     const [x1 = Number.NaN, y1 = Number.NaN, x2 = Number.NaN, y2 = Number.NaN, x3 = Number.NaN, y3 = Number.NaN, x4 = Number.NaN, y4 = Number.NaN] = quads[0] ?? [];

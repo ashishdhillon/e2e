@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { launch, prepare, type PreparedEngine } from '@e2e-dev/core';
 import type { SemanticNode } from '@e2e-dev/core/engine';
 import { web, type BrowserName } from '../../src/index.ts';
+import { closeRemoteChrome, launchRemoteChrome, type RemoteChrome } from '../helpers/cdp-host.ts';
 import { appAt, call, openHandle, startWorker } from '../helpers/harness.ts';
 
 /** Two 100 by 40 buttons side by side, each recording a click on it in `window.clicked`. */
@@ -229,5 +230,58 @@ describe('an iframe a CSS transform draws', () => {
         await worker.dispose({ signal: AbortSignal.timeout(30_000) });
       }
     }, 60_000);
+  });
+});
+
+describe('an out-of-process iframe a CSS transform draws', () => {
+  // The page and its frame are on two sites, so a browser that isolates sites draws the frame in another process.
+  const server = createServer((request, response) => {
+    const port = request.socket.localPort;
+    response.writeHead(200, { 'content-type': 'text/html' });
+    const listen = "<!doctype html><style>body{margin:0}</style><script>window.clicked = []; addEventListener('message', (event) => clicked.push(event.data))</script>";
+    const pages: Readonly<Record<string, string>> = {
+      '/': `${listen}<iframe style="display:block;border:0;width:200px;height:40px;margin:50px;rotate:360deg" src="http://localhost:${port}/frame"></iframe>`,
+      // The cross-site frame's document holds an upright turned frame, which holds another on the same site, both drawn by its process.
+      '/nested': `${listen}<iframe style="display:block;border:0;width:400px;height:200px;margin:10px" src="http://localhost:${port}/outer"></iframe>`,
+      '/outer': '<!doctype html><style>body{margin:0}</style><iframe style="display:block;border:0;width:300px;height:140px;margin:20px;rotate:360deg" src="/middle"></iframe>',
+      '/middle': '<!doctype html><style>body{margin:0}</style><iframe style="display:block;border:0;width:200px;height:40px;margin:50px;rotate:360deg" src="/frame"></iframe>',
+      '/frame': "<style>body{margin:0}button{display:block;float:left;width:100px;height:40px;margin:0;border:0}</style><button onclick='top.postMessage(this.textContent, `*`)'>Left</button><button onclick='top.postMessage(this.textContent, `*`)'>Right</button>",
+    };
+    response.end(pages[request.url ?? '/'] ?? 'not found');
+  });
+
+  let chrome: RemoteChrome;
+  let prepared: PreparedEngine<ReturnType<typeof web>>;
+
+  beforeAll(async () => {
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    if (address === null || typeof address === 'string') throw new Error('test server has no port');
+    chrome = await launchRemoteChrome(['--site-per-process']);
+    prepared = prepare(web({ connect: { cdpEndpoint: () => chrome.endpoint } }), { app: { url: `http://127.0.0.1:${address.port}` } });
+  }, 60_000);
+
+  afterAll(async () => {
+    await prepared?.dispose();
+    if (chrome !== undefined) await closeRemoteChrome(chrome);
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+
+  it('taps a position in an element of a frame a transform draws upright', async () => {
+    await using session = await launch(prepared);
+    await session.screen.navigate('/');
+    const right = session.screen.frameLocator('iframe').getByRole('button', 'Right');
+    expect(await right.boundingBox()).toEqual({ x: 150, y: 50, width: 100, height: 40 });
+    await right.tap({ position: { x: 10, y: 10 } });
+    await expect.poll(() => session.screen.evaluate<string[]>('window.clicked')).toEqual(['Right']);
+  });
+
+  it('taps a position in an element of upright turned frames inside a frame from another site', async () => {
+    await using session = await launch(prepared);
+    await session.screen.navigate('/nested');
+    const right = session.screen.frameLocator('iframe').frameLocator('iframe').frameLocator('iframe').getByRole('button', 'Right');
+    expect(await right.boundingBox()).toEqual({ x: 180, y: 80, width: 100, height: 40 });
+    await right.tap({ position: { x: 10, y: 10 } });
+    await expect.poll(() => session.screen.evaluate<string[]>('window.clicked')).toEqual(['Right']);
   });
 });
