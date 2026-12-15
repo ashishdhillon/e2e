@@ -162,7 +162,8 @@ export class MobileStateLifecycle {
   constructor(
     private readonly trackDeviceCommand: <T>(pending: Promise<T>) => Promise<T>,
     private readonly settleDeviceCommands: (signal: AbortSignal) => Promise<void>,
-    private readonly onScreenMutated: () => void,
+    private readonly runAppOperation: <T>(signal: AbortSignal, label: string, run: (appId: string) => Promise<T>) => Promise<T>,
+    private readonly onScreenMutated: (closedApp?: string) => void,
   ) {}
 
   /** True when a working storage backend is attached for this surface's booted device. */
@@ -207,14 +208,14 @@ export class MobileStateLifecycle {
 
   /** Capture or restore marks the app dirty on success or at the first partial mutation. */
   private operate<T>(
-    appId: string,
     operation: EngineCall,
-    label: string,
+    action: 'capturing' | 'restoring',
     run: (backend: StorageBackend, call: StateBackendCall) => Promise<T>,
   ): Promise<T> {
     const backend = this.backend;
     if (backend === undefined) throw unsupported('mobile session storage is unavailable on this device');
-    return withOperationBudget(operation, label, (signal) => this.trackState(async () => {
+    const label = `${action} mobile session state`;
+    return withOperationBudget(operation, label, (signal) => this.runAppOperation(signal, label, (appId) => this.trackState(async () => {
       let mutated = false;
       const onMutate = (): void => {
         if (mutated) return;
@@ -227,19 +228,19 @@ export class MobileStateLifecycle {
         this.dirtyAppIds.add(appId);
         return result;
       } finally {
-        if (mutated) this.onScreenMutated();
+        if (mutated) this.onScreenMutated(action === 'restoring' ? appId : undefined);
       }
-    }));
+    })));
   }
 
   /** Reads the app's persisted storage. */
-  capture(appId: string, operation: EngineCall): Promise<EngineStorageData> {
-    return this.operate(appId, operation, 'capturing mobile session state', (backend, call) => backend.get(call));
+  capture(operation: EngineCall): Promise<EngineStorageData> {
+    return this.operate(operation, 'capturing', (backend, call) => backend.get(call));
   }
 
   /** Replaces the app's persisted storage. */
-  restore(appId: string, state: EngineStorageData, operation: EngineCall): Promise<void> {
-    return this.operate(appId, operation, 'restoring mobile session state', async (backend, call) => {
+  restore(state: EngineStorageData, operation: EngineCall): Promise<void> {
+    return this.operate(operation, 'restoring', async (backend, call) => {
       await backend.set(state, call);
       call.onMutate?.();
     });

@@ -641,7 +641,9 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   private readonly stateLifecycle = new MobileStateLifecycle(
     (pending) => this.track(pending),
     (signal) => this.settleInflight(signal),
-    () => {
+    (signal, label, run) => this.lifecycle(signal, () => run(this.requireStateAppId(label))),
+    (closedApp) => {
+      if (closedApp !== undefined) return this.forgetRemovedApp(closedApp, closedApp, true);
       this.launching = false;
       this.screenReplaced();
     },
@@ -2709,14 +2711,12 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
 
   /** Captures the pinned app's persisted state through the attached state backend. */
   async captureState(operation: EngineCall): Promise<EngineStorageData> {
-    if (this.handle === undefined) throw invalidState('state capture outside an open handle');
-    return this.stateLifecycle.capture(this.requireStateAppId('saving session state'), operation);
+    return this.stateLifecycle.capture(operation);
   }
 
   /** Replaces the pinned app's persisted state from a saved snapshot through the attached state backend. */
   async restoreState(state: EngineStorageData, operation: EngineCall): Promise<void> {
-    if (this.handle === undefined) throw invalidState('state restore outside an open handle');
-    await this.stateLifecycle.restore(this.requireStateAppId('restoring session state'), state, operation);
+    await this.stateLifecycle.restore(state, operation);
   }
 
   /** Validates that the engine is started and pinned to a valid reverse-DNS bundle id or Android package name. */
@@ -2725,7 +2725,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     const app = this.pinnedApp;
     if (app === undefined) {
       throw unsupported(
-        `${label} needs \`app.bundleId\` so this worker knows which app to target (even if the app is already installed from \`app.appPath\`, a fresh worker/host only resolves its id after \`context.installApp()\` or from \`app.bundleId\`)`,
+        `${label} needs \`app.bundleId\` or a build installed with \`app.install()\` on this worker`,
       );
     }
     if (!isValidAppId(app)) {

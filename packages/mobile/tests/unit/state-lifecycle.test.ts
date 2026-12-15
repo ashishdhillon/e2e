@@ -1,6 +1,6 @@
 /** Unit tests for the DeviceProvider.storage seam and surface dirty-state scrubbing lifecycle. */
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { EngineError, type EngineCall, type EngineStorageData } from '@e2e-dev/core/engine';
 import type { DeviceLease, DeviceProvider, DeviceStorageContext } from '../../src/provider.ts';
 import { harness } from '../helpers/harness.ts';
@@ -325,6 +325,7 @@ describe('DeviceProvider.storage seam', () => {
     // Leave a timed-out device command in `inflight`.
     const openAbort = new AbortController();
     const pendingOpen = h.surface.openApp('com.example.b', {}, openAbort.signal);
+    await vi.waitFor(() => expect(h.fake.methods()).toContain('apps.open'));
     openAbort.abort();
     await expect(pendingOpen).rejects.toMatchObject({ code: 'CANCELLED' });
 

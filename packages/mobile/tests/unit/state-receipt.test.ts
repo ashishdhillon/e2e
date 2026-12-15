@@ -36,6 +36,16 @@ async function slot(set: DeviceProviderStorage['set']) {
 describe('storage receipts', () => {
   afterEach(() => vi.unstubAllEnvs());
 
+  it('starts the pinned app fresh after restoring storage into an open handle', async () => {
+    const { original, handle } = await slot(async () => {});
+    await handle.openApp!(undefined, call);
+    await handle.storage!.set(snapshot, call);
+    await expect(handle.observe!({}, call)).rejects.toMatchObject({ code: 'INVALID_STATE' });
+    await handle.openApp!({ launchArguments: ['--restored'] }, call);
+    expect(original.fake.lastArgs('apps.open')).toMatchObject({ relaunch: true, launchArgs: ['--restored'] });
+    await handle.dispose(call);
+  });
+
   it('blocks replacements before the first mutation and recovers after a late restore settles', async () => {
     const started = deferred();
     const finish = deferred();
@@ -76,6 +86,7 @@ describe('storage receipts', () => {
       context.onMutate?.();
       await finish.promise;
     });
+    await handle.openApp!(undefined, call);
     const about = await observed(original, 'About');
     try {
       await expect(handle.storage!.set(snapshot, { ...call, timeoutMs: 25 })).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
