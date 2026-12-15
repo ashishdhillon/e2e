@@ -120,6 +120,9 @@ interface NavigationWatch {
   url?: string;
 }
 
+/** A frame element's border box in the top-level viewport, and where its content box sits inside it. */
+type FrameBox = NonNullable<LocatedFrame>['ancestors'][number];
+
 type RoutePredicate = (url: URL) => boolean;
 type RouteHandler = (route: Route) => Promise<void>;
 
@@ -1122,30 +1125,39 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
   private async frameGeometry(elements: readonly MeasurableFrame[], hidden: boolean): Promise<{ box: LocatedFrame; hidden: boolean }> {
     if (elements.length === 0) return { box: undefined, hidden };
     try {
-      const scales: FrameScale[] = [];
+      // Each frame is placed from its box in its own document, carried into the top viewport by the frames above it:
+      // Playwright adds an out-of-process frame's position to the boxes in it unscaled, so a frame a scaled frame of
+      // another site holds would land as if that frame were drawn at its laid-out size.
       let scale: FrameScale = { x: 1, y: 1 };
+      let origin = { x: 0, y: 0 };
+      const boxes: FrameBox[] = [];
       for (const each of elements) {
+        // A frame with no box shows nothing of the frames inside it.
+        if ((await each.boundingBox()) === null) return { box: null, hidden };
         const handle = await each.elementHandle();
-        const own = await frameScale(handle).finally(() => handle.dispose());
-        if (own === null) return { box: null, hidden };
-        scale = { x: scale.x * own.x, y: scale.y * own.y };
-        scales.push(scale);
+        try {
+          const own = await frameScale(handle);
+          if (own === null) return { box: null, hidden };
+          const local = await handle.evaluate((node) => {
+            const { x, y, width, height } = node.getBoundingClientRect();
+            return { x, y, width, height };
+          });
+          const border = { x: origin.x + local.x * scale.x, y: origin.y + local.y * scale.y, width: local.width * scale.x, height: local.height * scale.y };
+          scale = { x: scale.x * own.x, y: scale.y * own.y };
+          const inset = scaleRect(await handle.evaluate(readSemanticsFunction<{ kind: 'frameInset' }>, {
+            testIdAttribute: this.testIdAttribute,
+            secureFieldSelector: SECURE_FIELD_SELECTOR,
+            mode: { kind: 'frameInset' as const },
+          }), scale);
+          origin = { x: border.x + inset.x, y: border.y + inset.y };
+          boxes.push({ border, inset });
+        } finally {
+          await handle.dispose();
+        }
       }
-      const boxes = await Promise.all(elements.map(async (element, index) => {
-        const border = await element.boundingBox();
-        if (border === null) return null;
-        const inset = await element.evaluate(readSemanticsFunction<{ kind: 'frameInset' }>, {
-          testIdAttribute: this.testIdAttribute,
-          secureFieldSelector: SECURE_FIELD_SELECTOR,
-          mode: { kind: 'frameInset' as const },
-        });
-        return { border, inset: scaleRect(inset, scales[index] ?? scale) };
-      }));
-      const boxed = boxes.filter((box) => box !== null);
-      const innermost = boxed.at(-1);
-      // A frame with no box shows nothing of the frames inside it.
-      if (innermost === undefined || boxed.length !== boxes.length) return { box: null, hidden };
-      return { box: { ...innermost, ancestors: boxed.slice(0, -1) }, scale, hidden };
+      const innermost = boxes.at(-1);
+      if (innermost === undefined) return { box: undefined, hidden };
+      return { box: { ...innermost, ancestors: boxes.slice(0, -1) }, scale, hidden };
     } catch (cause) {
       throw translatePwError(cause, 'frame resolution');
     }

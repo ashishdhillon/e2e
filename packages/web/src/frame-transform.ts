@@ -142,9 +142,12 @@ async function drawnSize(session: CDPSession, element: ElementHandle): Promise<{
     const created = ({ context }: { context: { id: number; auxData?: Record<string, unknown> } }): void => {
       if (context.auxData?.['isDefault'] === true) contexts.push(context.id);
     };
+    // The session lists the contexts it has only when `Runtime` is turned on, so it is turned off again for the next read
+    // to list them afresh, including those a navigation made since.
     session.on('Runtime.executionContextCreated', created);
     await session.send('Runtime.enable');
     session.off('Runtime.executionContextCreated', created);
+    await session.send('Runtime.disable');
     const found = await Promise.all(contexts.map(async (contextId) => {
       // A context whose document went away since it was listed holds nothing.
       const evaluated = await session.send('Runtime.evaluate', { expression: `globalThis[${JSON.stringify(key)}]`, contextId }).catch(() => undefined);

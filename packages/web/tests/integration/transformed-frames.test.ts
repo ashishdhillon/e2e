@@ -75,6 +75,9 @@ const ROUTES: Readonly<Record<string, string>> = {
   // The wrapper's plane crosses the frame's, and the half of it in front would take the clicks the frame's right half shows.
   '/turned-back': framed('transform:rotateY(40deg);pointer-events:auto', (iframe) => `<div style="width:300px;transform:rotateY(-40deg);transform-style:preserve-3d;pointer-events:none">${iframe}</div>`),
   '/on-path': framed("offset-path:path('M 150 70 L 0 70');offset-rotate:auto"),
+  // A whole turn draws the frame upright, but only the browser's drawing can say so, which a turn by no angle does not need.
+  '/upright-middle': framed('rotate:360deg'),
+  '/nested-upright': '<!doctype html><style>body{margin:0}</style><iframe style="display:block;border:0;width:400px;height:200px" src="/upright-middle"></iframe>',
   '/dialog-tilted': framed('', (iframe) => `<div style="perspective:250px"><dialog style="margin:0;padding:0;border:0;width:300px;height:140px;transform:rotateY(20deg)">${iframe}</dialog></div><script>document.querySelector('dialog').showModal()</script>`),
 };
 
@@ -127,6 +130,15 @@ describe('an iframe a CSS transform draws', () => {
     expect(await session.screen.evaluate<string[]>('window.clicked')).toEqual(['Left']);
   });
 
+  it('taps a position in an element of an upright frame a transform that is not plain draws, inside another frame', async () => {
+    await using session = await launch(prepared);
+    await session.screen.navigate('/nested-upright');
+    const right = session.screen.frameLocator('iframe').frameLocator('iframe').getByRole('button', 'Right');
+    expect(await right.boundingBox()).toEqual({ x: 150, y: 50, width: 100, height: 40 });
+    await right.tap({ position: { x: 10, y: 10 } });
+    expect(await session.screen.evaluate<string[]>('frames[0].clicked')).toEqual(['Right']);
+  });
+
   // Playwright's own tap with no position misses an element a motion path turns, so only the refusal is checked here.
   it('refuses a tap at a position in an element of a frame a motion path turns', async () => {
     await using session = await launch(prepared);
@@ -177,6 +189,8 @@ describe('an iframe a CSS transform draws', () => {
         // The two turns about the middle both share cancel out in one 3D space.
         '/turned-back': { x: expect.closeTo(50, 3), y: 50, width: expect.closeTo(100, 3), height: 40 },
         '/on-path': undefined,
+        '/upright-middle': { x: 50, y: 50, width: 100, height: 40 },
+        '/nested-upright': { x: 50, y: 50, width: 100, height: 40 },
         '/barely-widened': { x: 0, y: 0, width: expect.closeTo(2001, 2), height: 40 },
         '/barely-narrowed': { x: 0, y: 0, width: expect.closeTo(999.2, 2), height: 40 },
         // Drawn without the perspective above it, the dialog's turn only narrows it: by cos 20deg about its middle.
@@ -214,7 +228,7 @@ describe('an iframe a CSS transform draws', () => {
       const opened = await openHandle(worker);
       try {
         const boxes: Record<string, SemanticNode['rect']> = {};
-        for (const route of ['/moved', '/scaled', '/unchanged', '/turned']) {
+        for (const route of ['/moved', '/scaled', '/unchanged', '/upright-middle', '/turned']) {
           await opened.handle.navigate({ url: `${url}${route}` }, call());
           await expect.poll(async () => named((await opened.handle.observe({}, call())).root, 'Left')).toBeDefined();
           boxes[route] = named((await opened.handle.observe({}, call())).root, 'Left')?.rect;
@@ -223,6 +237,7 @@ describe('an iframe a CSS transform draws', () => {
           '/moved': { x: 80, y: 70, width: 100, height: 40 },
           '/scaled': { x: 50, y: 50, width: 200, height: 80 },
           '/unchanged': { x: 50, y: 50, width: 100, height: 40 },
+          '/upright-middle': undefined,
           '/turned': undefined,
         });
       } finally {
@@ -243,6 +258,9 @@ describe('an out-of-process iframe a CSS transform draws', () => {
       '/': `${listen}<iframe style="display:block;border:0;width:200px;height:40px;margin:50px;rotate:360deg" src="http://localhost:${port}/frame"></iframe>`,
       // The cross-site frame's document holds an upright turned frame, which holds another on the same site, both drawn by its process.
       '/nested': `${listen}<iframe style="display:block;border:0;width:400px;height:200px;margin:10px" src="http://localhost:${port}/outer"></iframe>`,
+      // A cross-site frame scaled from its top left holds a frame on its own site, placed inside it at 30, 20.
+      '/scaled-nested': `${listen}<iframe style="display:block;border:0;width:400px;height:200px;margin:10px;transform:scale(2);transform-origin:0 0" src="http://localhost:${port}/holder"></iframe>`,
+      '/holder': '<!doctype html><style>body{margin:0}</style><iframe style="display:block;border:0;width:200px;height:40px;margin:20px 30px" src="/frame"></iframe>',
       '/outer': '<!doctype html><style>body{margin:0}</style><iframe style="display:block;border:0;width:300px;height:140px;margin:20px;rotate:360deg" src="/middle"></iframe>',
       '/middle': '<!doctype html><style>body{margin:0}</style><iframe style="display:block;border:0;width:200px;height:40px;margin:50px;rotate:360deg" src="/frame"></iframe>',
       '/frame': "<style>body{margin:0}button{display:block;float:left;width:100px;height:40px;margin:0;border:0}</style><button onclick='top.postMessage(this.textContent, `*`)'>Left</button><button onclick='top.postMessage(this.textContent, `*`)'>Right</button>",
@@ -272,6 +290,15 @@ describe('an out-of-process iframe a CSS transform draws', () => {
     await session.screen.navigate('/');
     const right = session.screen.frameLocator('iframe').getByRole('button', 'Right');
     expect(await right.boundingBox()).toEqual({ x: 150, y: 50, width: 100, height: 40 });
+    await right.tap({ position: { x: 10, y: 10 } });
+    await expect.poll(() => session.screen.evaluate<string[]>('window.clicked')).toEqual(['Right']);
+  });
+
+  it('places and taps an element of a frame inside a scaled frame from another site', async () => {
+    await using session = await launch(prepared);
+    await session.screen.navigate('/scaled-nested');
+    const right = session.screen.frameLocator('iframe').frameLocator('iframe').getByRole('button', 'Right');
+    expect(await right.boundingBox()).toEqual({ x: 270, y: 50, width: 200, height: 80 });
     await right.tap({ position: { x: 10, y: 10 } });
     await expect.poll(() => session.screen.evaluate<string[]>('window.clicked')).toEqual(['Right']);
   });
