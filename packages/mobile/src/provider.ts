@@ -185,7 +185,7 @@ export interface DeviceStorageContext {
 export interface DeviceProviderStorage {
   /** Reads the app's persisted storage on `lease`. */
   get(lease: DeviceLease, context: DeviceStorageContext): Promise<EngineStorageData>;
-  /** Replaces the app's whole persisted storage on `lease` with what `get` returned. Never a merge. */
+  /** Replaces the app's whole persisted storage on `lease` with what `get` returned and leaves the app closed. */
   set(lease: DeviceLease, storage: EngineStorageData, context: DeviceStorageContext): Promise<void>;
   /** Clears the app's persisted storage on `lease` so later handles start clean. */
   clear(lease: DeviceLease, context: DeviceStorageContext): Promise<void>;

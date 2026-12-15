@@ -761,7 +761,7 @@ a handle that saved or restored storage closes (retrying on the next open or
 worker disposal if cleanup fails) so credentials never leak into later
 sessionless tests; call `context.onMutate?.()` before mutating device storage
 so an aborted or partially failed `set()` is cleared too. `set()` must replace
-the app's persisted storage wholesale (never merge), and providers must treat
+the app's persisted storage wholesale and leave the app closed. Providers must treat
 `EngineStorageData` as credentials. Never persist, cache, log, or
 echo storage bytes in error messages. Leaving `storage` out omits `storage` on
 that provider's leases.

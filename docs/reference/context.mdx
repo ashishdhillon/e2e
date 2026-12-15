@@ -70,8 +70,9 @@ await context.storage.clear();
 await app.open();
 ```
 
-- `get` and `set` work only on web. In a [persistent web context](/reference/web#recovering-a-cdp-transport)
-  or on another platform, they fail with `UNSUPPORTED_CAPABILITY`.
+- `get` and `set` work on web and with [mobile providers](/mobile#hosted-devices)
+  that implement `storage`. In a [persistent web context](/reference/web#recovering-a-cdp-transport)
+  or on an unsupported target, they fail with `UNSUPPORTED_CAPABILITY`.
 - `get`, `set`, and `clear` are bounded by
   [`timeout`](/reference/config#timeout).
 
