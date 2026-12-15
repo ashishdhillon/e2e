@@ -5,6 +5,8 @@
  * somewhere its boxes do not say until they are drawn the same way.
  */
 
+import { randomUUID } from 'node:crypto';
+import type { CDPSession, ElementHandle, Frame } from 'playwright-core';
 import type { FrameChild } from '@e2e-dev/dom';
 
 /** How much a frame is drawn enlarged or shrunk along each axis: never mirrored. */
@@ -20,21 +22,27 @@ interface Rect {
   readonly height: number;
 }
 
+interface Size {
+  readonly width: number;
+  readonly height: number;
+}
+
+interface FrameRead extends Size {
+  /** The frame's scale when CSS alone says it, else null. */
+  readonly scale: FrameScale | null;
+}
+
 /**
- * Page-side: how much the iframe `frame` is drawn enlarged or shrunk along
- * each axis in its document's viewport, as the transforms on it and the
- * elements it is drawn in place it; null when they turn, mirror, or skew
- * it, or tilt it under a perspective, or keep it in a 3D space that would
- * draw it otherwise if each element flattened it, so no scale of its boxes
- * says where its document shows. An element that draws no transform
- * (`display: contents`, an inline box that is not replaced) is passed
- * over, and an element in the top layer (a modal dialog, an open popover,
- * a fullscreen element) is drawn by its own transform only. Sent to the
- * page as source text: self-contained.
+ * Page-side: the iframe's laid-out border box, and how much it is drawn
+ * enlarged or shrunk when it and every element above it that draws a
+ * transform only scale it up or down and move it in the plane; null when
+ * one does anything else (turns, mirrors, skews, or moves along z, or
+ * follows a motion path), which only the browser's drawing can place.
+ * Keeps the frame on its window under `key` when given, for the protocol
+ * to find. Sent to the page as source text: self-contained.
  */
-export function frameScale(frame: Element): FrameScale | null {
-  if (!(frame instanceof HTMLElement)) return null;
-  const AXES: Readonly<Record<string, string>> = { x: '1,0,0', y: '0,1,0', z: '0,0,1' };
+function readFrame(frame: Element, key: string | null): FrameRead {
+  if (key !== null) Reflect.set(globalThis, key, frame);
   // A computed value's components, split at the spaces outside parentheses: `calc(10% + 2px) 3px` is two.
   const components = (value: string): string[] => {
     const found: string[] = [];
@@ -51,24 +59,19 @@ export function frameScale(frame: Element): FrameScale | null {
     }
     return [...found, current];
   };
-  const drawnBy = (style: CSSStyleDeclaration): DOMMatrix => {
-    const matrix = new DOMMatrix();
-    // Only the z offset can change how a perspective draws the element; a percentage offset cannot be read here.
-    const offset = style.translate === 'none' ? [] : components(style.translate);
-    if (offset[2] !== undefined) matrix.multiplySelf(new DOMMatrix(`translateZ(${offset[2]})`));
-    if (style.rotate !== 'none') {
-      const parts = components(style.rotate);
-      const axis = parts.length === 1 ? AXES['z'] : parts.length === 2 ? AXES[parts[0] ?? ''] : parts.slice(0, 3).join(',');
-      matrix.multiplySelf(new DOMMatrix(`rotate3d(${axis ?? '0,0,1'},${parts.at(-1) ?? '0deg'})`));
-    }
-    if (style.scale !== 'none') {
-      const [x = '1', y = x, z = '1'] = components(style.scale);
-      matrix.multiplySelf(new DOMMatrix(`scale3d(${x},${y},${z})`));
-    }
-    if (style.transform !== 'none') matrix.multiplySelf(new DOMMatrix(style.transform));
-    return matrix;
+  const plain = (style: CSSStyleDeclaration): boolean => {
+    const matrix = /^matrix\((.*)\)$/.exec(style.transform)?.[1]?.split(', ').map(Number);
+    const scales = style.scale === 'none' ? [] : components(style.scale).map(Number);
+    return (
+      (style.transform === 'none' || (matrix !== undefined && matrix[1] === 0 && matrix[2] === 0 && (matrix[0] ?? 0) > 0 && (matrix[3] ?? 0) > 0)) &&
+      // A turn by no angle, about any axis, draws the frame as it is: its computed value keeps the zero, `0deg` or `x 0deg`.
+      (style.rotate === 'none' || Number.parseFloat(components(style.rotate).at(-1) ?? '') === 0) &&
+      scales.length <= 2 &&
+      scales.every((each) => each > 0) &&
+      (style.translate === 'none' || components(style.translate).length <= 2) &&
+      ['', 'none'].includes(style.getPropertyValue('offset-path'))
+    );
   };
-  const near = (value: number): boolean => Math.abs(value) < 1e-6;
   const recorded: unknown = Reflect.get(globalThis, Symbol.for('e2e.closedShadowRoots'));
   const closed = recorded instanceof WeakMap ? recorded : undefined;
   // The element above `node` in the tree as drawn: a slotted node's slot, which a closed root's `assignedSlot` hides, then its parent or host.
@@ -77,84 +80,127 @@ export function frameScale(frame: Element): FrameScale | null {
     const slot = node.assignedSlot ?? (shadow instanceof ShadowRoot ? ([...shadow.querySelectorAll('slot')].find((each) => each.assignedElements().includes(node)) ?? null) : null);
     return slot ?? node.parentElement ?? (node.parentNode instanceof ShadowRoot ? node.parentNode.host : null);
   };
-  // A box that is not laid out, or an inline box that is not replaced, draws no transform or perspective: the browser ignores both.
+  // A box that is not laid out, or an inline box that is not replaced, draws no transform: the browser ignores it.
   const drawsTransform = (node: Element, style: CSSStyleDeclaration): boolean =>
     style.display !== 'contents' && (style.display !== 'inline' || node === frame || node instanceof SVGElement);
-  const inTopLayer = (node: Element): boolean => node.matches(':modal, :popover-open, :fullscreen');
-  // Whether an element keeps its children in its 3D space: `transform-style: preserve-3d`, unless a grouping property
-  // flattens them into its plane all the same, which its computed `transform-style` does not say (CSS Transforms 2):
-  // overflow other than visible or clip, opacity below 1, a filter, a clip path, a mask, a blend mode, isolation, or
-  // a `clip` on an absolutely or fixed positioned box, the only one it applies to.
-  const keeps3d = (style: CSSStyleDeclaration): boolean =>
-    style.transformStyle === 'preserve-3d' &&
-    ['visible', 'clip'].includes(style.overflowX) &&
-    ['visible', 'clip'].includes(style.overflowY) &&
-    Number.parseFloat(style.opacity) >= 1 &&
-    style.filter === 'none' &&
-    style.clipPath === 'none' &&
-    ['', 'none'].includes(style.getPropertyValue('mask-image')) &&
-    style.mixBlendMode === 'normal' &&
-    style.isolation !== 'isolate' &&
-    (style.clip === 'auto' || !['absolute', 'fixed'].includes(style.position));
-  // Whether a perspective reaches `node`: set on the element above it that draws one, or on the first above a run of
-  // such elements that keep their children in their 3D space, or in the transform of one of that run. An element in the top layer is drawn apart from the elements above it, so none of theirs reaches it.
-  const perspectiveOver = (node: Element): boolean => {
-    if (inTopLayer(node)) return false;
-    for (let parent = drawnParent(node); parent !== null; parent = drawnParent(parent)) {
-      const style = getComputedStyle(parent);
-      if (!drawsTransform(parent, style)) continue;
-      if (style.perspective !== 'none') return true;
-      if (!keeps3d(style) || inTopLayer(parent)) return false;
-      if (!near(drawnBy(style).m34)) return true;
-    }
-    return false;
-  };
-  // Whether the element above `node` that draws a transform keeps `node` in its 3D space.
-  const preservedBy = (node: Element): boolean => {
-    for (let parent = drawnParent(node); parent !== null; parent = drawnParent(parent)) {
-      const style = getComputedStyle(parent);
-      if (drawsTransform(parent, style)) return keeps3d(style);
-    }
-    return false;
-  };
-  // A transform with its z axis dropped: how an element draws into the plane above it when that flattens it.
-  const flatten = ({ m11, m12, m14, m21, m22, m24, m41, m42, m44 }: DOMMatrix): DOMMatrix => DOMMatrix.fromMatrix({ m11, m12, m14, m21, m22, m24, m41, m42, m44 });
-  // The transforms of a run of elements kept in one 3D space compose before the browser flattens the run into the plane
-  // above it: two turns that each only narrow the frame can turn it over together, so the run is checked as one.
-  let run = new DOMMatrix();
-  // The same run flattened at each element, as the browser draws it when a property `keeps3d` does not know of groups
-  // the run all the same: Chromium groups for more properties than CSS Transforms 2 names. A run whose two results
-  // turn, mirror, scale, or tilt the frame differently could be drawn either way, so no scale says where it shows.
-  let flat = new DOMMatrix();
-  for (let node: Element | null = frame, top = false; node !== null && !top; node = drawnParent(node)) {
-    top = inTopLayer(node);
+  let flat = true;
+  // An element in the top layer (a modal dialog, an open popover, a fullscreen element) is drawn by its own transform only.
+  for (let node: Element | null = frame, top = false; node !== null && !top && flat; node = drawnParent(node)) {
+    top = node.matches(':modal, :popover-open, :fullscreen');
     const style = getComputedStyle(node);
-    if (!drawsTransform(node, style)) continue;
-    const matrix = drawnBy(style);
-    // A move toward or away from the viewer under a perspective only enlarges or shrinks the frame; a tilt there does not.
-    if (perspectiveOver(node) && ![matrix.m13, matrix.m23, matrix.m31, matrix.m32].every(near)) return null;
-    run = matrix.multiply(run);
-    flat = flatten(matrix).multiply(flat);
-    if (!top && preservedBy(node)) continue;
-    // The frame lies in the plane z = 0, which a perspective of the run's own (m34) leaves flat unless the run also
-    // tilts, which moves x or y into w (m14, m24).
-    if (!(near(run.m12) && near(run.m21) && run.m11 > 0 && run.m22 > 0 && near(run.m14) && near(run.m24))) return null;
-    if (![run.m11 - flat.m11, run.m12 - flat.m12, run.m21 - flat.m21, run.m22 - flat.m22, run.m14 - flat.m14, run.m24 - flat.m24].every(near)) return null;
-    run = new DOMMatrix();
-    flat = new DOMMatrix();
+    flat = !drawsTransform(node, style) || plain(style);
   }
   // The laid-out border box from the computed size, which keeps the fractions `offsetWidth` rounds away.
   const style = getComputedStyle(frame);
   const sides = (...names: string[]): number => (style.boxSizing === 'border-box' ? 0 : names.reduce((sum, name) => sum + (Number.parseFloat(style.getPropertyValue(name)) || 0), 0));
   const width = (Number.parseFloat(style.width) || 0) + sides('padding-left', 'padding-right', 'border-left-width', 'border-right-width');
   const height = (Number.parseFloat(style.height) || 0) + sides('padding-top', 'padding-bottom', 'border-top-width', 'border-bottom-width');
-  const box = frame.getBoundingClientRect();
   // The computed size keeps three decimals and the drawn box is in layout units, 1/64 px in Chromium and 1/60 px in
   // Firefox, so a frame no transform scales, such as one `33.3333%` wide, reads as drawn larger or smaller by under a
   // hundredth of a pixel: a size that close is not scaled. A scale of 1.0005 on a frame 2000 pixels wide draws it a
   // pixel wider, which is.
   const ratio = (drawn: number, laid: number): number => (laid > 0 && Math.abs(drawn - laid) >= 0.01 ? drawn / laid : 1);
-  return { x: ratio(box.width, width), y: ratio(box.height, height) };
+  const box = frame.getBoundingClientRect();
+  return { width, height, scale: flat ? { x: ratio(box.width, width), y: ratio(box.height, height) } : null };
+}
+
+/** `drawn` against `laid`, as `readFrame` compares them. */
+function drawnRatio(drawn: number, laid: number): number {
+  return laid > 0 && Math.abs(drawn - laid) >= 0.01 ? drawn / laid : 1;
+}
+
+/**
+ * The protocol session that draws `frame`'s document, and the frame whose
+ * viewport its coordinates start at: the page's main frame, or the
+ * out-of-process frame that holds `frame`.
+ */
+async function sessionOf(frame: Frame): Promise<{ session: CDPSession; root: Frame }> {
+  const context = frame.page().context();
+  for (let each = frame; ; ) {
+    const parent = each.parentFrame();
+    if (parent === null) return { session: await context.newCDPSession(frame.page()), root: each };
+    // Playwright opens a session on an out-of-process frame only and refuses one on a frame its parent's process
+    // draws, so a refusal means the parent's session draws this frame too.
+    const own = await context.newCDPSession(each).catch(() => undefined);
+    if (own !== undefined) return { session: own, root: each };
+    each = parent;
+  }
+}
+
+/**
+ * How the browser draws the iframe `element`, in `session`'s coordinates,
+ * against its laid-out border box: null when it is not drawn as one upright
+ * rectangle. The protocol knows no Playwright handle, so the element is kept
+ * on its window and found among the frame owners `session` draws.
+ */
+async function drawnSize(session: CDPSession, element: ElementHandle): Promise<{ drawn: Size; laid: Size } | null> {
+  const key = `e2e.frame.${randomUUID()}`;
+  const laid = await element.evaluate(readFrame, key);
+  try {
+    const ids: string[] = [];
+    const walk = ({ frame, childFrames = [] }: { frame: { id: string }; childFrames?: { frame: { id: string } }[] }): void => {
+      ids.push(frame.id);
+      childFrames.forEach(walk);
+    };
+    walk((await session.send('Page.getFrameTree')).frameTree);
+    const owners = await Promise.all(ids.map(async (frameId) => {
+      // The main frame, and a frame gone since the tree was read, has no owner.
+      const owner = await session.send('DOM.getFrameOwner', { frameId }).catch(() => undefined);
+      if (owner === undefined) return undefined;
+      const { object } = await session.send('DOM.resolveNode', { backendNodeId: owner.backendNodeId });
+      if (object.objectId === undefined) return undefined;
+      const { result } = await session.send('Runtime.callFunctionOn', {
+        objectId: object.objectId,
+        functionDeclaration: 'function (key) { return globalThis[key] === this; }',
+        arguments: [{ value: key }],
+        returnByValue: true,
+      });
+      await session.send('Runtime.releaseObject', { objectId: object.objectId });
+      return result.value === true ? owner.backendNodeId : undefined;
+    }));
+    const backendNodeId = owners.find((each) => each !== undefined);
+    if (backendNodeId === undefined) return null;
+    const { quads } = await session.send('DOM.getContentQuads', { backendNodeId });
+    if (quads.length !== 1) return null;
+    // The corners start at the element's own top left and go clockwise as laid out, so a turn or a mirror moves them.
+    const [x1 = Number.NaN, y1 = Number.NaN, x2 = Number.NaN, y2 = Number.NaN, x3 = Number.NaN, y3 = Number.NaN, x4 = Number.NaN, y4 = Number.NaN] = quads[0] ?? [];
+    const near = (value: number): boolean => Math.abs(value) < 0.01;
+    const upright = near(y2 - y1) && near(x4 - x1) && near(x3 - x2 - x4 + x1) && near(y3 - y2 - y4 + y1) && x2 > x1 && y4 > y1;
+    return upright ? { drawn: { width: x2 - x1, height: y4 - y1 }, laid } : null;
+  } finally {
+    await element.evaluate((_, name) => Reflect.deleteProperty(globalThis, name), key);
+  }
+}
+
+/**
+ * How much the iframe `element` is drawn enlarged or shrunk along each axis
+ * in its document's viewport; null when it is drawn turned, mirrored,
+ * skewed, or tilted, so no scale of its boxes says where its document shows.
+ * CSS says it for a frame that only plain scales and moves place. For any
+ * other, Chromium is asked where it draws the frame's corners; Firefox and
+ * WebKit tell a page no such thing, so there it is null.
+ */
+export async function frameScale(element: ElementHandle): Promise<FrameScale | null> {
+  const { scale } = await element.evaluate(readFrame, null);
+  if (scale !== null) return scale;
+  const frame = await element.ownerFrame();
+  if (frame === null || frame.page().context().browser()?.browserType().name() !== 'chromium') return null;
+  const { session, root } = await sessionOf(frame);
+  try {
+    const own = await drawnSize(session, element);
+    if (own === null) return null;
+    // The session's coordinates start at its root frame: a document drawn inside it is drawn at its own frame's scale.
+    let around: FrameScale = { x: 1, y: 1 };
+    if (frame !== root) {
+      const owner = await frame.frameElement();
+      const outer = await drawnSize(session, owner).finally(() => owner.dispose());
+      if (outer === null) return null;
+      around = { x: outer.drawn.width / outer.laid.width, y: outer.drawn.height / outer.laid.height };
+    }
+    return { x: drawnRatio(own.drawn.width / around.x, own.laid.width), y: drawnRatio(own.drawn.height / around.y, own.laid.height) };
+  } finally {
+    await session.detach();
+  }
 }
 
 /** `rect` as a frame drawn at `scale` shows it, from the frame's content box. */

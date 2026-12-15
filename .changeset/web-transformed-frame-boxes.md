@@ -2,6 +2,6 @@
 "@e2e-dev/web": patch
 ---
 
-Fix `tap({ position })` and `click({ position })` hitting the wrong point inside a rotated, scaled, or mirrored iframe.
+Fix element boxes inside scaled iframes to match where elements are drawn, and drop boxes for iframes that aren't drawn as an upright, unmirrored rectangle instead of acting at the wrong coordinates.
 
-In a scaled iframe they now hit the element where it shows. In a rotated or mirrored one they fail with `LOCATOR_NOT_FOUND` instead, as does `locator.screenshot()`, and `boundingBox()` returns `null`, while plain `tap()` and `click()` still work.
+Where an iframe has no box, `boundingBox()` returns `null` and `tap({ position })`, `click({ position })`, and `locator.screenshot()` fail with `LOCATOR_NOT_FOUND`, while plain `tap()` and `click()` still work; see [`frameLocator`](https://e2e.com/docs/reference/web#framelocator) for per-browser rules.

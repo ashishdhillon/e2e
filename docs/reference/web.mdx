@@ -672,17 +672,27 @@ for its steps:
 - An `agent.act` whose only change is in that frame never records a
   [replay](/cache#when-a-recording-is-written).
 
-An element in a frame that a CSS transform rotates, mirrors, skews, or
-tilts in 3D, on the frame or on an element around it, has no box. Its
-locators still act on it, but `tap({ position })` and `locator.screenshot()`
-fail with `LOCATOR_NOT_FOUND`, `boundingBox()` returns `null`, and the
-agent's semantic tree shows it with no box. So does an element in a frame
-inside `transform-style: preserve-3d` whose transforms would draw it
-differently if each element were flattened, as Chromium does for some
-styles. A frame that a transform only moves or scales keeps its boxes where
-it is drawn. A transform the browser does not draw, such as one on a
-`display: contents` element, or on an element around a modal dialog that
-holds the frame, changes nothing.
+When CSS transforms move or scale an iframe, or a chain of nested iframes,
+`boundingBox()`, `tap({ position })`, `click({ position })`,
+`locator.screenshot()`, and the agent's element coordinates all match where the
+element appears on screen. When a transform on the iframe or an ancestor falls
+outside the browser rules below, elements inside have no box: `boundingBox()`
+returns `null` right away, the agent's semantic tree lists elements in same-site
+frames without bounding boxes, and `tap({ position })`, `click({ position })`,
+and `locator.screenshot()` wait until the action timeout and fail with
+`LOCATOR_NOT_FOUND`. Plain locator actions like `tap()`, `click()`, and `fill()`
+still act on elements in mirrored, rotated, and 3D frames, though a plain tap
+can miss inside a frame turned by a motion path.
+
+- On Chromium, elements have boxes whenever the frame renders as an upright,
+  unmirrored rectangle, including 3D transforms that only shrink or enlarge it
+  and opposite rotations that cancel out. Elements have no box in frames that
+  render mirrored, rotated, skewed, turned by a motion path, or tilted by
+  perspective out of an upright rectangle.
+- On Firefox and WebKit, elements have boxes only when the frame and its
+  ancestors are moved or scaled in 2D with positive scale values. Any rotation
+  set with the `rotate` property, mirror, skew, 3D transform, or `offset-path`
+  leaves elements with no box.
 
 ```ts
 export interface FrameScreen extends ScreenQueries {

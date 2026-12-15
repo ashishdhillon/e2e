@@ -234,6 +234,16 @@ async function captureInto(
       truncated = true;
       continue;
     }
+    // A frame a transform scales draws its document's boxes scaled; one it turns or mirrors draws them where no box says: none is given.
+    const scale = await scope.read(() => frameScale(element).catch((cause: unknown) => {
+      checkReaderPage(frame.page(), cause);
+      return undefined;
+    }));
+    // Not placed, the frame's document is not read and is left out like one whose capture failed.
+    if (scale === undefined) {
+      truncated = true;
+      continue;
+    }
     const child = await scope.read(() => captureDocument({ ...deps, commit: stage }, frame, {
       framePath: [...framePath, selector],
       mainDocument: main,
@@ -250,8 +260,6 @@ async function captureInto(
       truncated = true;
       continue;
     }
-    // A frame a transform scales draws its document's boxes scaled; one it turns or mirrors draws them where no box says: none is given.
-    const scale = await scope.read(() => element.evaluate(frameScale));
     frameChildren.set(index, scale === null ? { tree: withoutBoxes(child.tree), inset } : scaledChild({ tree: child.tree, inset }, scale));
     nodeCount += child.nodeCount;
     truncated ||= child.truncated;
