@@ -36,6 +36,26 @@ async function slot(set: DeviceProviderStorage['set']) {
 describe('storage receipts', () => {
   afterEach(() => vi.unstubAllEnvs());
 
+  it('deducts time spent waiting for a launch from the provider restore budget', async () => {
+    const restore = vi.fn<DeviceProviderStorage['set']>(async () => {});
+    const { original, handle } = await slot(restore);
+    const launch = deferred<object>();
+    original.fake.respond('apps.open', () => launch.promise);
+    const opening = handle.openApp!(undefined, call);
+    await vi.waitFor(() => expect(original.fake.methods()).toContain('apps.open'));
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const restoring = handle.storage!.set(snapshot, call);
+      vi.setSystemTime(Date.now() + 4_000);
+      launch.resolve({ appBundleId: 'com.example.app' });
+      await Promise.all([opening, restoring]);
+      expect(restore.mock.calls[0]?.[2].timeoutMs).toBe(1_000);
+    } finally {
+      vi.useRealTimers();
+      await handle.dispose(call);
+    }
+  });
+
   it('starts the pinned app fresh after restoring storage into an open handle', async () => {
     const { original, handle } = await slot(async () => {});
     await handle.openApp!(undefined, call);

@@ -118,13 +118,15 @@ export interface StorageBackend {
 async function withOperationBudget<T>(
   operation: Pick<EngineCall, 'timeoutMs' | 'signal'>,
   label: string,
-  run: (signal: AbortSignal) => Promise<T>,
+  run: (signal: AbortSignal, remainingMs: () => number) => Promise<T>,
 ): Promise<T> {
   if (operation.signal.aborted) throw cancelled(`${label} cancelled`);
+  const deadline = Date.now() + operation.timeoutMs;
+  const remainingMs = () => Math.max(1, deadline - Date.now());
   const timeout = AbortSignal.timeout(Math.max(1, Math.ceil(operation.timeoutMs)));
   const signal = AbortSignal.any([operation.signal, timeout]);
   try {
-    return await raceAbort(() => run(signal), signal, label);
+    return await raceAbort(() => run(signal, remainingMs), signal, label);
   } catch (cause) {
     if (operation.signal.aborted) throw cancelled(`${label} cancelled`);
     if (timeout.aborted) throw new EngineError('OPERATION_TIMEOUT', `${label} timed out after ${operation.timeoutMs}ms`, { retryable: false });
@@ -215,7 +217,7 @@ export class MobileStateLifecycle {
     const backend = this.backend;
     if (backend === undefined) throw unsupported('mobile session storage is unavailable on this device');
     const label = `${action} mobile session state`;
-    return withOperationBudget(operation, label, (signal) => this.runAppOperation(signal, label, (appId) => this.trackState(async () => {
+    return withOperationBudget(operation, label, (signal, remainingMs) => this.runAppOperation(signal, label, (appId) => this.trackState(async () => {
       let mutated = false;
       const onMutate = (): void => {
         if (mutated) return;
@@ -224,7 +226,7 @@ export class MobileStateLifecycle {
         this.onScreenMutated();
       };
       try {
-        const result = await run(backend, { appId, timeoutMs: operation.timeoutMs, signal, onMutate });
+        const result = await run(backend, { appId, timeoutMs: remainingMs(), signal, onMutate });
         this.dirtyAppIds.add(appId);
         return result;
       } finally {
@@ -250,14 +252,13 @@ export class MobileStateLifecycle {
   async drainAndScrub({ signal, timeoutMs = DEFAULT_CLEANUP_TIMEOUT_MS }: { readonly signal: AbortSignal; readonly timeoutMs?: number | undefined }): Promise<void> {
     const backend = this.backend;
     if (!this.needsCleanup || backend === undefined) return;
-    const deadline = Date.now() + timeoutMs;
     try {
-      await withOperationBudget({ signal, timeoutMs }, 'clearing restored mobile session state', async (budgetSignal) => {
+      await withOperationBudget({ signal, timeoutMs }, 'clearing restored mobile session state', async (budgetSignal, remainingMs) => {
         await this.settleDeviceCommands(budgetSignal);
         for (const appId of this.dirtyAppIds) {
           if (budgetSignal.aborted) return;
           await this.trackState(async () => {
-            await backend.clear({ appId, timeoutMs: Math.max(1, deadline - Date.now()), signal: budgetSignal });
+            await backend.clear({ appId, timeoutMs: remainingMs(), signal: budgetSignal });
             this.dirtyAppIds.delete(appId);
           });
         }
