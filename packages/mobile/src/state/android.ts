@@ -153,6 +153,7 @@ export async function captureAndroidState(
   context.onMutate?.();
   // Stop the app before tarring so SQLite databases and their -wal files form one crash-consistent snapshot.
   await forceStopAndroidApp(adb, context.deviceId, context.appId, 'before session capture', runner, execOpts);
+  context.onAppStopped?.(context.appId);
 
   const cmd = wrapAndroidCommand(mode, context.appId, ANDROID_CAPTURE_BODY);
   // Use `shell -T` (adb shell v2): binary-clean stdout, separate stderr, and real remote exit codes.
@@ -200,6 +201,7 @@ export async function restoreAndroidState(
   const mode = await probeAndroidAccess(adb, context.deviceId, context.appId, runner, execOpts);
 
   await forceStopAndroidApp(adb, context.deviceId, context.appId, 'before session restore', runner, execOpts);
+  context.onAppStopped?.(context.appId);
 
   let owner: string | undefined;
   if (mode !== 'run-as') {

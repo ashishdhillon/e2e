@@ -43,6 +43,7 @@ export function createLocalStorageBackend(options: {
   readonly deviceId: string;
   readonly deviceKind?: string | undefined;
   readonly hasAppPath: boolean;
+  readonly onAppStopped: (appId: string) => void;
   readonly env: Readonly<Record<string, string | undefined>>;
   readonly runner?: StateCommandRunner | undefined;
 }): StorageBackend {

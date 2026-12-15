@@ -481,7 +481,7 @@ timeout; the next attempt waits for them to finish.
 ### Session storage
 
 Set a reverse-DNS `app.bundleId` and install the app on every worker device
-before restore. Restore runs before `context.installApp()` fixtures. Providers
+before restore. Restore runs before fixtures that call `app.install()`. Providers
 must call `context.onMutate?.()` before the first write in `set` so cleanup
 also covers partial restores.
 

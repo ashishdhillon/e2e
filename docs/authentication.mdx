@@ -97,11 +97,14 @@ Android, `/data/data/<package>` for debuggable builds or on rooted emulators
 `workers: 1`). Mobile targets using sessions need
 a reverse-DNS `app.bundleId` already installed on each worker device, and state
 saved or restored in an attempt is cleared when that attempt ends (available
-from `@e2e-dev/mobile` 0.14.0). Restoring a
-session doesn't open a page or launch the app, so start each test with
-`screen.navigate()` on web or `app.open()` on mobile (on Android, `session.save()` also stops the app for a
-consistent snapshot, so call it at the end of `test.setup` or call `app.open()`
-again before further assertions). Sessions last one run, are encrypted on disk with a key
+from `@e2e-dev/mobile` 0.14.0).
+
+Restoring a session doesn't open a page or launch the app. Start each test
+with `screen.navigate()` on web or `app.open()` on mobile. On local Android
+devices, `session.save()` stops the app for a consistent snapshot. Save at
+the end of `test.setup` or call `app.open()` again before further assertions.
+
+Sessions last one run, are encrypted on disk with a key
 held only in memory, and are deleted at cleanup. See
 [Sessions](/reference/security#sessions).
 

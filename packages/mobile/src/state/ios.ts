@@ -246,6 +246,7 @@ export async function restoreIosState(
 
   // Stop the app first so open file handles and cached UserDefaults do not overwrite restored files.
   await terminateIosApp(context.deviceId, context.appId, runner, execOpts);
+  context.onAppStopped?.(context.appId);
   if (signal.aborted) throw cancelled('restoring mobile session state cancelled');
 
   context.onMutate?.();

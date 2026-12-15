@@ -60,7 +60,7 @@ await context.storage.clear();
 | --- | --- |
 | `get()` | Reads the storage. |
 | `set(storage)` | Replaces the whole storage with what `get()` returned and leaves the app closed. A failed web restore keeps the live tabs. |
-| `clear()` | Clears storage and leaves the app closed. If reset is unsupported, the app stays open. |
+| `clear()` | Clears storage and leaves the app closed. On iOS, keychain items remain. If reset is unsupported, the app stays open. |
 
 The app stays closed after `set` and `clear`: call
 [`app.open()`](/reference/app#open) next.
@@ -70,8 +70,8 @@ await context.storage.clear();
 await app.open();
 ```
 
-- `get` and `set` work on web and with [mobile providers](/mobile#hosted-devices)
-  that implement `storage`. In a [persistent web context](/reference/web#recovering-a-cdp-transport)
+- `get` and `set` work on web and on [supported mobile devices](/reference/mobile#session-storage).
+  On local Android devices, `get` stops the app. In a [persistent web context](/reference/web#recovering-a-cdp-transport)
   or on an unsupported target, they fail with `UNSUPPORTED_CAPABILITY`.
 - `get`, `set`, and `clear` are bounded by
   [`timeout`](/reference/config#timeout).
@@ -563,7 +563,7 @@ await agent.act('Pay with the saved card');
 | `forward` on a screen | yes | - | - | - |
 | `logs`, `errors` on a screen | yes | yes | - | - |
 | [`keyboard.dismiss`, `keyboard.isShown`](/reference/mobile#screen) on a screen | - | - | - | yes |
-| `context.storage.get`, `context.storage.set` | yes | - | - | with provider storage |
+| `context.storage.get`, `context.storage.set` | yes | - | - | [yes, on supported devices](/reference/mobile#session-storage) |
 | [`launch({ name })`](#launch) on the same target | yes | yes | - | yes |
 | `launch({ name, session })` | yes | - | - | [yes, on supported local devices](/reference/mobile#session-storage) |
 

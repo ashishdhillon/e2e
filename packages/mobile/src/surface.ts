@@ -895,6 +895,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
           deviceId: booted.id,
           deviceKind,
           hasAppPath: app.appPath !== undefined,
+          onAppStopped: (appId) => this.forgetRemovedApp(appId, appId, true),
           env: process.env,
           runner: this.stateRunner,
         }),

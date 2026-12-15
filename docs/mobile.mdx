@@ -921,7 +921,7 @@ export function cloudDevices(options: { provider: string; plugin: string; device
   keychain database alongside the app container. Use dedicated test simulators,
   not simulators with personal accounts.
 - Mobile session restore runs when an attempt launches, before
-  `context.installApp()` worker fixtures. Set `app.bundleId` to your bundle id
+  fixtures that call `app.install()`. Set `app.bundleId` to your bundle id
   or package name (not a display name) and install the app on each worker
   device beforehand (do not pass `{ reinstall: true }` in a fixture after
   restore).

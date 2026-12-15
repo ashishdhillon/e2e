@@ -30,7 +30,11 @@ describe('Android state capture and restore', () => {
     const mock = createAndroidRunner({ captureStdout: sampleTar });
     const h = await bootStateHarness({ platform: 'android', bundleId: 'com.example.app', runner: mock.runner });
 
+    await h.handle.openApp!(undefined, stateCall());
     const state = await h.handle.storage!.get(stateCall());
+    await expect(h.handle.observe!({}, stateCall())).rejects.toMatchObject({ code: 'INVALID_STATE' });
+    await h.handle.openApp!({ launchArguments: { restored: true } }, stateCall());
+    expect(h.fake.lastArgs('apps.open')).toMatchObject({ relaunch: true });
     expect(state.data.type).toBe('application/gzip');
     const stopIdx = mock.calls.findIndex((c) => c.includes('am force-stop --user 0 com.example.app'));
     const captureIdx = mock.calls.findIndex((c) => c.includes('tar -cf -'));

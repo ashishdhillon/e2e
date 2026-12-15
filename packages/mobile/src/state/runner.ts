@@ -56,6 +56,7 @@ export interface MobileStateContext {
   readonly hasAppPath?: boolean | undefined;
   readonly env: Readonly<Record<string, string | undefined>>;
   readonly runner?: StateCommandRunner | undefined;
+  readonly onAppStopped?: (appId: string) => void;
   /** Schedule cleanup after capture preflight or immediately before the first restore write. */
   readonly onMutate?: () => void;
 }
@@ -248,6 +249,6 @@ function abortReason(signal: AbortSignal): Error {
 /** Guidance appended when an app is not yet installed before a session restore runs. */
 export function installBeforeRestoreHint(hasAppPath: boolean | undefined): string {
   return hasAppPath === true
-    ? '; session restore runs before context.installApp() fixtures, so install the app on each worker device beforehand'
+    ? '; session restore runs before fixtures that call app.install(), so install the app on each worker device beforehand'
     : '';
 }
