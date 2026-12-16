@@ -482,8 +482,8 @@ timeout; the next attempt waits for them to finish.
 
 Set a reverse-DNS `app.bundleId` and install the app on every worker device
 before restore. Restore runs before fixtures that call `app.install()`. Providers
-must call `context.onMutate?.()` before the first write in `set` so cleanup
-also covers partial restores.
+must call `context.onMutate?.()` before the first write in `set` to invalidate
+stale screen references. [Cleanup](#storage-cleanup) also covers failed provider calls.
 
 Local snapshots use an in-memory `.tar.gz` Blob with a 128 MiB payload limit,
 1 MiB of extra space for the manifest and tar overhead, and a 64 MiB compressed
