@@ -5,6 +5,7 @@ import { Deadline, EngineError, pollCondition, TestError, type KeyModifier, type
 import {
   asActionable,
   describe,
+  dispatchedInput,
   isClassified,
   isNavigationRace,
   isPwTimeout,
@@ -96,7 +97,9 @@ async function setChecked(target: ActionTarget, checked: boolean, operation: Con
     try {
       await clickControl({ kind: 'element', element }, verb, { timeout: remaining(), signal: operation.signal });
     } catch (cause) {
-      if (page.isClosed()) throw await closedFailure(cause);
+      // A page that closed before the click went out, as while its box was still disabled, says nothing of a
+      // change: the click's own failure says why it never went out.
+      if (page.isClosed() && dispatchedInput(cause)) throw await closedFailure(cause);
       throw cause;
     }
     let firstRead = true;
