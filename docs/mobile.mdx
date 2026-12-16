@@ -938,7 +938,7 @@ export function cloudDevices(options: { provider: string; plugin: string; device
   apps using `expo-secure-store`, `EncryptedSharedPreferences`, or
   `react-native-keychain` only decrypt restored sessions on the same emulator.
   Use `workers: 1` for the primary device and sign in separately on any second
-  device opened by `context.create()`. Unencrypted storage (`SharedPreferences`,
+  device opened by [`launch`](/reference/context#launch). Unencrypted storage (`SharedPreferences`,
   `AsyncStorage`, SQLite, MMKV, WebView) transfers across emulators. Android
   capture stops the app (`am force-stop --user 0`) before archiving
   `/data/data/<package>` so SQLite databases and their WAL files form a

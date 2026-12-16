@@ -314,7 +314,8 @@ test('approve login', { targets: ['web'] }, async ({ screen, launch }) => {
   with `scope: 'attempt'` leases a browser per client. A provider such as
   [smol](/integrations/smol) with `app` also runs a copy of the app per
   browser. Electron starts another app process. Mobile uses another free
-  device and keeps its app data.
+  device in the local pool. It keeps that device's app data unless you pass
+  `session` or `storage` to [restore a snapshot](/reference/mobile#session-storage).
 - A different target gets its own runtime. Allow for startup in the test
   timeout. The launch skips that target's setup tests and rejects a target
   with `app.command`. Start the server separately for that target.

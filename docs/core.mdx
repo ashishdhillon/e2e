@@ -262,11 +262,10 @@ await using next = await launch(web(), { app: { url: 'https://shop.example.com' 
 ```
 
 On mobile, install the app before restoring and call `app.open()` afterward.
-`context.create({ storage })` needs another free device in the local pool.
-Use a dedicated iOS simulator: the snapshot includes its entire keychain.
+A second local launch needs another free device. Use a dedicated iOS
+simulator because the snapshot includes its entire keychain.
 On Android, reading storage stops the app, and Keystore keys stay on the
 device. See [mobile storage support](/mobile#what-differs-from-the-web).
-Available from `@e2e-dev/mobile` 0.14.0.
 
 The blob holds credentials in the clear: keep it out of logs and version
 control, and encrypt it yourself if you write it to disk. It restores only

@@ -96,8 +96,7 @@ Android, `/data/data/<package>` for debuggable builds or on rooted emulators
 (Android Keystore keys stay device-bound, so Keystore-encrypted apps need
 `workers: 1`). Mobile targets using sessions need
 a reverse-DNS `app.bundleId` already installed on each worker device, and state
-saved or restored in an attempt is cleared when that attempt ends (available
-from `@e2e-dev/mobile` 0.14.0).
+saved or restored in an attempt is cleared when that attempt ends.
 
 Restoring a session doesn't open a page or launch the app. Start each test
 with `screen.navigate()` on web or `app.open()` on mobile. On local Android

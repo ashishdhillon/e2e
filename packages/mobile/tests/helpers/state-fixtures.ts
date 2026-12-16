@@ -72,7 +72,7 @@ export async function bootStateHarness(options: {
   const runId = randomUUID();
   h.fake.respond('devices.boot', () => ({ platform: options.platform, target: 'mobile', device: 'Test Device', id, kind, booted: true }));
   await h.start({
-    worker: {
+    resource: {
       binding: {},
       session: h.runtime.pool.sessionFor(runId, options.slot ?? 0, options.platform),
       receiptDir: options.receiptDir ?? makeTempDir(),

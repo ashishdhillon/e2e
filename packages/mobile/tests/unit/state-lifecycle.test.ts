@@ -209,13 +209,13 @@ describe('mobile session state lifecycle', () => {
     const app = { bundleId: 'com.example.core' };
     await using first = await launch(h.engine, { app });
     const storage = await first.storage.get();
-    await first.close();
+    await first.dispose();
     expect(existsSync(path.join(sim.dataDir, 'Documents', 'auth.txt'))).toBe(false);
 
     await using second = await launch(h.engine, { app, storage });
     expect(readFileSync(path.join(sim.dataDir, 'Documents', 'auth.txt'), 'utf8')).toBe('signed-in-user');
     expect(defaults.get('com.example.core.plist')).toContain('alice');
-    await second.close();
+    await second.dispose();
     expect(existsSync(path.join(sim.dataDir, 'Documents', 'auth.txt'))).toBe(false);
 
     // Cancellation and timeout.

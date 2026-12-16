@@ -192,8 +192,8 @@ describe('lifecycle', () => {
   it('reports extra context cleanup failures after disposing every device', async () => {
     const target = harness({ device: ['iPhone 17', 'iPhone 17 Pro', 'iPhone 16'] });
     await openHandle(target);
-    const second = await target.worker.open({ signal: new AbortController().signal });
-    const third = await target.worker.open({ signal: new AbortController().signal });
+    const second = await target.worker.launch({ signal: new AbortController().signal });
+    const third = await target.worker.launch({ signal: new AbortController().signal });
     const primaryDispose = vi.spyOn(surfaceOf(target.handle)!, 'dispose');
     const finish = deferred();
     vi.spyOn(surfaceOf(third)!, 'dispose').mockReturnValueOnce(finish.promise);

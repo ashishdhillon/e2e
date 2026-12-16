@@ -43,13 +43,13 @@ it('omits storage on opened handles when AGENT_DEVICE_DAEMON_BASE_URL points at 
   const worker = await engine.start!({
     app: { declared: { bundleId: 'com.example.app' } },
     projectRoot: '/project',
-    worker: { binding: { device: 'R5CT1234ABC' }, session: 'e2e-android-0', runId: 'run', targetName: 'android' },
+    resource: { binding: { device: 'R5CT1234ABC' }, session: 'e2e-android-0', runId: 'run', targetName: 'android' },
     headed: false,
     onEvent() {},
     signal: new AbortController().signal,
   });
   try {
-    const handle = await worker.open({ signal: new AbortController().signal });
+    const handle = await worker.launch({ signal: new AbortController().signal });
     expect(handle.storage).toBeUndefined();
     await handle.dispose({ signal: new AbortController().signal });
   } finally {
