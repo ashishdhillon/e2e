@@ -10,7 +10,7 @@
  * a machine down the hall are each one small provider in user code.
  */
 
-import { ConfigurationError, EngineError, type EngineStorageData } from '@e2e-dev/core/engine';
+import { ConfigurationError, EngineError, isE2EError, type EngineStorageData } from '@e2e-dev/core/engine';
 import type { DeviceClientConfig, DeviceDaemon, SlotBinding } from './bindings.ts';
 import { message } from './errors.ts';
 import { obj } from './objects.ts';
@@ -163,10 +163,7 @@ export interface DeviceStorageContext {
   readonly timeoutMs: number;
   /** Aborts when the operation's budget expires or the run is interrupted. */
   readonly signal: AbortSignal;
-  /**
-   * Call before mutating app or device storage (or once `get` preflight passes)
-   * so the engine marks the device dirty and invokes `clear()` before reusing it.
-   */
+  /** Call before changing app storage so the engine invalidates stale screen references immediately. */
   readonly onMutate?: (() => void) | undefined;
 }
 
@@ -282,9 +279,13 @@ function wrapLeaseStateError(
   action: string,
   cause: unknown,
   signal: AbortSignal,
-): EngineError {
+): EngineError | ConfigurationError {
   if (signal.aborted) return cancelled(`${action} from device provider "${provider.name}" cancelled`);
-  return new EngineError(storageErrorCode(cause), `device provider "${provider.name}" ${action} failed for lease ${lease.id}`, {
+  const safeMessage = `device provider "${provider.name}" ${action} failed for lease ${lease.id}`;
+  if (isE2EError(cause) && cause.category === 'configuration' && cause.code === 'SESSION_INVALID') {
+    return new ConfigurationError('SESSION_INVALID', safeMessage);
+  }
+  return new EngineError(storageErrorCode(cause), safeMessage, {
     retryable: false,
     cause,
   });

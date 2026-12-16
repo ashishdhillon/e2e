@@ -480,6 +480,11 @@ timeout; the next attempt waits for them to finish.
 
 ### Storage cleanup
 
+The engine schedules cleanup before calling a provider's `get()` or `set()`.
+A failed read or partial write still requires `clear()` before reuse.
+If a provider rejects a malformed snapshot with `ConfigurationError('SESSION_INVALID')`,
+the engine preserves the code and replaces the provider's message.
+
 Before a storage operation, the worker writes a receipt in the OS temporary
 directory. It records pending work and which apps need cleanup, not the
 snapshot. A replacement worker clears those apps before reusing the device.

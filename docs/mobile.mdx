@@ -755,11 +755,11 @@ enabling `test.setup`, `session.save()`, `{ session }`, and `@e2e-dev/core`
 `context.storage.get()` / `launch(engine, { app, storage })`. Like `record`, these hooks run in the
 worker process with only the travelled `DeviceLease` fields, plus a
 `DeviceStorageContext` carrying `platform`, `appId`, `runId`, `targetName`,
-`env`, `timeoutMs`, `signal`, and `onMutate`. The engine calls `clear()` when
-a handle that saved or restored storage closes (retrying on the next open or
-worker disposal if cleanup fails) so credentials never leak into later
-sessionless tests; call `context.onMutate?.()` before mutating device storage
-so an aborted or partially failed `set()` is cleared too. `set()` must replace
+`env`, `timeoutMs`, `signal`, and `onMutate`. Once the engine calls a provider's
+`get()` or `set()`, it calls `clear()` when the handle closes, even if the hook
+failed. If cleanup fails, the engine retries on the next launch or worker
+disposal. Call `context.onMutate?.()` before changing app data so the engine
+invalidates stale screen references immediately. `set()` must replace
 the app's persisted storage wholesale and leave the app closed. Providers must treat
 `EngineStorageData` as credentials. Never persist, cache, log, or
 echo storage bytes in error messages. Leaving `storage` out omits `storage` on

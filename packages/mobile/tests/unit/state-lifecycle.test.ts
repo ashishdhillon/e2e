@@ -145,7 +145,7 @@ describe('DeviceProvider.storage seam', () => {
     expect(clearCalls).toBe(7);
   });
 
-  it('validates provider.storage shape, rejects invalid returned EngineStorageData, preserves INVALID_STATE without clearing, and rejects invalid bundleIds', async () => {
+  it('validates provider storage and bundle IDs, preserves INVALID_STATE and clears rejected operations once', async () => {
     const badShape = { name: 'broken', acquire: async () => ({ id: 'l', daemon: { baseUrl: 'https://x' } }), release: async () => {}, storage: { get: async () => ({}) } };
     expect(() => harness({ platform: 'ios', device: badShape as unknown as DeviceProvider })).toThrow(/storage must implement set/i);
 
@@ -194,7 +194,7 @@ describe('DeviceProvider.storage seam', () => {
     }
     await expect(handle.storage!.set(blobState({ bad: true }), operation())).rejects.toMatchObject({ code: 'INVALID_STATE' });
     await handle.dispose({ timeoutMs: 10_000, signal: new AbortController().signal });
-    expect(clearCalls).toBe(0);
+    expect(clearCalls).toBe(1);
 
     // Display-name bundleId is rejected with UNSUPPORTED_CAPABILITY.
     const hDisplay = harness({ platform: 'ios', device: provider, bundleId: 'Settings' });

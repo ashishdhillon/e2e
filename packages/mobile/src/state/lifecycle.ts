@@ -208,7 +208,7 @@ export class MobileStateLifecycle {
     }));
   }
 
-  /** Capture or restore marks the app dirty on success or at the first partial mutation. */
+  /** A provider can fail after sign-in or a partial write without reporting a mutation. */
   private operate<T>(
     operation: EngineCall,
     action: 'capturing' | 'restoring',
@@ -218,6 +218,7 @@ export class MobileStateLifecycle {
     if (backend === undefined) throw unsupported('mobile session storage is unavailable on this device');
     const label = `${action} mobile session state`;
     return withOperationBudget(operation, label, (signal, remainingMs) => this.runAppOperation(signal, label, (appId) => this.trackState(async () => {
+      if (this.slot?.leaseId !== undefined) this.dirtyAppIds.add(appId);
       let mutated = false;
       const onMutate = (): void => {
         if (mutated) return;

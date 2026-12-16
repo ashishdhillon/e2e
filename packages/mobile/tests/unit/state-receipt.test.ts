@@ -2,6 +2,7 @@ import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ConfigurationError } from '@e2e-dev/core/engine';
 import type { DeviceProviderStorage } from '../../src/provider.ts';
 import { deferred, observed } from '../helpers/engine.ts';
 import { harness } from '../helpers/harness.ts';
@@ -10,13 +11,13 @@ const call = { signal: new AbortController().signal, origin: 'test', timeoutMs: 
 const snapshot = { data: new Blob(['session']) };
 
 /** Two workers on the same prepared provider binding, without sharing any surface state. */
-async function slot(set: DeviceProviderStorage['set']) {
+async function slot(set: DeviceProviderStorage['set'], get: DeviceProviderStorage['get'] = async () => snapshot) {
   const clear = vi.fn(async () => {});
   const device = {
     name: 'receipt-test',
     acquire: async () => ({ id: 'leased', daemon: { baseUrl: 'https://farm.example.test' } }),
     release: async () => {},
-    storage: { get: async () => snapshot, set, clear },
+    storage: { get, set, clear },
   };
   const options = { device, bundleId: 'com.example.app' };
   const original = harness(options);
@@ -35,6 +36,47 @@ async function slot(set: DeviceProviderStorage['set']) {
 
 describe('storage receipts', () => {
   afterEach(() => vi.unstubAllEnvs());
+
+  it('clears a failed capture before a replacement worker can reuse the signed-in app', async () => {
+    const { handle, clear, replace } = await slot(async () => {}, async () => { throw new Error('capture failed'); });
+    await expect(handle.storage!.get(call)).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
+    await replace();
+    expect(clear).toHaveBeenCalledTimes(1);
+  });
+
+  it('clears a partial restore even when the provider never calls onMutate', async () => {
+    const { handle, clear } = await slot(async () => { throw new Error('failed after writing'); });
+    await expect(handle.storage!.set(snapshot, call)).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
+    await handle.dispose(call);
+    expect(clear).toHaveBeenCalledTimes(1);
+  });
+
+  it('preserves SESSION_INVALID without exposing the rejected session', async () => {
+    const { handle } = await slot(async () => { throw new ConfigurationError('SESSION_INVALID', 'token=secret'); });
+    await expect(handle.storage!.set(snapshot, call)).rejects.toMatchObject({
+      category: 'configuration', code: 'SESSION_INVALID', message: expect.not.stringContaining('token=secret'),
+    });
+  });
+
+  it('revokes a restore queued behind launch before worker cleanup and lease reuse', async () => {
+    const restore = vi.fn(async () => {});
+    const { original, handle, clear, replace } = await slot(restore);
+    await handle.storage!.get(call);
+    const launch = deferred<object>();
+    original.fake.respond('apps.open', () => launch.promise);
+    const opening = handle.openApp!(undefined, call);
+    await vi.waitFor(() => expect(original.fake.methods()).toContain('apps.open'));
+    const restoring = handle.storage!.set(snapshot, call);
+    const operations = Promise.allSettled([opening, restoring]);
+    const disposal = original.worker.dispose({ ...call, reuseSignal: new AbortController().signal });
+    launch.resolve({ appBundleId: 'com.example.app' });
+    await disposal;
+    expect((await operations)[1]).toMatchObject({ status: 'rejected', reason: { code: 'INVALID_STATE' } });
+    expect(restore).not.toHaveBeenCalled();
+    expect(clear).toHaveBeenCalledTimes(1);
+    await replace();
+    expect(clear).toHaveBeenCalledTimes(1);
+  });
 
   it('deducts time spent waiting for a launch from the provider restore budget', async () => {
     const restore = vi.fn<DeviceProviderStorage['set']>(async () => {});
