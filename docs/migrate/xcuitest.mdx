@@ -307,7 +307,10 @@ the report and secret redaction.
   [`settle`](/reference/mobile#settle).
 - [Locators](/reference/screen) are strict and fail with `LOCATOR_AMBIGUOUS`
   on several matches. Narrow with `.filter()`, `.first()`, or `.nth()`.
-- A device has no `test.setup` or `{ session }`. See
+- `test.setup` and `{ session }` work on local iOS simulators on macOS.
+  Use a dedicated simulator because cleanup resets its entire keychain.
+  Hosted simulators and physical iOS devices need a `DeviceProvider` that
+  implements `storage`. See
   [what differs from the web](/mobile#what-differs-from-the-web).
 - Add an Android target later and the same role-based tests run on both
   platforms.

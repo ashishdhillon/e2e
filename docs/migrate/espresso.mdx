@@ -312,7 +312,9 @@ is not a step, so it skips the report and secret redaction.
   a fixture with `auto: true`.
 - [Locators](/reference/screen) are strict. An action on several matches fails
   with `LOCATOR_AMBIGUOUS`. Narrow with `.filter()`, `.first()`, or `.nth()`.
-- A device has no `test.setup` or `{ session }`. See
+- `test.setup` and `{ session }` work on local Android emulators and devices
+  with user 0 active and a debuggable build or root access. Hosted devices
+  need a `DeviceProvider` that implements `storage`. See
   [what differs from the web](/mobile#what-differs-from-the-web).
 
 ## Next
