@@ -49,9 +49,9 @@ describe('DeviceProvider.storage seam', () => {
       };
 
       const h = harness({ platform: 'android', device: provider, bundleId: 'com.example.cloud' });
-      const prepared = await h.prepare({ runId: 'run-cloud', targetName: 'cloud', maxWorkers: 1 });
+      const prepared = await h.prepare({ runId: 'run-cloud', targetName: 'cloud', demand: 1 });
       h.fake.respond('devices.boot', () => ({ platform: 'android', target: 'mobile', device: 'Pixel Cloud', id: 'remote-1', kind: 'emulator', booted: true }));
-      await h.start({ worker: prepared.workers![0]! });
+      await h.start({ resource: prepared.resources![0]! });
 
       const setupHandle = await h.open();
       expect(setupHandle.storage).toBeDefined();
@@ -100,9 +100,9 @@ describe('DeviceProvider.storage seam', () => {
     };
 
     const h = harness({ platform: 'ios', device: provider, bundleId: 'com.example.cloud' });
-    const prepared = await h.prepare({ runId: 'run-retry', targetName: 'cloud', maxWorkers: 1 });
+    const prepared = await h.prepare({ runId: 'run-retry', targetName: 'cloud', demand: 1 });
     h.fake.respond('devices.boot', () => ({ platform: 'ios', target: 'mobile', device: 'iPhone', id: 'r-1', kind: 'simulator', booted: true }));
-    await h.start({ worker: prepared.workers![0]! });
+    await h.start({ resource: prepared.resources![0]! });
 
     const h1 = await h.open();
     await h1.storage!.get(operation());
@@ -137,11 +137,11 @@ describe('DeviceProvider.storage seam', () => {
     expect(closedSessions).toBe(1);
 
     // Replacement worker on the original prepared binding cannot start while clear() keeps failing.
-    await expect(h.start({ worker: prepared.workers![0]! })).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
+    await expect(h.start({ resource: prepared.resources![0]! })).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
     expect(clearCalls).toBe(6);
 
     // Once clear() recovers, a replacement worker clears the dirty app on start before serving any handle.
-    await h.start({ worker: prepared.workers![0]! });
+    await h.start({ resource: prepared.resources![0]! });
     expect(clearCalls).toBe(7);
   });
 
@@ -151,9 +151,9 @@ describe('DeviceProvider.storage seam', () => {
 
     const stateless: DeviceProvider = { name: 'stateless', acquire: async () => ({ id: 'l', daemon: { baseUrl: 'https://x' } }), release: async () => {} };
     const hStateless = harness({ platform: 'ios', device: stateless, bundleId: 'com.example.cloud' });
-    const prepStateless = await hStateless.prepare({ runId: 'run-stateless', targetName: 'cloud', maxWorkers: 1 });
+    const prepStateless = await hStateless.prepare({ runId: 'run-stateless', targetName: 'cloud', demand: 1 });
     hStateless.fake.respond('devices.boot', () => ({ platform: 'ios', target: 'mobile', device: 'iPhone', id: 'r-0', kind: 'simulator', booted: true }));
-    await hStateless.start({ worker: prepStateless.workers![0]! });
+    await hStateless.start({ resource: prepStateless.resources![0]! });
     const statelessHandle = await hStateless.open();
     expect(statelessHandle.storage).toBeUndefined();
 
@@ -181,9 +181,9 @@ describe('DeviceProvider.storage seam', () => {
     };
 
     const h = harness({ platform: 'ios', device: provider, bundleId: 'com.example.cloud' });
-    const prepared = await h.prepare({ runId: 'run-bad', targetName: 'cloud', maxWorkers: 1 });
+    const prepared = await h.prepare({ runId: 'run-bad', targetName: 'cloud', demand: 1 });
     h.fake.respond('devices.boot', () => ({ platform: 'ios', target: 'mobile', device: 'iPhone', id: 'r-1', kind: 'simulator', booted: true }));
-    await h.start({ worker: prepared.workers![0]! });
+    await h.start({ resource: prepared.resources![0]! });
     const handle = await h.open();
 
     for (const { expectedDetail } of badCaptures) {
@@ -198,9 +198,9 @@ describe('DeviceProvider.storage seam', () => {
 
     // Display-name bundleId is rejected with UNSUPPORTED_CAPABILITY.
     const hDisplay = harness({ platform: 'ios', device: provider, bundleId: 'Settings' });
-    const prep2 = await hDisplay.prepare({ runId: 'run-disp', targetName: 'cloud', maxWorkers: 1 });
+    const prep2 = await hDisplay.prepare({ runId: 'run-disp', targetName: 'cloud', demand: 1 });
     hDisplay.fake.respond('devices.boot', () => ({ platform: 'ios', target: 'mobile', device: 'iPhone', id: 'r-2', kind: 'simulator', booted: true }));
-    await hDisplay.start({ worker: prep2.workers![0]! });
+    await hDisplay.start({ resource: prep2.resources![0]! });
     const displayHandle = await hDisplay.open();
     await expect(displayHandle.storage!.get(operation())).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
   });
@@ -238,14 +238,14 @@ describe('DeviceProvider.storage seam', () => {
     };
 
     const h = harness({ platform: 'ios', device: provider, bundleId: 'com.example.cloud' });
-    const prepared = await h.prepare({ runId: 'run-slow', targetName: 'cloud', maxWorkers: 1 });
+    const prepared = await h.prepare({ runId: 'run-slow', targetName: 'cloud', demand: 1 });
     h.fake.respond('devices.boot', () => ({ platform: 'ios', target: 'mobile', device: 'iPhone', id: 'r-slow', kind: 'simulator', booted: true }));
     let closedSessions = 0;
     h.fake.respond('sessions.close', () => {
       closedSessions += 1;
       return { closed: true };
     });
-    await h.start({ worker: prepared.workers![0]! });
+    await h.start({ resource: prepared.resources![0]! });
 
     // 1. Restore times out BEFORE calling onMutate; handle dispose waits for it to settle,
     // observes the late onMutate, and runs clear() strictly after restore finishes.
@@ -271,7 +271,7 @@ describe('DeviceProvider.storage seam', () => {
       h.worker.dispose({ timeoutMs: 30, signal: new AbortController().signal, reuseSignal: reuse.signal }),
     ).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
     expect(closedSessions).toBe(1);
-    await expect(h.start({ worker: prepared.workers![0]! })).rejects.toMatchObject({
+    await expect(h.start({ resource: prepared.resources![0]! })).rejects.toMatchObject({
       code: 'ENGINE_FAILURE',
       message: expect.stringContaining('undrained'),
     });
@@ -298,7 +298,7 @@ describe('DeviceProvider.storage seam', () => {
     };
 
     const h = harness({ platform: 'ios', device: provider, appPath: '/builds/app.app' }, false);
-    const prepared = await h.prepare({ runId: 'run-multi', targetName: 'cloud', maxWorkers: 1 });
+    const prepared = await h.prepare({ runId: 'run-multi', targetName: 'cloud', demand: 1 });
     h.fake.respond('devices.boot', () => ({ platform: 'ios', target: 'mobile', device: 'iPhone', id: 'r-multi', kind: 'simulator', booted: true }));
     let installCount = 0;
     h.fake.respond('apps.install', () => {
@@ -313,7 +313,7 @@ describe('DeviceProvider.storage seam', () => {
         };
       }),
     );
-    await h.start({ worker: prepared.workers![0]! });
+    await h.start({ resource: prepared.resources![0]! });
     const handle = await h.open();
 
     // Touch app A (restore), then install a different build from appPath (app B) and capture app B.
@@ -353,9 +353,9 @@ describe('DeviceProvider.storage seam', () => {
     };
 
     const h = harness({ platform: 'ios', device: provider, bundleId: 'com.example.cloud' });
-    const prepared = await h.prepare({ runId: 'run-secret', targetName: 'cloud', maxWorkers: 1 });
+    const prepared = await h.prepare({ runId: 'run-secret', targetName: 'cloud', demand: 1 });
     h.fake.respond('devices.boot', () => ({ platform: 'ios', target: 'mobile', device: 'iPhone', id: 'r-secret', kind: 'simulator', booted: true }));
-    await h.start({ worker: prepared.workers![0]! });
+    await h.start({ resource: prepared.resources![0]! });
     const handle = await h.open();
 
     const caught = await handle.storage!.set(blobState({}), operation()).catch((error: unknown) => error);

@@ -90,7 +90,7 @@ function writeSlotTaint(slot: SlotTaintKey, dirty: ReadonlySet<string>, undraine
   }
 }
 
-/** Removes any slot taint receipts left by one run when `prepare` finishes. */
+/** Removes any slot taint receipts left by one run when the provisioned devices are released. */
 export function pruneDirtySlotLedger(directory: string): void {
   try {
     rmSync(directory, { recursive: true, force: true });

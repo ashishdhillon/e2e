@@ -21,14 +21,14 @@ async function slot(set: DeviceProviderStorage['set']) {
   const options = { device, bundleId: 'com.example.app' };
   const original = harness(options);
   const prepared = await original.prepare({ runId: 'storage-receipt' });
-  const worker = prepared.workers![0]!;
-  await original.start({ worker });
+  const resource = prepared.resources![0]!;
+  await original.start({ resource });
   const handle = await original.open();
   return {
-    original, handle, clear, receiptDir: worker.receiptDir!,
-    replace: () => harness(options).start({ worker }),
+    original, handle, clear, receiptDir: resource.receiptDir!,
+    replace: () => harness(options).start({ resource }),
     replaceWithoutStorage: async () => {
-      await harness({ ...options, device: { ...device, storage: undefined } }).start({ worker });
+      await harness({ ...options, device: { ...device, storage: undefined } }).start({ resource });
     },
   };
 }

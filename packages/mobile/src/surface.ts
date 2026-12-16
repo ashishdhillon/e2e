@@ -863,7 +863,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       }
       throw cause;
     }
-    const slot = { directory: worker.receiptDir ?? receiptDirectory(), session, leaseId: binding.leaseId };
+    const slot = { directory: resource.receiptDir ?? receiptDirectory(), session, leaseId: binding.leaseId };
     this.stateLifecycle.attach(
       storageProvider === undefined || lease === undefined
         ? undefined
@@ -871,8 +871,8 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
             provider: storageProvider,
             lease,
             platform: this.options.platform,
-            runId: worker.runId,
-            targetName: worker.targetName,
+            runId: resource.runId,
+            targetName: resource.targetName,
             env: process.env,
           }),
       { slot },

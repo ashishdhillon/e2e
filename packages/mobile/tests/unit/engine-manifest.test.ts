@@ -35,8 +35,8 @@ describe('manifest', () => {
         release: async () => undefined,
       },
     });
-    const prepStateless = await stateless.prepare({ maxWorkers: 1 });
-    await stateless.start({ worker: prepStateless.workers![0]! });
+    const prepStateless = await stateless.prepare();
+    await stateless.start({ resource: prepStateless.resources![0]! });
     const statelessHandle = await stateless.open();
     expect(statelessHandle.storage).toBeUndefined();
 
@@ -52,8 +52,8 @@ describe('manifest', () => {
         },
       },
     });
-    const prepStateful = await stateful.prepare({ maxWorkers: 1 });
-    await stateful.start({ worker: prepStateful.workers![0]! });
+    const prepStateful = await stateful.prepare();
+    await stateful.start({ resource: prepStateful.resources![0]! });
     const statefulHandle = await stateful.open();
     expect(Object.keys(statefulHandle.storage!).toSorted()).toEqual(['get', 'set']);
   });

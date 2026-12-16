@@ -1,5 +1,5 @@
 /**
- * The handle `worker.open()` returns: every operation of the contract on one
+ * The handle `runtime.launch()` returns: every operation of the contract on one
  * app on one device, each run against the surface the handle drives until
  * its first dispose revokes it. The worker's own surface outlives the handle
  * and carries the next one, so a stale handle must never reach it again.
@@ -15,7 +15,7 @@ import { navigateOptions, openOptions } from './launch-options.ts';
 import type { AgentDeviceSurface, InstallAppOptions } from './surface.ts';
 import type { InputBudget } from './support.ts';
 
-/** One open handle on a mobile target: an app on one device, as `worker.open()` returns it. */
+/** One open handle on a mobile target: an app on one device, as `runtime.launch()` returns it. */
 export type MobileHandle = EngineSessionHandle<MobileExtension>;
 
 /** The surface behind each handle this package opened, for the unit tests that inspect it. */
