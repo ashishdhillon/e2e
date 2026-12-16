@@ -281,16 +281,17 @@ let watches = 0;
  * Watches `control` for its checked state to become `want` until `stop`:
  * the page reports it through a binding only the engine's world has. A
  * report sent before the change closes the window arrives before the
- * browser destroys the window's target. `undo` drops the reports so far,
- * as a read that finds the box back in its old state does: a report the
- * page sends later still counts.
+ * browser destroys the window's target. `undo(seen)` drops the first
+ * `seen` reports, `seen()` as a read that finds the box back in its old
+ * state went out: a report that arrives later still counts.
  */
-async function watchChecked(control: Step, want: boolean): Promise<{ readonly reported: () => boolean; readonly undo: () => void; readonly stop: () => void }> {
+async function watchChecked(control: Step, want: boolean): Promise<{ readonly seen: () => number; readonly reported: () => boolean; readonly undo: (seen: number) => void; readonly stop: () => void }> {
   const { session } = control.window.page;
   const id = String(++watches);
-  let reported = false;
+  let reports = 0;
+  let dropped = 0;
   const stop = session.on('Runtime.bindingCalled', (event) => {
-    if (event.name === CHECKED_BINDING && event.payload === id) reported = true;
+    if (event.name === CHECKED_BINDING && event.payload === id) reports += 1;
   });
   try {
     await session.send('Runtime.addBinding', { name: CHECKED_BINDING, executionContextName: WORLD_NAME });
@@ -300,9 +301,10 @@ async function watchChecked(control: Step, want: boolean): Promise<{ readonly re
     throw cause;
   }
   return {
-    reported: () => reported,
-    undo: () => {
-      reported = false;
+    seen: () => reports,
+    reported: () => reports > dropped,
+    undo: (seen) => {
+      dropped = seen;
     },
     stop,
   };
@@ -333,6 +335,7 @@ async function setChecked(step: Step, want: boolean): Promise<void> {
       signal: step.operation.signal,
       negated: false,
       evaluate: async () => {
+        const seen = watch.seen();
         let state: boolean | null;
         try {
           state = await readChecked(control);
@@ -363,9 +366,11 @@ async function setChecked(step: Step, want: boolean): Promise<void> {
           throw cause;
         }
         read = true;
-        // A report arrives before a read the page answers after it, so this read is the newer: an app can take the change
-        // back after its box reported it.
-        if (state !== want) watch.undo();
+        // A report that arrived before this read went out is older than its answer: an app can take the change back
+        // after its box reported it. One that arrives while the read is on its way may be newer, and still counts: the
+        // connection hands the listener a report that came off the wire just after the read's answer before the read
+        // goes on, so the order of the two is lost here.
+        if (state !== want) watch.undo(seen);
         return state === want;
       },
       onTimeout: () => notActionable(`clicking the element did not ${kind} it`),
