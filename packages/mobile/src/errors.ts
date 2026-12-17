@@ -254,10 +254,11 @@ export function isNoSession(cause: unknown): boolean {
   return normalizeAgentDeviceError(cause).code === 'SESSION_NOT_FOUND' || details(cause).reason === NO_SESSION_REASON;
 }
 
-/** Whether agent-device refused a command because no daemon is running to attach to. */
-export function isDaemonNotRunning(error: unknown): boolean {
+/** Whether agent-device refused a command because no compatible daemon is running to attach to. */
+export function isDaemonUnavailable(error: unknown): boolean {
   const cause = error instanceof Error && error.cause !== undefined ? error.cause : error;
-  return details(cause).reason === 'daemon-not-running';
+  const reason = details(cause).reason;
+  return reason === 'daemon-not-running' || reason === 'daemon-incompatible';
 }
 
 /**

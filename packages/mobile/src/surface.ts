@@ -378,6 +378,8 @@ interface ScreenRecording {
   recordOnlySession?: boolean;
   /** Set once the device confirms recording started, so attached sessions never stop someone else's recording. */
   confirmed?: boolean;
+  /** The start request once dispatched on an attached session, settled either way. */
+  starting?: Promise<void> | undefined;
   /** Shared finalization survives a caller's cancelled wait, including its successful result. */
   stopping?: Promise<void> | undefined;
 }
@@ -801,6 +803,15 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     }
   }
 
+  /** Runs `done` right away when no device command is still pending, else once every dispatched one has settled. */
+  whenSettled(done: () => void): void {
+    if (this.inflight.size === 0) {
+      done();
+      return;
+    }
+    void Promise.allSettled(this.inflight).then(() => this.whenSettled(done));
+  }
+
   /**
    * The device selection this worker's commands take. A command that can
    * run with no app open (before `app.open()`, after `closeApp()` ends the
@@ -1029,35 +1040,39 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     const recording: ScreenRecording = { kind: 'screen', absolute, startedAt: new Date().toISOString() };
     this.recording = recording;
     handle.recordings.push(recording);
+    const attached = this.device?.attached === true;
     let dispatched = false;
     try {
       await this.command(
         'start video recording',
         // The whole screen: an app scope refuses to start while no app is open, before `app.open()` and after `closeApp()`.
+        // On an attached session, omit device selectors so a closed owner session fails instead of creating a recordOnlySession.
         (client) => {
           dispatched = true;
-          return client.recording.record({
-            ...this.selection(),
+          const started = client.recording.record({
+            ...(attached ? {} : this.selection()),
             action: 'start',
             path: absolute,
             quality: 'medium',
             recordingScope: 'device',
             ...(this.hideTouches ? { hideTouches: true } : {}),
           }).then(
-            (started) => {
+            (result) => {
               // The device confirmed: it is recording from about now (even if the caller timed out first).
               recording.confirmed = true;
               recording.startedAt = new Date().toISOString();
-              recording.recordOnlySession = 'recordOnlySession' in started && started.recordOnlySession === true;
-              return started;
+              recording.recordOnlySession = 'recordOnlySession' in result && result.recordOnlySession === true;
+              return result;
             },
             (cause: unknown) => {
-              // The device refused to start (for example, the session owner is already recording):
-              // clear the mark so cleanup does not stop someone else's recording.
-              if (this.recording === recording) this.recording = undefined;
+              // On an attached session, a refused start (e.g. the owner is already recording) clears the mark
+              // so cleanup cannot stop someone else's recording. Non-attached runs keep the mark for self-healing.
+              if (attached && this.recording === recording) this.recording = undefined;
               throw cause;
             },
           );
+          if (attached) recording.starting = started.then(() => undefined, () => undefined);
+          return started;
         },
         operation.signal,
       );
@@ -1093,9 +1108,10 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
    * `closeApp` leaves it.
    */
   private async stopScreenRecording(video: ScreenRecording, signal: AbortSignal): Promise<void> {
+    const attached = this.device?.attached === true;
     return raceAbort(() => {
       // Cleanup must wait for this bookkeeping as well as the SDK request.
-      video.stopping ??= this.track(this.command('stop video recording', (client) => client.recording.record({ ...this.selection(), action: 'stop' })).then((result) => {
+      video.stopping ??= this.track(this.command('stop video recording', (client) => client.recording.record({ ...(attached ? {} : this.selection()), action: 'stop' })).then((result) => {
         // A stop after an Android reboot ended the recording carries no `outPath`: there is no video to read.
         const exported = 'outPath' in result ? result : undefined;
         video.written = exported?.outPath ?? video.absolute;
@@ -1172,20 +1188,33 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     const attached = this.device?.attached === true;
     const recording = this.recording;
     let stopFailure: { readonly cause: unknown } | undefined;
-    if (attached && recording?.kind === 'screen' && this.client !== undefined) {
-      const stopSignal = halfBudget();
-      await this.settleInflight(stopSignal).catch(() => undefined);
-      if (this.recording === recording && recording.confirmed === true) {
-        await this.stopScreenRecording(recording, stopSignal).catch((cause: unknown) => {
-          const session = this.driving?.session ?? this.device?.session ?? '';
-          stopFailure = {
-            cause: new EngineError(
-              'ENGINE_FAILURE',
-              `could not stop video recording on attached session "${session}" before worker dispose: ${cause instanceof Error ? cause.message : String(cause)}`,
-              { retryable: false, cause },
-            ),
-          };
-        });
+    if (attached && this.client !== undefined) {
+      const drainSignal = halfBudget();
+      await this.settleInflight(drainSignal).catch(() => undefined);
+      if (recording?.kind === 'screen' && this.recording === recording) {
+        if (recording.confirmed === true) {
+          await this.stopScreenRecording(recording, drainSignal).catch((cause: unknown) => {
+            const session = this.driving?.session ?? this.device?.session ?? '';
+            stopFailure = {
+              cause: new EngineError(
+                'ENGINE_FAILURE',
+                `could not stop video recording on attached session "${session}" before worker dispose: ${cause instanceof Error ? cause.message : String(cause)}`,
+                { retryable: false, cause },
+              ),
+            };
+          });
+        } else if (recording.starting !== undefined) {
+          // A recording start that outlived the dispose budget may still succeed later:
+          // capture the client so a late confirmation still stops our recording (tracked for claim release).
+          const lateClient = this.client;
+          const lateStop = recording.starting.then(() => {
+            if (recording.confirmed !== true) return;
+            return lateClient.recording.record({ action: 'stop' }).then(() => {
+              if (this.recording === recording) this.recording = undefined;
+            }, () => undefined);
+          });
+          this.track(lateStop);
+        }
       }
     }
     const client = this.client;
@@ -1486,7 +1515,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       if (app === undefined) throw unsupported(`app.open() needs the target's \`app.bundleId\`, or ${UNINSTALLED_BUILD}`);
       const running = this.handle?.launched.has(app) === true;
       if (running && options.restart !== true && (options.launchArguments !== undefined || options.permissions !== undefined)) {
-        const hint = app === this.pinnedApp ? ' or call app.close() first' : '';
+        const hint = app === this.pinnedApp && this.device?.attached !== true ? ' or call app.close() first' : '';
         throw new TestError('INVALID_ARGUMENT', `the app is already running; pass { restart: true }${hint}`);
       }
       await this.startApp(app, obj({ relaunch: !running || options.restart === true, launchArguments: options.launchArguments, permissions: options.permissions }), signal);

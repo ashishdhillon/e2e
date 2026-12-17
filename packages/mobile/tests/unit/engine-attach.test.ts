@@ -7,6 +7,9 @@
  * touches its daemon, and that one process drives it once at a time.
  */
 
+import { realpathSync } from 'node:fs';
+import { homedir } from 'node:os';
+import path from 'node:path';
 import { AppError } from 'agent-device';
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import { attachTarget } from '../../src/attach.ts';
@@ -315,14 +318,32 @@ describe('the `session` option', () => {
     expect(workerStarts).toHaveBeenCalledOnce();
     expect(worker.surface.boundDevice.session.startsWith(`mine-${OWNER}-`)).toBe(true);
 
-    // An incompatible daemon is never swallowed or replaced via ensureDaemon.
+    // An incompatible idle daemon also falls back under `session` so ensureDaemon can replace it;
+    // explicit AGENT_DEVICE_SESSION still fails closed without touching the daemon.
     const incompatible = named([], { device: 'iPhone 17' });
     incompatible.fake.respond('sessions.list', () => {
       throw new AppError('COMMAND_FAILED', 'daemon version mismatch', { reason: 'daemon-incompatible' });
     });
     const incompatibleStarts = daemonStarts(incompatible);
-    await expect(incompatible.prepare()).rejects.toMatchObject({ message: expect.stringContaining('daemon version mismatch') });
-    expect(incompatibleStarts).not.toHaveBeenCalled();
+    expect((await incompatible.prepare()).resources?.[0]?.session.startsWith(`mine-${OWNER}-`)).toBe(true);
+    expect(incompatibleStarts).toHaveBeenCalledOnce();
+
+    const explicitIncompatible = attached([]);
+    explicitIncompatible.fake.respond('sessions.list', () => {
+      throw new AppError('COMMAND_FAILED', 'daemon version mismatch', { reason: 'daemon-incompatible' });
+    });
+    const explicitStarts = daemonStarts(explicitIncompatible);
+    await expect(explicitIncompatible.prepare()).rejects.toMatchObject({ message: expect.stringContaining('daemon version mismatch') });
+    expect(explicitStarts).not.toHaveBeenCalled();
+
+    // Non-daemon listing errors still rethrow instead of being swallowed.
+    const denied = named([], { device: 'iPhone 17' });
+    denied.fake.respond('sessions.list', () => {
+      throw new AppError('UNAUTHORIZED', 'bad daemon token');
+    });
+    const deniedStarts = daemonStarts(denied);
+    await expect(denied.prepare()).rejects.toMatchObject({ message: expect.stringContaining('bad daemon token') });
+    expect(deniedStarts).not.toHaveBeenCalled();
   });
 
   it('stays the prefix when the matching open session is on the other platform', async () => {
@@ -398,11 +419,20 @@ describe('provision on an attached session', () => {
 describe('one driver per attached session in a process', () => {
   const busy = 'agent-device session "mine" is already driven by another active mobile target or session in this process';
   const claims = (): ReadonlySet<string> => (globalThis as { [CLAIMS]?: Set<string> })[CLAIMS] ?? new Set();
+  const defaultScope = (): string => {
+    const dir = path.join(process.env['HOME'] || homedir(), '.agent-device');
+    try {
+      return realpathSync(dir);
+    } catch {
+      return path.resolve(dir);
+    }
+  };
+  const defaultKey = (session: string): string => `${defaultScope()}\0${session}`;
 
   it('refuses a second provision of the same session until the first run ends, and the end closes nothing', async () => {
     const first = attached([open('mine')]);
     const prepared = await first.prepare();
-    expect(claims().has('local\0mine')).toBe(true);
+    expect(claims().has(defaultKey('mine'))).toBe(true);
     const second = attached([open('mine')]);
     await expect(second.prepare()).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY', message: busy });
     // A launch beside the run is refused the same way.
@@ -410,9 +440,9 @@ describe('one driver per attached session in a process', () => {
     // The run's own worker, on provision's resource, does not claim again.
     await openHandle(first, { resource: prepared.resources![0]! });
     await first.worker.dispose(cleanup());
-    expect(claims().has('local\0mine')).toBe(true);
+    expect(claims().has(defaultKey('mine'))).toBe(true);
     await prepared.dispose!({ signal: new AbortController().signal });
-    expect(claims().has('local\0mine')).toBe(false);
+    expect(claims().has(defaultKey('mine'))).toBe(false);
     expect(count(first, 'sessions.close')).toBe(0);
     const third = attached([open('mine')]);
     expect((await third.prepare()).resources).toHaveLength(1);
@@ -438,15 +468,46 @@ describe('one driver per attached session in a process', () => {
       targetName: 'ios',
     };
     await forked.start({ resource });
-    expect(claims().has('local\0mine')).toBe(true);
+    expect(claims().has(defaultKey('mine'))).toBe(true);
     const nested = attached([open('mine')]);
     await expect(nested.start({ resource: null })).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY', message: busy });
     await forked.worker.dispose(cleanup());
-    expect(claims().has('local\0mine')).toBe(false);
+    expect(claims().has(defaultKey('mine'))).toBe(false);
     expect(count(forked, 'sessions.close')).toBe(0);
   });
 
-  it('keys the claim by daemon, so the same address on another daemon is another session', async () => {
+  it('holds the claim across dispose until a timed-out in-flight device command settles', async () => {
+    let finishOpen: (() => void) | undefined;
+    const first = named([open('mine')]);
+    first.fake.respond('apps.open', () => new Promise((resolve) => {
+      finishOpen = () => resolve({ session: 'mine', appName: 'Settings', appBundleId: 'com.apple.Preferences' });
+    }));
+    await first.start({ resource: null });
+    await first.open();
+    const cancel = new AbortController();
+    const opening = first.handle.openApp!({}, operation(cancel.signal));
+    await vi.waitFor(() => expect(finishOpen).toBeDefined());
+    cancel.abort();
+    await expect(opening).rejects.toMatchObject({ code: 'CANCELLED' });
+
+    const expired = new AbortController();
+    expired.abort();
+    await first.worker.dispose({ signal: expired.signal });
+    expect(claims().has(defaultKey('mine'))).toBe(true);
+    await expect(named([open('mine')]).start({ resource: null })).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY', message: busy });
+
+    finishOpen!();
+    await vi.waitFor(() => expect(claims().has(defaultKey('mine'))).toBe(false));
+  });
+
+  it('maps unset AGENT_DEVICE_STATE_DIR and explicit ~/.agent-device to the same claim key, and separates other daemons', async () => {
+    const first = attached([open('mine')]);
+    await first.prepare();
+    vi.stubEnv('AGENT_DEVICE_STATE_DIR', path.join(process.env['HOME'] || homedir(), '.agent-device'));
+    await expect(attached([open('mine')]).prepare()).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY', message: busy });
+    await disposeHarnesses();
+
+    vi.stubEnv('AGENT_DEVICE_STATE_DIR', '');
     vi.stubEnv('AGENT_DEVICE_DAEMON_BASE_URL', 'http://a.example');
     await attached([open('mine')]).prepare();
     vi.stubEnv('AGENT_DEVICE_DAEMON_BASE_URL', 'http://b.example');
@@ -534,6 +595,9 @@ describe('a worker on an attached session', () => {
       return { recording: 'stopped' };
     });
     await h.handle.artifacts!.startVideo!(operation());
+    // Recording commands on an attached session omit device selectors so a missing session fails instead of creating a recordOnlySession.
+    expect(h.fake.lastArgs('recording.record')).not.toHaveProperty('udid');
+    expect(h.fake.lastArgs('recording.record')).not.toHaveProperty('platform');
     // The close's own stop fails, so the recording dangles into the next handle.
     await h.handle.dispose(cleanup());
     await expect(h.open()).rejects.toMatchObject({ code: 'ENGINE_FAILURE', message: expect.stringContaining('this run does not reset a session it attached to') });
@@ -541,7 +605,7 @@ describe('a worker on an attached session', () => {
     const stops = h.fake.calls.filter((call) => call.method === 'recording.record').length;
     await h.open();
     expect(h.fake.calls.filter((call) => call.method === 'recording.record').length).toBe(stops + 1);
-    expect(h.fake.lastArgs('recording.record')).toEqual({ platform: 'ios', udid: UDID, action: 'stop' });
+    expect(h.fake.lastArgs('recording.record')).toEqual({ action: 'stop' });
     expect(count(h, 'sessions.close')).toBe(0);
     await disposeHarnesses();
 
@@ -561,7 +625,7 @@ describe('a worker on an attached session', () => {
     const stopsBeforeDispose = h2.fake.calls.filter((call) => call.method === 'recording.record').length;
     await h2.worker.dispose(cleanup());
     expect(h2.fake.calls.filter((call) => call.method === 'recording.record').length).toBe(stopsBeforeDispose + 1);
-    expect(h2.fake.lastArgs('recording.record')).toEqual({ platform: 'ios', udid: UDID, action: 'stop' });
+    expect(h2.fake.lastArgs('recording.record')).toEqual({ action: 'stop' });
     expect(count(h2, 'sessions.close')).toBe(0);
     await disposeHarnesses();
 
@@ -614,6 +678,39 @@ describe('a worker on an attached session', () => {
     await h2.handle.dispose(cleanup());
     await h2.worker.dispose(cleanup());
     expect(h2.fake.calls.filter((call) => call.method === 'recording.record' && (call.args as { action: string }).action === 'stop')).toHaveLength(0);
+    await disposeHarnesses();
+
+    // Start still pending when dispose's budget expires, then succeeds later: the captured client stops it.
+    const h3 = await worker();
+    let resolveStart: ((value: unknown) => void) | undefined;
+    h3.fake.respond('recording.record', (args) => {
+      if ((args as { action: string }).action === 'start') {
+        return new Promise((resolve) => {
+          resolveStart = resolve;
+        });
+      }
+      return { recording: 'stopped' };
+    });
+    const startCancel = new AbortController();
+    const late = h3.handle.artifacts!.startVideo!(operation(startCancel.signal));
+    await vi.waitFor(() => expect(resolveStart).toBeDefined());
+    startCancel.abort();
+    await expect(late).rejects.toMatchObject({ code: 'CANCELLED' });
+    const expired = new AbortController();
+    expired.abort();
+    await h3.worker.dispose({ signal: expired.signal });
+    expect(h3.fake.calls.filter((call) => call.method === 'recording.record' && (call.args as { action: string }).action === 'stop')).toHaveLength(0);
+    resolveStart!({ recording: 'started' });
+    await vi.waitFor(() => expect(h3.fake.calls.filter((call) => call.method === 'recording.record' && (call.args as { action: string }).action === 'stop')).toHaveLength(1));
+    expect(h3.fake.lastArgs('recording.record')).toEqual({ action: 'stop' });
+    expect(count(h3, 'sessions.close')).toBe(0);
+  });
+
+  it('omits the app.close() hint when app.open() rejects new launchArguments on a running pinned app', async () => {
+    const h = await worker();
+    await h.handle.openApp!({}, operation());
+    const failure = await rejection(h.handle.openApp!({ launchArguments: ['--fresh'] }, operation()));
+    expect(failure.message).toBe('the app is already running; pass { restart: true }');
   });
 
   it('attaches a worker started without provision, checked as provision checks it, and never closes the session', async () => {
@@ -670,7 +767,7 @@ describe('held-device errors', () => {
     const user = harness();
     user.fake.respond('devices.list', () => [held('mine')]);
     await expect(user.prepare()).rejects.toMatchObject({
-      message: `every booted ios device is held by another agent-device session (iPhone 17 by session "mine"); boot another one, close a holding session, name the device in the target's \`device\` option, or run inside a holding session with ${ATTACH}`,
+      message: `every booted ios device is held by another agent-device session (iPhone 17 (A) by session "mine"); boot another one, close a holding session, name the device in the target's \`device\` option, or run inside a holding session with ${ATTACH}`,
     });
 
     const run = harness();

@@ -60,7 +60,7 @@ export interface DeviceRequest {
  * JSON data only: a lease travels from the runner process to the worker that
  * drives it through the environment.
  */
-export interface DeviceLease extends Omit<SlotBinding, 'leaseId' | 'session'> {
+export interface DeviceLease extends Omit<SlotBinding, 'leaseId' | 'session' | 'attached'> {
   /**
    * The provider's handle on the lease (a session id); named in progress
    * lines and handed back to `release`. A provider may keep further fields on

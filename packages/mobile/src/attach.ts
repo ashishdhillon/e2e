@@ -8,10 +8,12 @@
  * the user's session.
  */
 
+import { realpathSync } from 'node:fs';
+import { homedir } from 'node:os';
 import path from 'node:path';
 import { ConfigurationError, EngineError, type EngineProvisionResult } from '@e2e-dev/core/engine';
 import { reservationId, type MobileResource, type PoolPrepareInfo } from './bindings.ts';
-import { isDaemonNotRunning, runCommand } from './errors.ts';
+import { isDaemonUnavailable, runCommand } from './errors.ts';
 import { obj } from './objects.ts';
 import type { AgentDeviceClient } from './options.ts';
 import { isOwnedShape } from './pool.ts';
@@ -41,7 +43,18 @@ function daemonScope(): string {
   const url = nonBlank(process.env['AGENT_DEVICE_DAEMON_BASE_URL']);
   if (url !== undefined) return url.replace(/\/+$/, '');
   const stateDir = nonBlank(process.env['AGENT_DEVICE_STATE_DIR']);
-  return stateDir === undefined ? 'local' : path.resolve(stateDir);
+  const home = nonBlank(process.env['HOME']) ?? homedir();
+  const raw = stateDir === undefined
+    ? path.join(home, '.agent-device')
+    : stateDir === '~' || stateDir.startsWith('~/')
+      ? path.join(home, stateDir.slice(1))
+      : stateDir;
+  const resolved = path.resolve(raw);
+  try {
+    return realpathSync(resolved);
+  } catch {
+    return resolved;
+  }
 }
 
 /** An open agent-device session, resolved to the address `--session` must carry. */
@@ -129,7 +142,7 @@ export async function attachTarget(runtime: MobileRuntime, signal: AbortSignal, 
     const listing = requested === 'e2e-inventory' ? 'e2e-session-list' : 'e2e-inventory';
     open = await listSessions(runtime.createClient(listing), signal);
   } catch (cause) {
-    if (explicit === undefined && !signal.aborted && isDaemonNotRunning(cause)) return undefined;
+    if (explicit === undefined && !signal.aborted && isDaemonUnavailable(cause)) return undefined;
     throw cause;
   }
   const { platform } = runtime.options;

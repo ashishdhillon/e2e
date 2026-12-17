@@ -323,7 +323,8 @@ export class MobileWorkerScope implements EngineRuntime<MobileExtension> {
         this.primary.dispose(options),
       ]);
     } finally {
-      this.releaseClaim?.();
+      const release = this.releaseClaim;
+      if (release !== undefined) this.primary.whenSettled(release);
     }
   }
 }
