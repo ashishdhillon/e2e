@@ -8,6 +8,13 @@ export interface AcpAgentOptions {
    * what it does offer. Omitted, the agent's own default model runs.
    */
   readonly model?: string;
+  /**
+   * A value of the session's reasoning effort config option (category
+   * `thought_level`), set after `model`. The session fails to start with
+   * `INVALID_CONFIG`, listing the offered values, when the agent does not
+   * offer it. Omitted, the agent's own default effort runs.
+   */
+  readonly effort?: string;
   /** Appended to the built-in rules the agent gets with the first step. */
   readonly system?: string;
   /** The executor name in reports. */

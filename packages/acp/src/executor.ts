@@ -54,6 +54,7 @@ export function acp(options: AcpOptions): StepExecutor {
     args: options.args ?? [],
     env: options.env,
     model: options.model,
+    effort: options.effort,
     mode: options.mode,
     sessionMeta: options.sessionMeta,
   };

@@ -7,6 +7,7 @@ export function devinLaunch(options: NativeAcpOptions): AgentLaunch {
     command: 'devin',
     args: [...(options.args ?? []), 'acp', ...(options.model === undefined ? [] : ['--model', options.model])],
     env: options.env,
+    effort: options.effort,
     signIn: 'run `devin auth login` or set WINDSURF_API_KEY',
     isSignInError: (error) => /^(?:Authentication required|Please log in)\b/i.test(error.message),
     toolIdentity: devinToolIdentity,
@@ -19,6 +20,7 @@ export function antigravityLaunch(options: NativeAcpOptions): AgentLaunch {
     args: [...(options.args ?? []), 'acp'],
     env: options.env,
     model: options.model,
+    effort: options.effort,
     signIn: 'run `agy acp --login`',
     toolIdentity: antigravityToolIdentity,
   };

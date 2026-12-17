@@ -52,6 +52,7 @@ export function claudeCodeLaunch(options: AcpAgentOptions): () => Promise<AgentL
     // The adapter starts on ANTHROPIC_MODEL ahead of the user's own settings, whose model may not start outside their CLI.
     env: { ...(options.model === undefined ? {} : { ANTHROPIC_MODEL: options.model }), ...options.env },
     model: options.model,
+    effort: options.effort,
     sessionMeta: {
       claudeCode: {
         options: {
@@ -92,6 +93,7 @@ export function codexLaunch(options: AcpAgentOptions): () => Promise<AgentLaunch
       args: [bin],
       env: { ...options.env, ...auth.env, CODEX_CONFIG: config },
       model: options.model,
+      effort: options.effort,
       mode: 'read-only',
       signIn: auth.signIn,
       loginRefused: auth.loginRefused,

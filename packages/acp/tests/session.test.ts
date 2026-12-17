@@ -54,6 +54,28 @@ describe('ACP session errors', () => {
     cleanups.push(() => session.close());
     expect(session.modelId).toBeUndefined();
   });
+
+  it('sets thought_level after model using updated configOptions', async () => {
+    const { log } = await run({ model: 'slow', effort: 'xhigh', env: { ACP_SLOW_EFFORTS: '1' } });
+    const configs = log.flatMap((entry) => ('config' in entry ? [entry['config']] : []));
+    expect(configs).toEqual([{ model: 'slow' }, { reasoning_effort: 'xhigh' }]);
+  });
+
+  it('rejects an unknown reasoning effort with offered values', async () => {
+    const launch = { command: process.execPath, args: [AGENT], effort: 'ultra' };
+    await expect(startSession(launch, tools, new AbortController().signal, vi.fn())).rejects.toMatchObject({
+      code: 'INVALID_CONFIG',
+      message: 'the agent does not offer reasoning effort ultra; it offers low, medium, high',
+    });
+  });
+
+  it('rejects reasoning effort when the agent offers no thought_level option', async () => {
+    const launch = { command: process.execPath, args: [AGENT], effort: 'high', env: { ACP_NO_EFFORT: '1' } };
+    await expect(startSession(launch, tools, new AbortController().signal, vi.fn())).rejects.toMatchObject({
+      code: 'INVALID_CONFIG',
+      message: 'the agent does not offer reasoning effort high',
+    });
+  });
 });
 
 it.each(['GEMINI_API_KEY', 'WINDSURF_API_KEY'])('redacts the effective Windows value of %s', (name) => {

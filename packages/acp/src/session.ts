@@ -52,6 +52,7 @@ export interface AgentLaunch {
   readonly args: readonly string[];
   readonly env?: Readonly<Record<string, string>> | undefined;
   readonly model?: string | undefined;
+  readonly effort?: string | undefined;
   readonly mode?: string | undefined;
   readonly sessionMeta?: Readonly<Record<string, unknown>> | undefined;
   /** How the user signs the agent in, for a session it refuses until they do. */
@@ -222,7 +223,8 @@ export async function startSession(
       }),
     );
     sessionId = session.sessionId;
-    const modelOption = session.configOptions?.find((option) => option.category === 'model' || option.id === 'model');
+    let configOptions = session.configOptions;
+    const modelOption = configOptions?.find((option) => option.category === 'model' || option.id === 'model');
     if (launch.model !== undefined) {
       const offered = modelOption === undefined ? [] : selectValues(modelOption);
       if (modelOption === undefined || !offered.includes(launch.model)) {
@@ -231,10 +233,22 @@ export async function startSession(
           `the agent does not offer model ${launch.model}${offered.length === 0 ? '' : `; it offers ${offered.join(', ')}`}`,
         );
       }
-      await startup(agent.request(methods.agent.session.setConfigOption, { sessionId, configId: modelOption.id, value: launch.model }));
+      const updated = await startup(agent.request(methods.agent.session.setConfigOption, { sessionId, configId: modelOption.id, value: launch.model }));
+      if (updated.configOptions !== undefined && updated.configOptions.length > 0) configOptions = updated.configOptions;
       modelId = launch.model;
     } else if (modelOption?.type === 'select' && modelOption.currentValue !== '') {
       modelId = String(modelOption.currentValue);
+    }
+    if (launch.effort !== undefined) {
+      const effortOption = configOptions?.find((option) => option.category === 'thought_level');
+      const offered = effortOption === undefined ? [] : selectValues(effortOption);
+      if (effortOption === undefined || !offered.includes(launch.effort)) {
+        throw new ConfigurationError(
+          'INVALID_CONFIG',
+          `the agent does not offer reasoning effort ${launch.effort}${offered.length === 0 ? '' : `; it offers ${offered.join(', ')}`}`,
+        );
+      }
+      await startup(agent.request(methods.agent.session.setConfigOption, { sessionId, configId: effortOption.id, value: launch.effort }));
     }
     if (launch.mode !== undefined) await startup(selectMode(agent, session, launch.mode, methods));
   } catch (error) {
