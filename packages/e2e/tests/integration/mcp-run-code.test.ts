@@ -597,6 +597,36 @@ return reads;`);
     expect(draft).toContain('headers: { "x-n": undefined }');
   });
 
+  it('forwards a response stream in the saved test and clones it before either upload', async () => {
+    const result = await runCode(`const source = await request.get('/api/flags');
+const copy = source.clone();
+const first = await request.post('/api/todos', { body: source.body, duplex: 'half' });
+const second = await request.post('/api/todos', { body: copy.body, duplex: 'half' });
+return (await first.text()).includes('betaBoard') && (await second.text()).includes('betaBoard');`);
+    expect(result.isError, result.text).toBe(false);
+    expect(result.text).toContain('Returned: true');
+    const clone = /const (clone\d+) = (get\d+)\.clone\(\);/.exec(result.text);
+    expect(clone, result.text).not.toBeNull();
+    const drafted = (await call('test_lines')).text;
+    const first = `body: ${clone![2]}.body!, duplex: 'half'`;
+    expect(drafted).toContain(clone![0]);
+    expect(drafted.indexOf(clone![0])).toBeLessThan(drafted.indexOf(first));
+    expect(drafted).toContain(`body: ${clone![1]}.body!, duplex: 'half'`);
+  });
+
+  it('sends a streamed upload once and asks for the stream in the saved test', async () => {
+    const result = await runCode(`const body = {
+  label: 'not the upload',
+  async *[Symbol.asyncIterator]() { yield 'one'; yield 'two'; }
+};
+const response = await request.post('/api/todos', { body, duplex: 'half' });
+return (await response.text()).includes('onetwo');`);
+    expect(result.isError, result.text).toBe(false);
+    expect(result.text).toContain('Returned: true');
+    expect(result.text).toContain("throw new Error('run_code passed a custom body here: build it in the test')");
+    expect(result.text).not.toContain('not the upload');
+  });
+
   it('fails a refused request with the code a test gets, and drafts an argument it cannot write as one that throws', async () => {
     const refused = await runCode("await request.post('/api/todos', { body: new FormData(), headers: { 'content-type': 'multipart/form-data' } });");
     expect(refused.isError).toBe(true);

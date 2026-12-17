@@ -4,6 +4,7 @@
  * below must stay necessary.
  */
 
+import { createReadStream } from 'node:fs';
 import { z } from 'zod';
 import { ctrf, json, junit, line, list as listReporter, markdown } from '../../src/reporters.ts';
 import {
@@ -3152,6 +3153,22 @@ test('request', async ({ request }) => {
   await request.put('/api/avatar', { body: new Uint8Array(2) });
   await request.put('/api/avatar', { body: new ArrayBuffer(2) });
   await request.put('/api/avatar', { body: new Blob(['png'], { type: 'image/png' }) });
+  await request.put('/api/upload', { body: new ReadableStream<Uint8Array>(), duplex: 'half' });
+  await request.put('/api/upload', { body: createReadStream('report.csv'), duplex: 'half' });
+  await request.post('/api/upload', { body: created.body!, duplex: 'half' });
+  await request.post('/api/upload', { body: (async function* () { yield 'part'; })(), duplex: 'half' });
+  await request.fetch('/api/items', {
+    method: 'pAtCh', cache: 'no-store', referrer: 'https://example.com/', referrerPolicy: 'origin',
+    integrity: 'sha256-abc', keepalive: true, priority: 'high',
+  });
+  // @ts-expect-error Fetch only accepts half duplex
+  await request.post('/api/upload', { duplex: 'full' });
+  // @ts-expect-error only-if-cached requires mode, which the fixture does not support
+  await request.get('/api/items', { cache: 'only-if-cached' });
+  // @ts-expect-error cookies and credentials are outside the request fixture
+  await request.get('/api/items', { credentials: 'include' });
+  // @ts-expect-error the request fixture does not support mode
+  await request.get('/api/items', { mode: 'cors' });
   await request.get('/api/orders', { params: { page: 2, open: true, q: 'a b' } });
   await request.get('/api/orders', { params: new URLSearchParams([['id', '1'], ['id', '2']]) });
   await request.get('/api/orders', { params: 'page=2&open=true' });

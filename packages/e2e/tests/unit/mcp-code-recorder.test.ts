@@ -393,6 +393,18 @@ describe('run_code recorder', () => {
     ]);
   });
 
+  it('leaves a body getter for the request and does not read it to draft a line', async () => {
+    const recorder = recording();
+    let reads = 0;
+    const request = recorder.wrap({ post: async (_url: string, options: { body: string }) => options.body }, 'request');
+    const result = await request.post('/x', { get body() { reads++; return 'private-body'; } });
+    expect(result).toBe('private-body');
+    expect(reads).toBe(1);
+    const line = sources(recorder.outcomes)[0];
+    expect(line).toContain('build it in the test');
+    expect(line).not.toContain('private-body');
+  });
+
   it('passes a string through the ledger before escaping it, numbers names by the session, and leaves bytes alone', async () => {
     const count = { handles: 0 };
     const tab = { close: () => Promise.resolve() };

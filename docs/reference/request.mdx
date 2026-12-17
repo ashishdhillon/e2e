@@ -40,8 +40,12 @@ Sends a request with the method in `options.method`, `GET` by default.
 const removed = await request.fetch('/api/orders/7', { method: 'DELETE' });
 ```
 
-The method is any HTTP method name but `CONNECT`, `TRACE`, and `TRACK`.
-e2e sends it upper-cased.
+Fetch uppercases `DELETE`, `GET`, `HEAD`, `OPTIONS`, `POST`, and `PUT`.
+Other methods keep their case. If your server expects `PATCH`, use
+`request.patch()` or `method: 'PATCH'`. The fixture rejects `CONNECT`,
+`TRACE`, and `TRACK` in any case. It also rejects a method the runtime would
+change beyond the six standard methods. For example, Bun 1.4.3 would change
+`patch` to `PATCH` and `Purge` to `GET`.
 
 ### Shorthands
 
@@ -61,7 +65,14 @@ A `GET` or `HEAD` request takes no body.
 | `headers` | object, `Headers`, or entries | - |
 | `params` | object, `URLSearchParams`, or string | - |
 | `json` | `unknown` | - |
-| `body` | text, a form, a `Blob`, or bytes | - |
+| `body` | text, a form, a `Blob`, bytes, or a stream | - |
+| `duplex` | `'half'` | - |
+| `referrer` | `string` | `'about:client'` |
+| `referrerPolicy` | Fetch referrer policy | `''` |
+| `cache` | Fetch cache mode except `'only-if-cached'` | `'default'` |
+| `integrity` | `string` | `''` |
+| `keepalive` | `boolean` | `false` |
+| `priority` | `'auto'` \| `'high'` \| `'low'` | `'auto'` |
 | `timeout` | `number` | `actionTimeout` |
 | `redirect` | `'follow' \| 'manual' \| 'error'` | `'follow'` |
 | `signal` | `AbortSignal` | - |
@@ -98,11 +109,23 @@ A `GET` or `HEAD` request takes no body.
   | `FormData` | `multipart/form-data` with its boundary |
   | `Blob` | Its `type`, or none |
   | `ArrayBuffer`, a typed array such as a `Buffer`, or a `DataView` | None |
+  | `ReadableStream` or async iterable | None |
 
   With a `FormData` body, a `content-type` in `headers` is refused: only
   fetch knows the boundary. A form or bytes are sent as they were when you
-  made the call, so a later change to them changes nothing. A stream is not
-  supported.
+  made the call, so a later change to them changes nothing.
+- Set `duplex: 'half'` to upload a `ReadableStream` or an async iterable of
+  byte or text chunks. Streams have no default content type. Fetch reads the
+  stream once, so it cannot replay the upload on a 307 or 308 redirect. Leave
+  `keepalive` off for streamed uploads.
+- `referrer` takes an absolute URL, `'about:client'`, or `''` for no referrer.
+  `referrerPolicy` controls how much of the URL goes into the `Referer` header.
+- The fixture passes `cache`, `integrity`, `keepalive`, and `priority` to the
+  runtime's Fetch. On Node.js, `cache: 'no-store'` sets cache-control headers.
+  With `integrity`, Fetch waits for the full body to check its hash before
+  returning. A mismatch rejects the call. On Bun 1.4.3, `request` rejects
+  integrity checks, explicit referrer URLs, and non-empty referrer policies
+  because Bun ignores them. The fixture does not accept `credentials` or `mode`.
 - `timeout` is in milliseconds, at most 2147483647. `0` sets no timeout of
   its own, so only the running test's or hook's budget bounds the call.
 - `redirect` sets how redirects are handled. `'follow'` follows them;
@@ -178,7 +201,7 @@ URL goes where it names, on any target.
 | --- | --- |
 | `APP_URL_REQUIRED` | The URL is a path and the target declares no `app.url`. |
 | `POLICY_DENIED` | The URL is malformed, or has a scheme other than `http` or `https`, `about:blank` included. Also a `Secret` in `json` or `params`, as the `body`, or passed as the whole `params` or `headers`. |
-| `INVALID_ARGUMENT` | The URL is not a non-empty string or has credentials (`https://user:pass@...`), an option has the wrong type or is one `request` does not take (Playwright's `data` or `multipart`, say), `headers` is not a plain object, a `Headers`, or an iterable of `[name, value]` pairs, a header name or value is invalid, the header is `content-length`, `host`, `sec-fetch-mode`, `expect`, `keep-alive`, `transfer-encoding`, or `upgrade`, a `connection` header other than `close` or `keep-alive`, `accept-encoding` combined with `range`, a `content-type` header with a `FormData` body, `params` is not a plain object, a `URLSearchParams`, or a string, a param is not a string, a finite number, or a boolean, `json` and `body` are both set, `json` is not JSON-safe, `body` is not one of its types or its buffer is detached, a `GET` or `HEAD` request has a body, `timeout` is negative or over 2147483647, `redirect` is not `'follow'`, `'manual'`, or `'error'`, `signal` is not an `AbortSignal`, or the method is not an HTTP method name or is `CONNECT`, `TRACE`, or `TRACK`. |
+| `INVALID_ARGUMENT` | The URL is not a non-empty string or has credentials (`https://user:pass@...`), the runtime would change the method or ignore an explicit integrity check, referrer URL or non-empty referrer policy, an option has an invalid value or is one `request` does not take (Playwright's `data` or `multipart`, say), `headers` is not a plain object, a `Headers`, or an iterable of `[name, value]` pairs, a header name or value is invalid, the header is `content-length`, `host`, `sec-fetch-mode`, `expect`, `keep-alive`, `transfer-encoding`, or `upgrade`, a `connection` header other than `close` or `keep-alive`, `accept-encoding` combined with `range`, a `content-type` header with a `FormData` body, `params` is not a plain object, a `URLSearchParams`, or a string, a param is not a string, a finite number, or a boolean, `json` and `body` are both set, `json` is not JSON-safe, `body` is not one of its types, its buffer is detached, or a stream lacks `duplex: 'half'` or uses `keepalive`, a `GET` or `HEAD` request has a body, `timeout` is negative or over 2147483647, `redirect` is not `'follow'`, `'manual'`, or `'error'`, `signal` is not an `AbortSignal`, or the method is not an HTTP method name or is `CONNECT`, `TRACE`, or `TRACK`. |
 
 ## Steps and timeouts
 
@@ -232,10 +255,18 @@ export interface APIRequestOptions {
   readonly headers?: Readonly<Record<string, RequestHeaderValue>> | Headers | Iterable<readonly [string, RequestHeaderValue]>;
   readonly params?: Readonly<Record<string, string | number | boolean>> | URLSearchParams | string;
   readonly json?: unknown;
-  readonly body?: string | URLSearchParams | FormData | Blob | ArrayBuffer | ArrayBufferView;
+  readonly body?: string | URLSearchParams | FormData | Blob | ArrayBuffer | ArrayBufferView
+    | ReadableStream<Uint8Array | string> | AsyncIterable<Uint8Array | string>;
   readonly timeout?: number;
   readonly redirect?: 'follow' | 'manual' | 'error';
   readonly signal?: AbortSignal;
+  readonly duplex?: 'half';
+  readonly referrer?: string;
+  readonly referrerPolicy?: NonNullable<RequestInit['referrerPolicy']>;
+  readonly cache?: Exclude<RequestInit['cache'], 'only-if-cached' | undefined>;
+  readonly integrity?: string;
+  readonly keepalive?: boolean;
+  readonly priority?: 'high' | 'low' | 'auto';
 }
 
 export interface APIRequestFetchOptions extends APIRequestOptions {

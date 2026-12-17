@@ -339,9 +339,11 @@ Test lines: 2, 1 failed.
   you need a second read. The draft saves the clone in its own `const` line
   before the original body is consumed. Read or cancel an unfinished response
   body to free the connection before the session closes.
-  An argument a line can't write, such as a `FormData`,
-  bytes, a `Map`, or a one-shot header iterator, is drafted as an expression
-  that throws when the test runs and names what to build. A line that
+  You can upload a recorded response body or its clone with `duplex: 'half'`.
+  When a line cannot write an argument, such as a
+  `FormData`, bytes, a custom upload stream, a `Map`, or a one-shot header iterator,
+  the drafted line uses an expression that throws when the test runs and names
+  what to build. A line that
   passes a function the server calls, such as a route handler, is drafted with
   the function's text and a comment: declare the variables it
   uses in the test. A passing `expect(value)` leaves no line.

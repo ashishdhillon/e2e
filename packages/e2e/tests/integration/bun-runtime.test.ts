@@ -166,6 +166,32 @@ test('a redirect keeps the text body type and drops only the URL fragment', asyn
     expect(stdout).toContain('2 passed');
   });
 
+  it('sends streams and refuses methods or options Bun would silently change', async () => {
+    const server = await serve(({ body }, response) => { response.end(body); });
+    const file = `import assert from 'node:assert/strict';
+import { test } from 'e2e';
+
+test('the server sees only the intended requests', async ({ request }) => {
+  const url = '${server.url}';
+  await request.fetch(url, { method: 'deLEte' });
+  async function* parts() { yield 'start'; yield 'end'; }
+  const sent = await request.patch(url, { body: parts(), duplex: 'half' });
+  assert.equal(await sent.text(), 'startend');
+  for (const options of [
+    { method: 'Purge' }, { method: 'patch' }, { cache: 'only-if-cached' }, { priority: 'urgent' },
+    { integrity: 'sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=' },
+    { referrer: url }, { referrerPolicy: 'unsafe-url' },
+  ]) {
+    await assert.rejects(request.fetch(url, options), { code: 'INVALID_ARGUMENT' });
+  }
+});
+`;
+    createTypeScriptProject(dir, { type: 'module' }, { ...BUN_FILES, 'tests/upload.e2e.ts': file });
+    const { code, stdout, stderr } = await runBun([CLI, 'run', '--no-cache', 'tests/upload.e2e.ts', '--workers', '1']);
+    expect(code, stdout + stderr).toBe(0);
+    expect(server.requests.map(({ method, body }) => [method, body])).toEqual([['DELETE', ''], ['PATCH', 'startend']]);
+  });
+
   it('answers --version, and e2e doctor names Bun', async () => {
     createTypeScriptProject(dir, { type: 'module' }, BUN_FILES);
     const version = await runBun([CLI, '--version']);

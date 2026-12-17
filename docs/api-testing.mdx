@@ -51,8 +51,9 @@ matcher passes.
 
 ## Query parameters, forms, and uploads
 
-`params` adds query parameters to the URL. `body` takes text, a multipart
-form, a form, a `Blob`, or bytes. Forms set their own content type.
+`params` appends query parameters to the URL. `body` accepts text, multipart or
+URL-encoded forms, a `Blob`, bytes, or a stream. Set `duplex: 'half'` when
+passing a stream. Form bodies set their own content type.
 Text uses `text/plain;charset=UTF-8` unless you set a content type.
 A `Blob` sends its `type`. Bytes have no content type unless you set one in `headers`.
 

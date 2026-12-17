@@ -304,9 +304,12 @@ export class Recorder {
       return items.every((item, index) => item === value[index]) ? value : items;
     }
     if (!isPlainObject(value)) return value;
-    if (requestOptions && hasHeaderGetter(value)) return value;
-    // Rebuilding headers from enumerable properties would lose a custom iterator or conversion hook.
-    const entries = Object.entries(value).map(([key, item]) => [key, requestOptions && key === 'headers' ? item : this.real(item, depth + 1)] as const);
+    if (requestOptions && (hasGetter(value, 'headers') || hasGetter(value, 'body'))) return value;
+    // Rebuilding headers or a streamed body from enumerable properties would lose a custom iterator.
+    const entries = Object.entries(value).map(([key, item]) => {
+      const keep = requestOptions && (key === 'headers' || (key === 'body' && streamedBody(item) && this.textOf(item) === undefined));
+      return [key, keep ? item : this.real(item, depth + 1)] as const;
+    });
     return entries.every(([key, item]) => item === Reflect.get(value, key)) ? value : Object.fromEntries(entries);
   }
 
@@ -368,7 +371,8 @@ export class Recorder {
     }
     // An object only its maker can write, such as a FormData or bytes. Written as `undefined`, the line would run in a test and act without it, so it throws there instead.
     if (!isPlainObject(value)) return `(() => { throw new Error('run_code passed ${describeClass(value)} here: build it in the test'); })()`;
-    if (kind === 'request' && hasHeaderGetter(value)) return REBUILD_HEADERS;
+    if (kind === 'request' && hasGetter(value, 'headers')) return REBUILD_HEADERS;
+    if (kind === 'request' && hasGetter(value, 'body')) return REBUILD_BODY;
     // Unlike an omitted option, an undefined header sends the literal text "undefined".
     const entries = Object.entries(value).filter(([, item]) => kind === 'headers' || item !== undefined);
     // `__proto__: x`, quoted or not, sets the prototype of a literal; only a computed key makes it an own property.
@@ -376,6 +380,11 @@ export class Recorder {
     const fields = entries.map(([key, item]) => {
       // Only request options give pairs this meaning. A JSON payload can have its own headers array.
       if (kind === 'request' && key === 'headers') return `headers: ${this.spellHeaders(item, depth + 1, byName)}`;
+      if (kind === 'request' && key === 'body' && streamedBody(item)) {
+        // A response body has a recorded source. Only a stream the caller made needs rebuilding.
+        const source = this.textOf(item);
+        return `body: ${source === undefined ? REBUILD_BODY : `${source}!`}`;
+      }
       return `${keyOf(key)}: ${this.spell(item, depth + 1, byName)}`;
     });
     return `{ ${fields.join(', ')} }`;
@@ -399,9 +408,16 @@ export class Recorder {
 
 const REBUILD_HEADERS = `(() => { throw new Error('run_code passed custom headers here: build them in the test'); })()`;
 
+const REBUILD_BODY = `(() => { throw new Error('run_code passed a custom body here: build it in the test'); })()`;
+
 /** Leave the options getter for the request itself. */
-function hasHeaderGetter(options: object): boolean {
-  return Object.getOwnPropertyDescriptor(options, 'headers')?.get !== undefined;
+function hasGetter(options: object, key: string): boolean {
+  return Object.getOwnPropertyDescriptor(options, key)?.get !== undefined;
+}
+
+/** A one-shot body must reach the request untouched, even when it looks like a plain object. */
+function streamedBody(value: unknown): boolean {
+  return typeof value === 'object' && value !== null && Symbol.asyncIterator in value;
 }
 
 /** A plain literal cannot preserve an object's string conversion. */

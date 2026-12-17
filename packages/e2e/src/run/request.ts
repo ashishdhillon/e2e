@@ -1,6 +1,8 @@
 /** The `request` fixture: HTTP calls from a test, each one a step bounded by the test's budget. */
 
 import { validateHeaderName, validateHeaderValue } from 'node:http';
+import { Readable } from 'node:stream';
+import { ReadableStream } from 'node:stream/web';
 import { isArrayBuffer } from 'node:util/types';
 import { ConfigurationError, errorMessage, messageWithCauses, TestError } from '@e2e-dev/core/lib/internal/errors';
 import { validateJsonValue } from '@e2e-dev/core/lib/internal/json-value';
@@ -92,7 +94,7 @@ function prepare(
   }
   const label = `${method} ${shownUrl(url, base)}`;
   try {
-    const init = requestInit(api, method, options);
+    const init = requestInit(api, method, url, options);
     return {
       label,
       url: withParams(url, options?.params),
@@ -169,6 +171,8 @@ async function exchange(
   } catch (cause) {
     if (scoped.aborted) throw cause;
     if (caller?.aborted === true) throw new TestError('ACTION_FAILED', `${label} was aborted by its signal`);
+    // Fetch can include arbitrary text thrown by the upload iterator in its cause.
+    if (isUploadStream(init.body)) throw new TestError('ACTION_FAILED', `${label} failed during a streamed upload`);
     throw new TestError('ACTION_FAILED', `${label} failed: ${networkReason(cause)}`, { cause });
   } finally {
     scoped.removeEventListener('abort', cancel);
@@ -196,7 +200,10 @@ function networkReason(cause: unknown): string {
   return cause instanceof Error ? messageWithCauses(cause) : errorMessage(cause);
 }
 
-/** The method `request.fetch` sends: `options.method` upper-cased, GET when absent. */
+/** Fetch normalizes only these six methods. Even `patch` is case-sensitive. */
+const NORMALIZED_METHODS = new Set(['DELETE', 'GET', 'HEAD', 'OPTIONS', 'POST', 'PUT']);
+
+/** The HTTP token sent on the wire and used in the step label. */
 function methodOf(options: APIRequestFetchOptions | undefined): string {
   const method = options?.method;
   if (method === undefined) return 'GET';
@@ -207,7 +214,7 @@ function methodOf(options: APIRequestFetchOptions | undefined): string {
   if (UNSENDABLE_METHODS.has(upper)) {
     throw new TestError('INVALID_ARGUMENT', `request.fetch: ${upper} is not supported; CONNECT, TRACE, and TRACK cannot be sent`);
   }
-  return upper;
+  return NORMALIZED_METHODS.has(upper) ? upper : method;
 }
 
 /** The methods Node's fetch refuses to send. */
@@ -301,8 +308,9 @@ function encodedParams(params: unknown): string {
   return added.toString();
 }
 
-/** The options every method takes; `request.fetch` takes `method` too. */
-const OPTION_KEYS = ['headers', 'params', 'json', 'body', 'timeout', 'redirect', 'signal'] as const;
+const FETCH_OPTIONS = ['duplex', 'referrer', 'referrerPolicy', 'cache', 'integrity', 'keepalive', 'priority'] as const;
+/** The options every method takes. `request.fetch` takes `method` too. */
+const OPTION_KEYS = ['headers', 'params', 'json', 'body', 'timeout', 'redirect', 'signal', ...FETCH_OPTIONS] as const;
 
 const HEADERS_SHAPE = 'request: headers must be a plain object, a Headers, or an iterable of [name, value] entries';
 
@@ -356,7 +364,7 @@ function appendHeader(headers: Headers, name: string, value: unknown): void {
 }
 
 /** The fetch init for one call: its method, headers, body, and redirect mode. An option it does not know is refused, never dropped. */
-function requestInit(api: string, method: string, options: APIRequestOptions | undefined): RequestInit {
+function requestInit(api: string, method: string, url: URL, options: APIRequestOptions | undefined): RequestInit {
   rejectUnknownOptions(api, options, api === 'request.fetch' ? [...OPTION_KEYS, 'method'] : OPTION_KEYS);
   const headers = new Headers();
   let acceptEncodingName: string | undefined;
@@ -388,12 +396,56 @@ function requestInit(api: string, method: string, options: APIRequestOptions | u
     throw new TestError('INVALID_ARGUMENT', `request: a ${method} request takes no body`);
   }
   const redirect = requestRedirect(options?.redirect);
-  return {
-    method,
-    headers,
-    ...(body === undefined ? {} : { body }),
-    ...(redirect === undefined ? {} : { redirect }),
-  };
+  const init: RequestInit & { duplex?: 'half' } = { method, headers, ...fetchOptions(url, method, options) };
+  if (redirect !== undefined) init.redirect = redirect;
+  if (init.duplex !== undefined && init.duplex !== 'half') {
+    throw new TestError('INVALID_ARGUMENT', 'request: duplex must be "half"');
+  }
+  if (isUploadStream(body)) {
+    if ((body instanceof ReadableStream && body.locked) ||
+      ((body instanceof Readable || body instanceof ReadableStream) && Readable.isDisturbed(body))) {
+      throw new TestError('INVALID_ARGUMENT', 'request: a body stream must be unlocked and unread');
+    }
+    if (init.duplex !== 'half') throw new TestError('INVALID_ARGUMENT', 'request: a streamed body requires duplex: "half"');
+    if (init.keepalive) throw new TestError('INVALID_ARGUMENT', 'request: keepalive cannot be used with a streamed body');
+  }
+  // Node and Bun accept async iterables, which the DOM's BodyInit omits.
+  if (body !== undefined) init.body = body as BodyInit;
+  return init;
+}
+
+/**
+ * Check that Fetch can send the method and options as requested. Passing the
+ * constructed Request to fetch would lose the referrer on Node, and validating
+ * a body can consume it.
+ */
+function fetchOptions(url: URL, method: string, options: APIRequestOptions | undefined): RequestInit & { duplex?: 'half' } {
+  const init: RequestInit & { duplex?: 'half' } = {};
+  for (const key of FETCH_OPTIONS) {
+    const value = options?.[key];
+    if (value === undefined) continue;
+    // Node 22 ignores priority, including invalid values.
+    if (key === 'priority' && value !== 'auto' && value !== 'high' && value !== 'low') {
+      throw new TestError('INVALID_ARGUMENT', 'request: priority must be "auto", "high", or "low"');
+    }
+    Object.assign(init, { [key]: value });
+  }
+  if (Object.keys(init).length === 0 && NORMALIZED_METHODS.has(method)) return init;
+  let checked: Request;
+  try {
+    checked = new Request(url, { ...init, method });
+  } catch {
+    // Fetch's TypeError can quote credentials in a referrer.
+    throw new TestError('INVALID_ARGUMENT', 'request: invalid Fetch options');
+  }
+  // Bun can turn a custom verb into GET and silently discard integrity and referrer settings.
+  if (checked.method !== method) throw new TestError('INVALID_ARGUMENT', 'request: this runtime cannot send the method as written');
+  if (init.integrity && !checked.integrity) throw new TestError('INVALID_ARGUMENT', 'request: this runtime does not support integrity checks');
+  if ((init.referrer && init.referrer !== 'about:client' && !checked.referrer) || (init.referrerPolicy && !checked.referrerPolicy)) {
+    throw new TestError('INVALID_ARGUMENT', 'request: this runtime does not support the referrer settings');
+  }
+  if (checked.cache === 'only-if-cached') throw new TestError('INVALID_ARGUMENT', 'request: only-if-cached requires same-origin mode');
+  return init;
 }
 
 /** How redirects are handled: `'follow'` by default, or `'manual'` / `'error'`. */
@@ -405,8 +457,14 @@ function requestRedirect(redirect: unknown): RequestRedirect | undefined {
   return redirect as RequestRedirect;
 }
 
-/** What one call sends as its body: text, a multipart form, or bytes. */
-type SentBody = string | FormData | Blob | Uint8Array<ArrayBuffer>;
+type UploadStream = ReadableStream<Uint8Array | string> | AsyncIterable<Uint8Array | string>;
+type SentBody = string | FormData | Blob | Uint8Array<ArrayBuffer> | UploadStream;
+
+/** Detect a streaming source without opening the iterator or locking the stream. */
+function isUploadStream(body: unknown): body is UploadStream {
+  return body instanceof ReadableStream ||
+    (typeof body === 'object' && body !== null && Symbol.asyncIterator in body);
+}
 
 /** The body of one call: `json` serialized, else `body` as given; content-type defaults to JSON for `json`. */
 function requestBody(options: APIRequestOptions | undefined, headers: Headers): SentBody | undefined {
@@ -426,7 +484,7 @@ function requestBody(options: APIRequestOptions | undefined, headers: Headers): 
  * starts a turn later, so a form or bytes the test changes meanwhile would go
  * out changed. A `Blob` cannot change. Fetch names the content type of a
  * form, a multipart form, and a `Blob` with a type; text is `text/plain` and
- * bytes have none.
+ * bytes have none. A streamed body stays live and can only be sent once.
  */
 function rawBody(raw: unknown, headers: Headers): SentBody {
   if (typeof raw === 'string') {
@@ -456,7 +514,14 @@ function rawBody(raw: unknown, headers: Headers): SentBody {
   } catch {
     throw new TestError('INVALID_ARGUMENT', 'request: body bytes cannot be read; their buffer was detached');
   }
-  throw new TestError('INVALID_ARGUMENT', 'request: body must be a string, a URLSearchParams, a FormData, a Blob, an ArrayBuffer, a typed array, or a DataView');
+  if (isUploadStream(raw)) {
+    try {
+      if (raw instanceof ReadableStream || typeof raw[Symbol.asyncIterator] === 'function') return raw;
+    } catch {
+      throw new TestError('INVALID_ARGUMENT', 'request: cannot read the body iterator');
+    }
+  }
+  throw new TestError('INVALID_ARGUMENT', 'request: body must be a string, URLSearchParams, FormData, Blob, ArrayBuffer, typed array, DataView, ReadableStream, or async iterable');
 }
 
 /**
