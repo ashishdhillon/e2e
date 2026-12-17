@@ -376,6 +376,8 @@ interface ScreenRecording {
   written?: string;
   /** Whether the start made a session of its own, which the stop ends: a stop after an Android reboot does not say so. */
   recordOnlySession?: boolean;
+  /** Set once the device confirms recording started, so attached sessions never stop someone else's recording. */
+  confirmed?: boolean;
   /** Shared finalization survives a caller's cancelled wait, including its successful result. */
   stopping?: Promise<void> | undefined;
 }
@@ -830,6 +832,11 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     const provider = this.pool.recorder;
     const lease = travelledLease(binding);
     this.leaseRecorder = provider === undefined || lease === undefined ? undefined : { provider, lease, runId: resource.runId, targetName: resource.targetName };
+    if (binding.attached === true) {
+      // The user's session is open on its device already; a boot under it, or a close on a cancelled one, is not ours to make.
+      this.bound = { session, deviceId: binding.deviceId ?? '', deviceName: binding.device ?? binding.deviceId ?? '' };
+      return;
+    }
     let boot: Promise<unknown> | undefined;
     let booted: Awaited<ReturnType<AgentDeviceClient['devices']['boot']>>;
     try {
@@ -866,7 +873,22 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     await this.restoreLocale(options.signal);
     const recording = this.recording;
     if (recording?.kind === 'screen') {
-      await this.command('reset video recording', (client) => client.sessions.close(), options.signal);
+      if (this.device?.attached === true) {
+        if (recording.confirmed === true) {
+          // Closing would end the user's session: stop the recording instead, and fail the launch when the device will not.
+          try {
+            await this.stopScreenRecording(recording, options.signal);
+          } catch (cause) {
+            throw new EngineError(
+              'ENGINE_FAILURE',
+              `the last handle's video recording in agent-device session "${this.driving?.session ?? ''}" did not stop (${cause instanceof Error ? cause.message : String(cause)}), and this run does not reset a session it attached to; stop the recording in that session, then run again`,
+              { retryable: false, cause },
+            );
+          }
+        }
+      } else {
+        await this.command('reset video recording', (client) => client.sessions.close(), options.signal);
+      }
       if (this.recording === recording) this.recording = undefined;
       this.screenReplaced();
     } else if (recording?.kind === 'lease') {
@@ -906,7 +928,9 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       await this.stopLeaseRecording(dangling, signal).catch(() => undefined);
     } else if (dangling !== undefined) {
       await this.settleInflight(signal).catch(() => undefined);
-      await this.stopScreenRecording(dangling, signal).catch(() => undefined);
+      if (this.recording === dangling && (this.device?.attached !== true || dangling.confirmed === true)) {
+        await this.stopScreenRecording(dangling, signal).catch(() => undefined);
+      }
     }
     await untilAborted(discardVideos(videoDir, recordings), signal);
     await this.restoreLocale(signal);
@@ -1005,23 +1029,42 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     const recording: ScreenRecording = { kind: 'screen', absolute, startedAt: new Date().toISOString() };
     this.recording = recording;
     handle.recordings.push(recording);
-    const started = await this.command(
-      'start video recording',
-      // The whole screen: an app scope refuses to start while no app is open, before `app.open()` and after `closeApp()`.
-      (client) =>
-        client.recording.record({
-          ...this.selection(),
-          action: 'start',
-          path: absolute,
-          quality: 'medium',
-          recordingScope: 'device',
-          ...(this.hideTouches ? { hideTouches: true } : {}),
-        }),
-      operation.signal,
-    );
-    // The device confirmed: it is recording from about now.
-    recording.startedAt = new Date().toISOString();
-    recording.recordOnlySession = 'recordOnlySession' in started && started.recordOnlySession === true;
+    let dispatched = false;
+    try {
+      await this.command(
+        'start video recording',
+        // The whole screen: an app scope refuses to start while no app is open, before `app.open()` and after `closeApp()`.
+        (client) => {
+          dispatched = true;
+          return client.recording.record({
+            ...this.selection(),
+            action: 'start',
+            path: absolute,
+            quality: 'medium',
+            recordingScope: 'device',
+            ...(this.hideTouches ? { hideTouches: true } : {}),
+          }).then(
+            (started) => {
+              // The device confirmed: it is recording from about now (even if the caller timed out first).
+              recording.confirmed = true;
+              recording.startedAt = new Date().toISOString();
+              recording.recordOnlySession = 'recordOnlySession' in started && started.recordOnlySession === true;
+              return started;
+            },
+            (cause: unknown) => {
+              // The device refused to start (for example, the session owner is already recording):
+              // clear the mark so cleanup does not stop someone else's recording.
+              if (this.recording === recording) this.recording = undefined;
+              throw cause;
+            },
+          );
+        },
+        operation.signal,
+      );
+    } catch (cause) {
+      if (!dispatched && this.recording === recording) this.recording = undefined;
+      throw cause;
+    }
   }
 
   /**
@@ -1034,6 +1077,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     const video = this.recording;
     if (video === undefined) return [];
     if (video.kind === 'lease') return [await this.stopLeaseRecording(video, operation.signal)];
+    if (this.device?.attached === true && video.confirmed !== true) return [];
     await this.stopScreenRecording(video, operation.signal);
     // The device may finalize the file under a path of its own choosing; the
     // segment reads the file the recording was started for.
@@ -1117,15 +1161,34 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     // session still gets time to close. A replacement worker cannot take the
     // restore over, so a failure keeps no session for one and is the
     // worker's run error once the session is closed.
+    const halfBudget = (): AbortSignal => (timeoutMs === undefined ? signal : AbortSignal.any([signal, AbortSignal.timeout(Math.max(0, Math.floor(timeoutMs / 2)))]));
     let restoreFailure: { readonly cause: unknown } | undefined;
     if (this.localeToRestore !== undefined || this.localeChanges.size > 0) {
-      const half = timeoutMs === undefined ? signal : AbortSignal.any([signal, AbortSignal.timeout(Math.max(0, Math.floor(timeoutMs / 2)))]);
-      await this.restoreLocale(half).catch((cause: unknown) => {
+      await this.restoreLocale(halfBudget()).catch((cause: unknown) => {
         restoreFailure = { cause };
       });
     }
-    const client = this.client;
+    // An attached session is the user's: it outlives the worker whatever the permission says.
+    const attached = this.device?.attached === true;
     const recording = this.recording;
+    let stopFailure: { readonly cause: unknown } | undefined;
+    if (attached && recording?.kind === 'screen' && this.client !== undefined) {
+      const stopSignal = halfBudget();
+      await this.settleInflight(stopSignal).catch(() => undefined);
+      if (this.recording === recording && recording.confirmed === true) {
+        await this.stopScreenRecording(recording, stopSignal).catch((cause: unknown) => {
+          const session = this.driving?.session ?? this.device?.session ?? '';
+          stopFailure = {
+            cause: new EngineError(
+              'ENGINE_FAILURE',
+              `could not stop video recording on attached session "${session}" before worker dispose: ${cause instanceof Error ? cause.message : String(cause)}`,
+              { retryable: false, cause },
+            ),
+          };
+        });
+      }
+    }
+    const client = this.client;
     const handle = this.handle;
     const keepSession = restoreFailure === undefined && reuseSignal !== undefined && !reuseSignal.aborted && this.device?.leaseId !== undefined && recording?.kind !== 'screen';
     this.client = undefined;
@@ -1143,7 +1206,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     this.localeToRestore = undefined;
     let closing: Promise<void> | undefined;
     const close = (): void => {
-      if (client === undefined) return;
+      if (client === undefined || attached) return;
       closing ??= client.sessions.close().then(() => {
         if (recording?.kind === 'screen' && this.recording === recording) this.recording = undefined;
       }).catch(() => undefined);
@@ -1160,6 +1223,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       reuseSignal?.removeEventListener('abort', close);
     }
     if (restoreFailure !== undefined) throw restoreFailure.cause;
+    if (stopFailure !== undefined) throw stopFailure.cause;
   }
 
   /**
@@ -1392,6 +1456,9 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
 
   /** Only terminate a pinned app launched by this handle. */
   closeApp(signal: AbortSignal): Promise<void> {
+    if (this.device?.attached === true) {
+      return Promise.reject(unsupported(`app.close() would end agent-device session "${this.driving?.session ?? this.device.session ?? ''}", which this run attached to and does not own; relaunch with app.open({ restart: true }) instead`));
+    }
     return this.lifecycle(signal, async () => {
       const app = this.pinnedApp;
       if (app === undefined || !this.handle?.launched.has(app)) {

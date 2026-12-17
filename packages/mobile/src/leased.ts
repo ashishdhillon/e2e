@@ -186,9 +186,9 @@ function isGrantedLease(value: unknown): value is Pick<DeviceLease, 'id'> {
 
 /** A granted lease with the fields a worker drives it by. */
 function isDeviceLease(lease: DeviceLease): boolean {
-  // `leaseId` and `session` are the engine's own fields on a binding; a provider may keep fields of those names on its
-  // lease, and the binding built from it never copies them.
-  const declared: unknown = { ...lease, leaseId: undefined, session: undefined };
+  // `leaseId`, `session`, and `attached` are the engine's own fields on a binding; a provider may keep fields of those
+  // names on its lease, and the binding built from it never copies them.
+  const declared: unknown = { ...lease, leaseId: undefined, session: undefined, attached: undefined };
   return isSlotBinding(declared) && (declared.daemon !== undefined || declared.client !== undefined);
 }
 

@@ -52,16 +52,12 @@ export function buildEngine<Platform extends MobilePlatform>(runtime: MobileRunt
       runtime.pool.launchDevice(options.overrides);
       return validateApp(app, options.fileApp === true, platform);
     },
-    // Under the `session` option or a session of its own: the checks bind no worker's device.
-    doctor: async (options) => {
-      if (runtime.pool.drivesLocalDevices) await runtime.ensureDaemon(options.signal);
-      return mobileDoctor(runtime.options, runtime.createClient, runtime.options.session ?? 'e2e-doctor', {
-        app: mobileApp(options.app.declared),
-        projectRoot: options.projectRoot,
-        signal: options.signal,
-        log: (message) => options.onEvent({ type: 'notice', message }),
-      });
-    },
+    doctor: async (options) => mobileDoctor(runtime, {
+      app: mobileApp(options.app.declared),
+      projectRoot: options.projectRoot,
+      signal: options.signal,
+      log: (message) => options.onEvent({ type: 'notice', message }),
+    }),
     provision: async (options) => {
       const info = {
         runId: options.runId,
@@ -79,7 +75,11 @@ export function buildEngine<Platform extends MobilePlatform>(runtime: MobileRunt
       // A provider's lease brings its own daemon.
       if (provider !== undefined) return prepareLeased(runtime, provider, info);
       // With no devices requested, there is no daemon to start.
-      if (options.demand > 0) await runtime.ensureDaemon(options.signal);
+      if (options.demand <= 0) return runtime.pool.prepareLocal(info);
+      // An open session the target attaches to is the user's, and so is the daemon that holds it.
+      const attached = await runtime.pool.attachTarget(info.signal, info);
+      if (attached !== undefined) return runtime.pool.prepareAttached(attached, info);
+      await runtime.ensureDaemon(options.signal);
       return runtime.pool.prepareLocal(info);
     },
     start: (options) => startWorker(runtime, options),

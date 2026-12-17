@@ -513,6 +513,36 @@ when the config has several mobile targets:
 The run drives that one device, in place of the target's `device`.
 `--device` sets `E2E_DEVICE`, which you can also set yourself.
 
+## Run in an open agent-device session
+
+A run never takes a device another agent-device session holds. So when a
+coding agent already has your app open in a session of its own, name that
+session in `AGENT_DEVICE_SESSION` and the run works inside it:
+
+<CodeGroup>
+```bash npm
+npx agent-device session list                   # find the session's name
+AGENT_DEVICE_SESSION=qa npx e2e run --target ios
+```
+
+```bash pnpm
+pnpm exec agent-device session list             # find the session's name
+AGENT_DEVICE_SESSION=qa pnpm exec e2e run --target ios
+```
+
+```bash bun
+bunx agent-device session list                  # find the session's name
+AGENT_DEVICE_SESSION=qa bunx e2e run --target ios
+```
+</CodeGroup>
+
+The target runs on one worker, on the session's device, and leaves the
+session open when the run ends. `app.close()` isn't available there,
+because it would end the session: use `app.open({ restart: true })` for a
+fresh process. You can also name an open session in
+`mobile({ platform: 'ios', session: 'qa' })`; see
+[`session`](/reference/mobile#session).
+
 ## Agent tools
 
 The agent already has basic actions such as `tap`, `type`, and `scroll`.

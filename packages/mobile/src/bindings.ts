@@ -49,6 +49,8 @@ export interface SlotBinding {
   readonly leaseId?: string | undefined;
   /** The agent-device session the slot warmed under, once `provision` named it; the worker resumes that session. */
   readonly session?: string | undefined;
+  /** Whether `session` is one the user opened and the run attached to: the engine never boots under it or closes it. */
+  readonly attached?: true | undefined;
 }
 
 /** A device and its warmed session. JSON only, since `start` can run in a different process. */
@@ -145,13 +147,14 @@ function isOptionalString(value: unknown): value is string | undefined {
 /** A binding as JSON parses it back, or as a provider returned it: nothing the engine did not write is trusted. */
 export function isSlotBinding(value: unknown): value is SlotBinding {
   if (typeof value !== 'object' || value === null) return false;
-  const { device, deviceId, daemon, client, installedApp, leaseId, session } = value as Record<keyof SlotBinding, unknown>;
+  const { device, deviceId, daemon, client, installedApp, leaseId, session, attached } = value as Record<keyof SlotBinding, unknown>;
   return (
     isOptionalString(device) &&
     isOptionalString(deviceId) &&
     isOptionalString(installedApp) &&
     isOptionalString(leaseId) &&
     isOptionalString(session) &&
+    (attached === undefined || attached === true) &&
     (daemon === undefined || isDaemon(daemon)) &&
     (client === undefined || isClientConfig(client))
   );

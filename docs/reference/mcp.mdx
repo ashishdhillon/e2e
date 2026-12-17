@@ -928,7 +928,9 @@ and passes its id to every `tools`, `call`, and `close_session`.
   hold the restarted command and start clean.
 - On mobile, each session needs its own simulator or emulator: declare one
   target per device, each naming its `device`, and open each session on its
-  own target.
+  own target. To drive a device an agent-device session already holds, set
+  `AGENT_DEVICE_SESSION` or the engine's
+  [`session`](/reference/mobile#session) to that session.
 
 ## Resources
 
