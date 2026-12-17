@@ -108,8 +108,11 @@ it.each([
   ['a different upload', [{ ...read(), file_id: 'file-other' }, images()]],
   ['only one side', [{ ...read(), frames: { fps: 25, crop: { x: 0, y: 0, width: 100, height: 120 } } }, images()]],
   ['duplicate timestamps', [read(), { ...images(), output: { frames: images().output.frames.map(f => ({ ...f, timestamp_seconds: 0 })) } }]],
+  ['a frame past the window', [read(), { ...images(), output: { frames: images().output.frames.map(f => ({ ...f, timestamp_seconds: f.timestamp_seconds + 0.04 })) } }]],
+  ['off-grid times', [read(), { ...images(), output: { frames: images().output.frames.map(f => ({ ...f, timestamp_seconds: f.timestamp_seconds + 0.01 })) } }]],
   ['a missing frame', [read(), { ...images(), output: { frames: images().output.frames.slice(1) } }]],
   ['timestamps without images', [read(), { ...images(), output: { frames: images().output.frames.map(({ timestamp_seconds }) => ({ timestamp_seconds })) } }]],
+  ['an ambiguous read', [read(), images(), { ...images(), id: 'duplicate' }]],
   ['an unrelated tool result', [read(), { ...images(), call_id: 'other' }]],
 ] as const)('rejects %s and deletes the upload without switching to pixels', async (_, output) => {
   const { native, requests } = fixture({ output: [...output] });
@@ -174,9 +177,13 @@ it('reports both failures if the provider rejects review and does not confirm de
 
 it('does not contact the provider without support for cleanup or when it selects another model', async () => {
   const { native, requests } = fixture();
-  const noCleanup = { files: () => ({ specificationVersion: 'v4', provider: 'test', uploadFile: vi.fn() }), responses: native.provider.responses };
+  const files = native.provider.files();
+  for (const invalid of [null, {}, { ...files, specificationVersion: 'v3' }, { ...files, provider: null },
+    { ...files, uploadFile: null }, { ...files, deleteFile: null }]) {
+    const provider = { files: () => invalid, responses: native.provider.responses };
+    await expect(compareVideos({ ...pair, native: { ...native, provider } })).rejects.toThrow('deletion');
+  }
   const wrongModel = { files: native.provider.files, responses: () => native.provider.responses('gpt-6.2-sol') };
-  await expect(compareVideos({ ...pair, native: { ...native, provider: noCleanup } })).rejects.toThrow('deletion');
   await expect(compareVideos({ ...pair, native: { ...native, provider: wrongModel } })).rejects.toThrow('different video model');
   expect(requests).toEqual([]);
 });

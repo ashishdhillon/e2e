@@ -8,7 +8,6 @@ import { z } from 'zod';
 import { defineTool } from '@e2e-dev/core/lib/agent/tool';
 import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { OBSERVED_NAME_LIMIT, OBSERVED_TEXT_LIMIT, type SemanticNode } from '@e2e-dev/core/lib/engine/contract';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
@@ -626,10 +625,9 @@ describe('tool output sent to the model', () => {
   });
 });
 
-it.each(['app secret', 'file app'])('denies native video review before upload for a session with an %s', async reason => {
+it('denies native video review before upload for a session with an app secret', async () => {
   const fake = createFakeEngine({ video: true });
   const project = createProject({
-    'index.html': '<h1>Private material</h1>',
     'tests/video.e2e.ts': `import { test } from 'e2e';
 import { compareVideos } from 'e2e/experimental/video';
 import { createOpenAI } from '@ai-sdk/openai';
@@ -650,10 +648,9 @@ test('private recording', { video: 'off' }, async ({ app, screen }) => {
 });`,
   });
   try {
-    const app = reason === 'file app' ? { url: pathToFileURL(path.join(project.dir, 'index.html')).href } : FAKE_APP;
     const outcome = await runExisting(project, { config: {
-      targets: [{ name: 'fake', engine: fake.engine, app }],
-      ...(reason === 'app secret' ? { secrets: { token: 'only-in-this-fixture' } } : {}),
+      targets: [{ name: 'fake', engine: fake.engine, app: FAKE_APP }],
+      secrets: { token: 'only-in-this-fixture' },
     } });
     const attempt = resultByTitle(outcome, 'private recording').attempts[0]!;
     expect(attempt.status, JSON.stringify(attempt.error)).toBe('passed');

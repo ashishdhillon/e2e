@@ -1,10 +1,12 @@
 /** The built subpath must recognize the exact recording that the runner returned. */
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { expect, it } from 'vitest';
 import { createFakeEngine } from '../helpers/fake-engine.ts';
 import { engineConfig } from '../helpers/fixture-config.ts';
-import { resultByTitle, runProject } from '../helpers/run-project.ts';
+import { createProject, resultByTitle, runExisting, runProject } from '../helpers/run-project.ts';
 
-const suite = `import { test } from 'e2e';
+const recording = `import { test } from 'e2e';
 import { compareVideos } from 'e2e/experimental/video';
 import { recordingForComparison } from '@e2e-dev/core/lib/run/app';
 import { appendFileSync } from 'node:fs';
@@ -13,7 +15,9 @@ import assert from 'node:assert/strict';
 test('check recording', { video: 'off' }, async ({ app, screen }) => {
   await app.open();
   await screen.startRecording();
-  const videos = await screen.stopRecording();
+  const videos = await screen.stopRecording();`;
+
+const suite = `${recording}
   const compare = (items, durationMs = 200, startMs = 0) => {
     const side = { videos: items, startMs };
     return compareVideos({ reference: side, candidate: side, durationMs, pixels: { binary: '/unused' } });
@@ -46,6 +50,34 @@ it.each([false, true])('rejects altered or split recording results (includes hos
     const attempt = resultByTitle(outcome, 'check recording').attempts[0]!;
     expect(attempt.status, JSON.stringify(attempt.error)).toBe('passed');
     expect(attempt.artifacts.filter(a => a.kind === 'video')).toHaveLength(linked ? 2 : 1);
+  } finally {
+    project.cleanup();
+  }
+});
+
+// Configured secrets persist across sessions. A secret in the policy suite would mask a missing file-app guard.
+it('denies native video review for a file app without any secrets', async () => {
+  const fake = createFakeEngine({ video: true });
+  const project = createProject({
+    'index.html': '<h1>Private material</h1>',
+    'tests/video.e2e.ts': `${recording}
+  assert.equal(videos.length, 1);
+  assert.ok(videos[0].path.endsWith('.webm'));
+  assert.equal(recordingForComparison(videos), undefined);
+  const side = { videos, startMs: 0 };
+  const { createOpenAI } = await import('@ai-sdk/openai');
+  let calls = 0;
+  const provider = createOpenAI({ apiKey: 'offline-only', fetch: async () => { calls++; throw new Error('unexpected upload'); } });
+  const native = { model: 'gpt-6.3-astra', prompt: 'Check movement.', provider, allowUnredactedUpload: true };
+  await assert.rejects(compareVideos({ reference: side, candidate: side, durationMs: 200, native }), /original single local WebM/);
+  assert.equal(calls, 0);
+});`,
+  });
+  try {
+    const app = { url: pathToFileURL(path.join(project.dir, 'index.html')).href };
+    const outcome = await runExisting(project, { config: { targets: [{ name: 'fake', engine: fake.engine, app }] } });
+    const attempt = resultByTitle(outcome, 'check recording').attempts[0]!;
+    expect(attempt.status, JSON.stringify(attempt.error)).toBe('passed');
   } finally {
     project.cleanup();
   }

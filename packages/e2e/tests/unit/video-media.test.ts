@@ -83,11 +83,11 @@ it('does not expose subprocess diagnostics or accept incomplete RGB output', asy
 
 it('accepts only a local executable and the agreed output format', async () => {
   await expect(comparePixels('relative', rgb, 200)).rejects.toThrow('absolute path');
-  outputs(probe(), probe(), rgb, 'same\n', '0 200\n', 'unknown', '40 40', '0 240', '1 199');
+  outputs(probe(), probe(), rgb, 'same\n', '0 200\n', 'unknown', '40 40', '0 240', '1 199', '0 200 240');
   const bytes = await preparePair(reference, candidate, 200, false);
   await expect(comparePixels(helper, bytes, 200)).resolves.toEqual({ source: 'pixels', outcome: 'same' });
   await expect(comparePixels(helper, bytes, 200)).resolves.toEqual({ source: 'pixels', outcome: 'different', fromMs: 0, toMs: 200 });
-  for (let i = 0; i < 4; i++) await expect(comparePixels(helper, bytes, 200)).rejects.toThrow('invalid pixel comparison');
+  for (let i = 0; i < 5; i++) await expect(comparePixels(helper, bytes, 200)).rejects.toThrow('invalid pixel comparison');
 });
 
 it.each([0, 160, 201, 200.5, 10_040])('refuses an invalid duration of %d ms without reading a file', async duration => {
@@ -103,6 +103,9 @@ it('rejects a file or clock outside the supported recording bounds', async () =>
   stat.mockResolvedValue({ isFile: () => true, size: 32 * 1024 * 1024 + 1 });
   await expect(preparePair(reference, candidate, 200, true)).rejects.toThrow('32 MiB');
   expect(execute).not.toHaveBeenCalled();
+  stat.mockResolvedValue({ isFile: () => true, size: 32 * 1024 * 1024 });
+  outputs(probe(), probe(), 'ok');
+  await expect(preparePair(reference, candidate, 200, true)).resolves.toEqual(Buffer.from('ok'));
 });
 
 it('allows a 120 ms gap and ignores pauses entirely outside the requested window', async () => {
