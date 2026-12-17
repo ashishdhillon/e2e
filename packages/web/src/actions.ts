@@ -36,6 +36,9 @@ function heldKeys(action: Extract<LocatorAction, { kind: 'tap' | 'doubleTap' | '
 /** Playwright's words for an element handle whose element left the DOM. */
 const DETACHED_PATTERN = /element (is |was )?(detached|not attached)/i;
 
+/** Playwright's words for a call on a page, context, or browser that closed. */
+const TARGET_CLOSED_PATTERN = /Target page, context or browser has been closed|Target closed/i;
+
 /**
  * Sets a checkbox, switch, or radio to `checked` with one click, as
  * Playwright's `check` does, apart from the reads after the click. Playwright
@@ -85,6 +88,15 @@ async function setChecked(target: ActionTarget, checked: boolean, operation: Con
       new EngineError('NOT_ACTIONABLE', `${verb} clicked the control but its checked state did not change${detail}${hint}`, {
         retryable: false,
       });
+    // Playwright can fail a call on a page that closed before it tells the page so, mostly on a busy machine, so a
+    // call that failed that way waits for the page to say it closed.
+    const closedUnder = async (cause: unknown): Promise<boolean> => {
+      if (!page.isClosed() && TARGET_CLOSED_PATTERN.test(message(cause))) {
+        await page.waitForEvent('close', { timeout: remaining() }).catch(() => undefined);
+      }
+
+      return page.isClosed();
+    };
     // A page that closed is done only if its box reported the wanted state. A click's log can name it performed
     // while nothing changed: Playwright logs that before it sends the events, and a cover that takes them, or a
     // handler that cancels the click, leaves the box as it was.
@@ -99,7 +111,7 @@ async function setChecked(target: ActionTarget, checked: boolean, operation: Con
     } catch (cause) {
       // A page that closed before the click went out, as while its box was still disabled, says nothing of a
       // change: the click's own failure says why it never went out.
-      if (page.isClosed() && dispatchedInput(cause)) throw await closedFailure(cause);
+      if (dispatchedInput(cause) && await closedUnder(cause)) throw await closedFailure(cause);
       throw cause;
     }
     let firstRead = true;
@@ -113,7 +125,7 @@ async function setChecked(target: ActionTarget, checked: boolean, operation: Con
         try {
           return (await element.isChecked()) === checked;
         } catch (cause) {
-          if (page.isClosed()) {
+          if (await closedUnder(cause)) {
             if (first) throw await closedFailure(cause);
             throw unchanged(' before its page closed');
           }
