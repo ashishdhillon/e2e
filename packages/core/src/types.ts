@@ -11,11 +11,11 @@ import type { RecordedAction } from './cache/trace.ts';
 import type { PROJECT_TOOL_EVENT_PREFIX } from './agent/action-names.ts';
 import type { StepCacheInfo } from './run/steps.ts';
 import type { EngineBasicAuth } from './engine/index.ts';
-import type { KeyModifier, Momentum, ScrollDirection, ScrollEdge, SelectOption, ViewportPoint } from './engine/contract.ts';
+import type { KeyModifier, ScrollDirection, ScrollEdge, SelectOption, ViewportPoint } from './engine/contract.ts';
 import type { CacheStore } from './cache/store.ts';
 import type { AgentConfig as CoreAgentConfig, AgentsConfig as CoreAgentsConfig } from './types/agent-config.ts';
 
-export type { KeyModifier, Momentum, ScrollDirection, ScrollEdge, SelectOption } from './engine/contract.ts';
+export type { KeyModifier, ScrollDirection, ScrollEdge, SelectOption } from './engine/contract.ts';
 export type { CacheReadResult, CacheStore } from './cache/store.ts';
 export type { DerivedReason } from './cache/trace.ts';
 export type { StepCacheInfo } from './run/steps.ts';
@@ -517,27 +517,51 @@ export interface PressSequentiallyOptions extends ActionOptions {
   delay?: number;
 }
 
-/** A swipe in a direction. */
+/** Options for a directional swipe. */
 export interface SwipeOptions {
-  /** Swipe direction. */
+  /** Direction the content scrolls. */
   direction: ScrollDirection;
-  /** Fling strength; default `none`. */
-  momentum?: Momentum;
+  /**
+   * Fraction of the target box to scroll along `direction`, greater than `0`
+   * and up to `1`. On a locator, the box is the node itself. On `screen`, web
+   * and mobile engines target the scroll container under the screen's center.
+   * Default `0.5`.
+   */
+  distance?: number;
+  /**
+   * Duration of each touch drag in milliseconds, an integer from `16` to
+   * `10000`. Wheel engines ignore this option. Default `400`.
+   */
+  duration?: number;
   from?: never;
   to?: never;
-  duration?: never;
 }
 
-/** A swipe along a path between two viewport points: a touch swipe on a device, a pointer drag on a document platform. */
+/** Options for `scrollUntilVisible`. */
+export interface ScrollUntilVisibleOptions {
+  /** Direction the content scrolls. Default `down`. */
+  direction?: ScrollDirection;
+  /** Fraction of the scroll container to scroll per step, greater than `0` and up to `1`. Default `0.65`. */
+  distance?: number;
+  /**
+   * Duration of each touch drag in milliseconds, an integer from `16` to
+   * `10000`. Wheel engines ignore this option. Default `800`.
+   */
+  duration?: number;
+  /** Maximum time in milliseconds for the whole search. Default `30000`. */
+  timeout?: number;
+}
+
+/** Options for a swipe between two viewport points. Runs as a touch swipe on a device and a pointer drag on a document platform. */
 export interface SwipePathOptions {
-  /** Where the finger goes down. */
+  /** Starting point of the swipe. */
   from: ScreenPoint;
-  /** Where it lifts. */
+  /** Ending point of the swipe. */
   to: ScreenPoint;
-  /** Gesture duration, an integer from 16 through 10000 ms; omitted = the engine's default. */
+  /** Gesture duration in milliseconds, an integer from `16` to `10000`. Omit to use the engine's default. */
   duration?: number;
   direction?: never;
-  momentum?: never;
+  distance?: never;
 }
 
 /**
@@ -583,13 +607,12 @@ export interface Screen extends ScreenQueries {
   /** Performs a viewport-level swipe: in a direction, or along a path from one point to another. */
   swipe(options: SwipeOptions | SwipePathOptions): Promise<void>;
   /**
-   * Scrolls the viewport until a locator resolves visibly or times out.
-   * `momentum` is the stride of each step, `slow` unless told otherwise.
+   * Scrolls until `target` becomes visible or the search times out. On web
+   * and mobile, each step scrolls the container under the screen's center.
+   * Once found, the engine brings the node into view if it supports
+   * `scrollIntoView`.
    */
-  scrollUntilVisible(
-    target: Locator,
-    options?: { direction?: ScrollDirection; momentum?: Momentum; timeout?: number },
-  ): Promise<void>;
+  scrollUntilVisible(target: Locator, options?: ScrollUntilVisibleOptions): Promise<void>;
   /**
    * Scrolls the screen's main scrolling content to an edge, as far as it
    * goes, else the content under its center. Resolves at once when it is
@@ -777,13 +800,10 @@ export interface Locator extends ScreenQueries {
   swipe(options: SwipeOptions & ActionOptions): Promise<void>;
   /**
    * Swipes this node until `target` resolves visibly or times out, so a
-   * scroll container pages without the pointer hovering it first.
-   * `momentum` is the stride of each step, `slow` unless told otherwise.
+   * scroll container pages without the pointer hovering it first. Once found,
+   * the engine brings the node into view if it supports `scrollIntoView`.
    */
-  scrollUntilVisible(
-    target: Locator,
-    options?: { direction?: ScrollDirection; momentum?: Momentum; timeout?: number },
-  ): Promise<void>;
+  scrollUntilVisible(target: Locator, options?: ScrollUntilVisibleOptions): Promise<void>;
   /**
    * Scrolls this node to an edge, as far as it goes, or its nearest ancestor
    * that scrolls along that axis (on a device, whatever scrolls under a drag
@@ -961,13 +981,13 @@ export interface APIRequest {
   head(url: string, options?: APIRequestOptions): Promise<WebResponse>;
 }
 
-type RequestHeaderValue = string | number | boolean | bigint | null | undefined;
+type RequestHeaderValue = string | number | boolean | bigint;
 
 /** What one `request` call sends beside its URL. */
 export interface APIRequestOptions {
   /**
    * Request headers as a plain object, a `Headers` instance, or an iterable of `[name, value]` pairs.
-   * Values become strings, including `null` and `undefined`. Omit a key to leave it out.
+   * Non-string values become strings at runtime, including `null` and `undefined` from JavaScript. Omit a key to leave it out.
    * Header names are case-insensitive. Fetch joins repeated values in order with `, `
    * or with `; ` for `cookie`.
    */

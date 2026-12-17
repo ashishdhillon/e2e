@@ -17,7 +17,7 @@ import type { AppLogRecord, StepCacheInfo, StepCacheRecord, StepEvent, StepTurn 
 import type { Report1Document, ReportError, ReportResult, ReportSource, ReportStep } from './build.ts';
 import { cell, code, formatDuration, link, MAX_CELL_CHARS, MAX_ID_CHARS, MAX_LABEL_CHARS, MAX_PATH_CHARS, MAX_TITLE_CHARS, plural } from './markdown-text.ts';
 import { ellipsize, repeatSuffix, STATUS_WORD, withActor } from './format.ts';
-import type { AttemptView, Outcome } from './outcome.ts';
+import { isAppLogArtifact, type AttemptView, type Outcome } from './outcome.ts';
 
 type ReportArtifact = ReportResult['attempts'][number]['artifacts'][number];
 
@@ -620,9 +620,17 @@ export function renderTracePage(report: Report1Document, result: ReportResult, f
   }
 
   const appLog = appLogLines(told.steps, told.appLog);
+  // `owned`, so a serial member's page links its own file and not a sibling's.
+  const appLogFiles = told.owned.flatMap(({ artifact }) => (isAppLogArtifact(artifact) ? [artifact] : []));
+  if (appLog.length > 0 || appLogFiles.length > 0) lines.push('## App log', '');
   if (appLog.length > 0) {
-    lines.push('## App log', '', 'What the app logged, oldest first, with the step it happened in.', '');
+    lines.push('What the app logged, oldest first, with the step it happened in.', '');
     for (const line of appLog) lines.push(`- ${line}`);
+    lines.push('');
+  }
+  if (appLogFiles.length > 0) {
+    lines.push('Every console entry and uncaught error the attempt kept, one JSON object per line:', '');
+    for (const file of appLogFiles) lines.push(`- ${artifactPath(file, options, file.actor === undefined ? 'app log' : `${file.actor} app log`)}`);
     lines.push('');
   }
 

@@ -50,6 +50,7 @@ export type {
   RoleOptions,
   ScrollDirection,
   ScrollEdge,
+  ScrollUntilVisibleOptions,
   Screen,
   ScreenQueries,
   ScreenCoordinate,

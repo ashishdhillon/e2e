@@ -9,7 +9,7 @@ import type { targetAnnotation } from './project.ts';
 import type { LaunchFixture, TestContext, TestLaunchOptions } from './context.ts';
 import type { Agent, APIRequest, App, Screen } from '@e2e-dev/core/lib/types';
 import type { ContextBase, EngineContextOf, EngineOverridesOf, EnginePlatformOf, SupportsMultipleContexts } from '@e2e-dev/core';
-import type { GuaranteedNeeds, ServiceValues } from './services.ts';
+import type { ServiceValues } from './services.ts';
 
 /**
  * Never set. Each member of `ConfigFixtures` holds its target's name under
@@ -279,11 +279,8 @@ export type ConfigBase<Base, Config> = {} extends Config ? Base : Omit<Base, 'ap
  */
 type ConfigServices<Config, Needs> = Config extends { readonly services?: infer Services } ? ServiceValues<NonNullable<Services>, Needs> : {};
 
-/**
- * The service names a target always lists in `needs`, `never` when it may
- * list none, such as when `needs` is optional.
- */
-type TargetNeeds<Target> = Target extends { readonly needs: infer Needs } ? GuaranteedNeeds<Needs> : never;
+/** A target's `needs`, or none when it may not have one, such as when `needs` is optional. */
+type TargetNeeds<Target> = Target extends { readonly needs: infer Needs } ? Needs : {};
 
 /**
  * A target's name: its own, else its engine's platform, as the runner names

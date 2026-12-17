@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from
 import path from 'node:path';
 import { afterEach, aroundEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { StepExecutor, StepExecutorContext } from '@e2e-dev/core/lib/agent/executor';
+import { AgentError } from '@e2e-dev/core/lib/agent/error';
 import { createProjectTools, defineTool, getToolContext } from '@e2e-dev/core/agent';
 import { unique } from '@e2e-dev/core/lib/params';
 import type { AgentParams, AgentTool, ModelInstance } from '@e2e-dev/core/lib/types';
@@ -355,6 +356,17 @@ test('needs db', async () => {});
     await expect(context.screen.navigate('/')).rejects.toMatchObject({ code: 'CANCELLED' });
     // A read reaches the engine with no step around it, and says the same.
     await expect(context.screen.getByTestId('sale-price').count()).rejects.toMatchObject({ code: 'CANCELLED', message: 'the context is disposed of' });
+  });
+
+  it('redacts the screenshot path of an agent error an operation throws', async () => {
+    const fake = createFakeEngine({
+      scene: shop,
+      onNavigate: () => { throw new AgentError('ACTION_FAILED', 'the step failed', { screenshot: '/artifacts/hunter2-secret/failure.png' }); },
+    });
+    const context = await host(fake.engine, { app: FAKE_APP, secrets: { SHOP_PASSWORD: 'hunter2-secret' } });
+    const failure = await context.screen.navigate('/broken').then(() => undefined, (cause: unknown) => cause);
+    expect(failure).toMatchObject({ code: 'ACTION_FAILED', screenshot: '/artifacts/<secret:SHOP_PASSWORD>/failure.png' });
+    await context.dispose();
   });
 
   it('cancels only the closing context\'s running calls, each by name at its own line', async () => {

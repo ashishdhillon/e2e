@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { launch, prepare, type Context, type Engine } from '@e2e-dev/core';
+import { AgentError } from '@e2e-dev/core/lib/agent/error';
 import { createFakeEngine, FAKE_APP } from '../helpers/fake-engine.ts';
 import { gate } from '../helpers/gate.ts';
 import type { ScriptedNode } from '../helpers/scripted-scene.ts';
@@ -85,6 +86,13 @@ describe('@e2e-dev/core context opening', { timeout: 30_000 }, () => {
       expect(`${error?.message} ${error?.stack} ${JSON.stringify(error)}`).not.toContain(SECRET);
     }
     expect(fake.stats()).toMatchObject({ opens: 2, closes: 2, disposes: 1 });
+  });
+
+  it('redacts the screenshot path of an agent error an opening throws', async () => {
+    const SECRET = 'opening-secret-5521';
+    const fake = createFakeEngine({ onOpen: () => { throw new AgentError('ACTION_FAILED', 'opening failed', { screenshot: `/artifacts/${SECRET}.png` }); } });
+    const error = await launch(fake.engine, { cwd: dir, app: FAKE_APP, secrets: { SECRET } }).then(() => undefined, (cause: unknown) => cause);
+    expect(error).toMatchObject({ code: 'ACTION_FAILED', screenshot: '/artifacts/<secret:SECRET>.png' });
   });
 
   it('keeps the successful parallel launch open when another rejects, until its caller closes it', async () => {

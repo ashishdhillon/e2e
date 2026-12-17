@@ -429,9 +429,10 @@ Both forms take the [Screenshot options](#screenshot-options). `fullPage` and
 - `maxDiffPixelRatio` is the share of the pixels that may differ, from 0 to 1.
 - `scale` chooses the captured pixel density. `'css'` (the default) captures
   one image pixel per CSS pixel or logical point, downscaling high-density
-  captures (1x points on iOS; Android captures at device pixels while it uses
-  pixel coordinates). `'device'` keeps native device pixels without
-  downscaling on every platform whose observations capture at device scale.
+  captures (1x points on iOS and 1x dp on Android by default, or device pixels
+  on Android with [`coordinates: 'px'`](/reference/mobile#coordinates)).
+  `'device'` keeps native device pixels without downscaling on every platform
+  whose observations capture at device scale.
 - [`config.expect.toHaveScreenshot`](/reference/config#expect-tohavescreenshot) sets the
   default `threshold` and `scale`, and the default `maxDiffPixels` and `maxDiffPixelRatio`
   of a call that sets neither.
@@ -445,11 +446,13 @@ The type is [`ScreenshotOptions`](#screenexpectation-and-screenshotoptions).
 - `fullPage` compares the whole scrollable page. The web and Electron engines
   declare it; the mobile and desktop engines don't. Masks land where their locators sit
   on the page, however far it's scrolled.
-- `clip` compares one rectangle in CSS pixels, measured from the viewport's
-  top-left corner, or from the page's with `fullPage`. The part outside the
-  screenshot is left out. A clip with nothing of the viewport inside it is
-  `INVALID_ARGUMENT` at once; one past the end of the page is retried until
-  the timeout, since the page may still grow.
+- `clip` compares one rectangle in the viewport's logical unit (CSS pixels on
+  the web, points on iOS and macOS, dp on Android unless
+  [`coordinates: 'px'`](/reference/mobile#coordinates) is set), measured from
+  the viewport's top-left corner, or from the page's with `fullPage`. The part
+  outside the screenshot is left out. A clip with nothing of the viewport
+  inside it is `INVALID_ARGUMENT` at once; one past the end of the page is
+  retried until the timeout, since the page may still grow.
 
 ### browser matchers
 

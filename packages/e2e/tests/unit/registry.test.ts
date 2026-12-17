@@ -553,6 +553,12 @@ describe('registration', () => {
     await expect(collectModule(async () => test('x', { only: 'yes' } as never, noop))).rejects.toThrow(
       'test options: only must be true or false, got "yes"',
     );
+    await expect(collectModule(async () => test('x', { failOnAppError: 'yes' } as never, noop))).rejects.toThrow(
+      'test options: failOnAppError must be true or false, got "yes"',
+    );
+    await expect(collectModule(async () => test.describe('group', { failOnAppError: 1 } as never, () => {}))).rejects.toThrow(
+      'describe options: failOnAppError must be true or false, got 1',
+    );
     // describe.only rejects what describe() rejects, including keys a spread would drop.
     const hidden = Object.defineProperty({}, 'bogus', { value: 1, enumerable: false });
     await expect(collectModule(async () => test.describe.only('group', hidden as never, () => {}))).rejects.toThrow('unknown key "bogus"');

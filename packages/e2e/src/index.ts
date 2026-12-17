@@ -19,7 +19,7 @@ export type { RecordingMode, CommandConfig, TargetApp, ExpectConfig, Target, Pro
 export type { LaunchFixture, TestContext as Context, TestLaunchOptions, TestWindowContext as WindowContext } from './types/context.ts';
 export type * from './types/test.ts';
 export type * from './types/expect.ts';
-export type { CopyableServiceValue, Service, ServiceMap, ServiceStartContext, ServiceValue, ServiceValues } from './types/services.ts';
+export type { CopyableServiceValue, Service, ServiceMap, ServiceNeeds, ServiceStartContext, ServiceValue, ServiceValues } from './types/services.ts';
 export type {
   ConfigLaunch,
   ContextFixtures,

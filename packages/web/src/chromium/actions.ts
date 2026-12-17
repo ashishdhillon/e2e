@@ -9,6 +9,8 @@
 import { statSync } from 'node:fs';
 import { readdir, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
+import { CLOSED_SHADOW_ROOTS_KEY } from '../closed-shadow.ts';
+import { scrollExtent } from '../support.ts';
 import { mimeTypeForPath } from './mime.ts';
 import {
   CallBudget,
@@ -26,7 +28,6 @@ import {
   type EngineTypeOptions,
   type KeyModifier,
   type LocatorAction,
-  type Momentum,
   type NodeRef,
   type PointerAction,
   type ScrollDirection,
@@ -52,8 +53,6 @@ const DEFAULT_LONG_PRESS_MS = 500;
 const RELEASE_MARGIN_MS = 100;
 /** The time between two moves of a paced drag: one frame at 60 Hz. */
 const FRAME_MS = 16;
-/** The share of a box one wheel scroll covers, by momentum. */
-const WHEEL_SHARE: Readonly<Record<Momentum, number>> = { none: 0.5, slow: 0.75, fast: 1.5 };
 /** Below this much budget no `scrollTo` jump starts: a jump is a round trip and a rendered frame. */
 const MIN_JUMP_MS = 50;
 /** The most bytes one upload carries to a browser on another machine: they cross the protocol in one message. */
@@ -223,7 +222,7 @@ export function performAtPoint(page: CdpPage, point: ViewportPoint, action: Poin
       case 'swipeTo':
         return pointerDrag(page, budget, at, () => Promise.resolve(whole(action.target)), action.durationMs ?? 0);
       case 'swipe':
-        return wheel(page, budget, await page.viewportSize(), action, at);
+        return swipeAt(page, budget, at, action);
     }
   });
 }
@@ -695,7 +694,7 @@ async function swipeNode(step: Step, action: ActionOf<'swipe'>): Promise<void> {
   const found = await actionableTarget(step, 'swipe');
   const box: Box | null = found.ownBox;
   if (box === null) throw notActionable('the element has no box on screen to swipe');
-  await wheel(step.page, step.budget, box, action, found.point);
+  await wheel(step.page, step.budget, action.direction === 'up' || action.direction === 'down' ? box.height : box.width, action, found.point);
 }
 
 /**
@@ -915,20 +914,30 @@ async function pointerDrag(
   });
 }
 
-/** A swipe on the page itself: a wheel where the pointer is, sized by the viewport. */
-async function swipeViewport(page: CdpPage, budget: CallBudget, action: { readonly direction: ScrollDirection; readonly momentum?: Momentum }): Promise<void> {
-  await wheel(page, budget, await page.viewportSize(), action);
+/** A swipe on the page itself: a wheel at the viewport's centre, sized by the scroll container under it. */
+async function swipeViewport(page: CdpPage, budget: CallBudget, action: ActionOf<'swipe'>): Promise<void> {
+  const viewport = await page.viewportSize();
+  await swipeAt(page, budget, whole({ x: viewport.width / 2, y: viewport.height / 2 }), action);
 }
 
-/** A wheel scroll at the pointer or at `point`, its distance a share of `box` by momentum. */
-async function wheel(page: CdpPage, budget: CallBudget, box: { readonly width: number; readonly height: number }, action: { readonly direction: ScrollDirection; readonly momentum?: Momentum }, point?: ViewportPoint): Promise<void> {
+/**
+ * Sends a wheel event at `point` for `action.distance` of the scroll container
+ * under it. Moves the pointer before measuring because a `:hover` rule can
+ * reveal or swap the element at `point` and change which container scrolls.
+ */
+async function swipeAt(page: CdpPage, budget: CallBudget, point: ViewportPoint, action: { readonly direction: ScrollDirection; readonly distance: number }): Promise<void> {
+  await budget.send(() => page.mouse.move(point.x, point.y));
+  const extent = await page.evaluateMainWorld<number>(page.mainFrame, scrollExtent, [{ direction: action.direction, at: point, closedRootsKey: CLOSED_SHADOW_ROOTS_KEY }]);
+  budget.check();
+  await wheel(page, budget, extent, action, point);
+}
+
+/** Sends a wheel event at `point` for `action.distance` of `extent` along the swipe axis. */
+async function wheel(page: CdpPage, budget: CallBudget, extent: number, action: { readonly direction: ScrollDirection; readonly distance: number }, point: ViewportPoint): Promise<void> {
   const { direction } = action;
-  const extent = direction === 'up' || direction === 'down' ? box.height : box.width;
-  const distance = Math.max(1, Math.round(extent * WHEEL_SHARE[action.momentum ?? 'none']));
+  const distance = Math.max(1, Math.round(extent * action.distance));
   const [deltaX, deltaY] = direction === 'down' ? [0, distance] : direction === 'up' ? [0, -distance] : direction === 'right' ? [distance, 0] : [-distance, 0];
-  await budget.send(() => point === undefined
-    ? page.mouse.wheel(deltaX, deltaY)
-    : page.mouse.wheelAt(point.x, point.y, deltaX, deltaY));
+  await budget.send(() => page.mouse.wheelAt(point.x, point.y, deltaX, deltaY));
   // Chromium acknowledges the wheel before the compositor updates the document.
   await page.evaluateMainWorld<void>(page.mainFrame, nextFrame).catch(() => undefined);
 }

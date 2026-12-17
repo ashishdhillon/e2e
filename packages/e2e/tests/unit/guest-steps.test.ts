@@ -182,7 +182,7 @@ describe('what an attempt offers the contexts a test makes', () => {
     const steps = new StepRecorder('test-attempt', { projectRoot: ROOT });
     attempts += 1;
     const artifacts = createAttemptArtifacts({ artifactsRoot: dir, segments: [`attempt-${attempts}`], attemptId: 'test-attempt', currentStepId: () => steps.currentStepId });
-    return { steps, artifacts, guests: new AttemptGuestSessions(steps, artifacts, { keep: undefined, videoPrefix: '', cleanupTimeout: 1_000, ...options }) };
+    return { steps, artifacts, guests: new AttemptGuestSessions(steps, artifacts, { keep: undefined, trace: undefined, filePrefix: '', cleanupTimeout: 1_000, ...options }) };
   }
   /** A context's session, and what the attempt did to it. */
   function session(busy = false) {
@@ -285,7 +285,7 @@ describe('what an attempt offers the contexts a test makes', () => {
   });
 
   it('holds a context\'s video until the attempt ends, then keeps it beside the test\'s own under the context\'s key', async () => {
-    const { artifacts, guests } = attempt({ keep: 'always', videoPrefix: 'member-' });
+    const { artifacts, guests } = attempt({ keep: 'always', filePrefix: 'member-' });
     const first = context(guests, 'guest');
     const again = context(guests, 'guest', 'guest~2');
     // A name a part's file had before parts were told apart by `~`.

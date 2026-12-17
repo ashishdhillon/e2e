@@ -1,10 +1,12 @@
 /**
  * `screen.scrollUntilVisible`: polls the target through the locator engine
- * and swipes the viewport between polls. What the engine sees is a slow swipe
- * in the requested direction, addressed to the observation root, repeated
- * until the target reads as visible or the deadline passes. Every swipe is
- * bounded by that deadline. The target, like a `dragTo` target and a
- * `filter({ has })` locator, has to come from the same target's screen.
+ * and swipes the viewport between polls. The engine gets a step of 0.65 of
+ * the scroll container over 800 ms in the requested direction, addressed to
+ * the observation root. The step repeats until the target reads as visible
+ * or the deadline passes. The visible target is then brought into view when
+ * the engine can do it, on the first read too. Every swipe is bounded by
+ * that deadline. The target, like a `dragTo` target and a `filter({ has })`
+ * locator, has to come from the same target's screen.
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -31,9 +33,13 @@ type ScrollOptions = Parameters<Screen['scrollUntilVisible']>[1];
 interface Swipe {
   readonly ref: string;
   readonly direction: string;
-  readonly momentum: string | undefined;
+  readonly distance: number;
+  readonly durationMs: number;
   readonly continuation?: true;
 }
+
+/** The step used when a test doesn't set a distance or duration. */
+const STEP = { distance: 0.65, durationMs: 800 } as const;
 
 interface ScrollScript {
   /** What the screen shows before any swipe, then after each; the last entry stays. */
@@ -46,6 +52,43 @@ interface ScrollScript {
    * number of milliseconds of its own clock.
    */
   readonly hang?: boolean | number;
+  /**
+   * Simulates swipe refusals:
+   * - `unsent`: `OPERATION_TIMEOUT` before any drag when drags don't fit the budget.
+   * - `part`: `ACTION_MAY_HAVE_COMMITTED` after the first drag goes out.
+   * - `always`: `NOT_ACTIONABLE` on every swipe, like a desktop window with nothing to scroll.
+   * - `committed`: `ACTION_MAY_HAVE_COMMITTED` on every swipe for a reason
+   *   other than the time left, like a window closing under a wheel event.
+   */
+  readonly refuse?: 'unsent' | 'part' | 'always' | 'committed';
+  /** When true, the engine declares `scrollIntoView`. Default false. */
+  readonly bringsIntoView?: boolean;
+  /**
+   * How `scrollIntoView` fails: `timeout` as a device does when the drag
+   * won't fit in time, `budget` as a device does when a later drag won't
+   * fit after the first went out, `stale` once with a retryable NODE_STALE,
+   * `gone` with a NODE_STALE for a target that left the screen for good,
+   * `cancelled` as a cancelled test does, `cut` with an
+   * `ACTION_MAY_HAVE_COMMITTED` and an `OPERATION_TIMEOUT` cause once the
+   * deadline left it runs out, as a device does for a drag that never
+   * answered, `committed` with no cause at once, for a reason other
+   * than the time left, `moving` with a NOT_ACTIONABLE for a target that
+   * keeps moving, `hidden` the same for a target that is hidden from then
+   * on, `hang` with an OPERATION_TIMEOUT once the time it was given runs
+   * out, as an engine waiting for that target does, `hiddenHang` the same
+   * for a target hidden while the engine waits, and `aborted` with an
+   * OPERATION_TIMEOUT after aborting `abort`, as a test cancelled during
+   * the scroll does.
+   */
+  readonly intoViewFails?: 'timeout' | 'budget' | 'stale' | 'gone' | 'cancelled' | 'cut' | 'committed' | 'moving' | 'hidden' | 'hang' | 'hiddenHang' | 'aborted';
+  /** When true, the read after a failed `scrollIntoView` times out at once, as a read that hung does. */
+  readonly readTimesOutAfterIntoView?: boolean;
+  /** The attempt's controller, which `aborted` aborts. */
+  readonly abort?: AbortController;
+  /** The attempt's deadline in milliseconds; default 10000. */
+  readonly attemptMs?: number;
+  /** How long a swipe takes to resolve; default `SWIPE_MS`. */
+  readonly swipeMs?: number;
   /** The action timeout of the locator engine; default 1000 ms. */
   readonly actionTimeout?: number;
 }
@@ -53,31 +96,91 @@ interface ScrollScript {
 /** A screen over a fake engine that pages through `screens` one swipe at a time and logs every swipe. */
 async function scrollScreen(script: ScrollScript) {
   const swipes: Swipe[] = [];
+  const broughtIntoView: string[] = [];
+  const located: string[] = [];
+  let staleOnce = script.intoViewFails === 'stale';
+  let gone = false;
+  let hidden = false;
+  let intoViewFailed = false;
   const current = (): readonly SemanticNode[] =>
-    script.screens[Math.min(swipes.length, script.screens.length - 1)] ?? [];
+    (script.screens[Math.min(swipes.length, script.screens.length - 1)] ?? [])
+      .filter((node) => !gone || node.ref.id !== TARGET.ref.id)
+      .map((node) => (hidden && node.ref.id === TARGET.ref.id ? HIDDEN_TARGET : node));
+  /** The failure an engine gives a step that the time left can't fit, as a device does for its drags. */
+  const tooShort = (code: 'OPERATION_TIMEOUT' | 'ACTION_MAY_HAVE_COMMITTED', text: string) =>
+    new EngineError(code, text, { retryable: false, cause: new EngineError('OPERATION_TIMEOUT', 'the drags take longer than the time left', { retryable: false }) });
   const { screen, steps } = await screenOver({
     // The root stays one node whatever is on screen, since a viewport swipe is addressed to it.
     observe: () => ({ root: { ref: ROOT, role: 'root', children: current() }, viewport: VIEWPORT }),
-    locate: (expression) => resolveExpression(expression, current()),
+    locate: (expression) => {
+      if (script.readTimesOutAfterIntoView === true && intoViewFailed) throw new EngineError('OPERATION_TIMEOUT', 'the read did not answer', { retryable: false });
+      const found = resolveExpression(expression, current());
+      located.push(...found.map((node) => node.ref.id));
+      return found;
+    },
     ...(script.swipeable === false
       ? {}
       : {
-          actions: ['swipe'],
+          actions: script.bringsIntoView === true ? ['swipe', 'scrollIntoView'] : ['swipe'],
           perform: async (ref, action, operation) => {
+            if (action.kind === 'scrollIntoView') {
+              intoViewFailed = script.intoViewFails !== undefined;
+              if (script.intoViewFails === 'timeout') throw new EngineError('OPERATION_TIMEOUT', 'the drag takes 800 ms, but only 300 ms are left', { retryable: false });
+              if (script.intoViewFails === 'budget') throw tooShort('ACTION_MAY_HAVE_COMMITTED', 'the first drag went out, and the next one no longer fits');
+              if (script.intoViewFails === 'cancelled') throw new EngineError('CANCELLED', 'scrollIntoView cancelled', { retryable: false });
+              if (script.intoViewFails === 'cut') {
+                await sleep(operation.timeoutMs);
+                throw tooShort('ACTION_MAY_HAVE_COMMITTED', 'the drag never answered; its input may have been dispatched');
+              }
+              if (script.intoViewFails === 'committed') throw new EngineError('ACTION_MAY_HAVE_COMMITTED', 'the window closed while the input was sent', { retryable: false });
+              if (script.intoViewFails === 'moving') throw new EngineError('NOT_ACTIONABLE', 'the element cannot be scrolled into view: it is still moving', { retryable: false });
+              if (script.intoViewFails === 'hidden') {
+                hidden = true;
+                throw new EngineError('NOT_ACTIONABLE', 'the element cannot be scrolled into view: it is still moving', { retryable: false });
+              }
+              if (script.intoViewFails === 'aborted') {
+                script.abort?.abort();
+                throw new EngineError('OPERATION_TIMEOUT', 'the scroll was cut short', { retryable: false });
+              }
+              if (script.intoViewFails === 'hang' || script.intoViewFails === 'hiddenHang') {
+                hidden = script.intoViewFails === 'hiddenHang';
+                await sleep(operation.timeoutMs);
+                throw new EngineError('OPERATION_TIMEOUT', 'the element was still moving when the time ran out', { retryable: false });
+              }
+              if (script.intoViewFails === 'gone') {
+                gone = true;
+                throw new EngineError('NODE_STALE', 'the node left the screen', { retryable: true });
+              }
+              if (staleOnce) {
+                staleOnce = false;
+                throw new EngineError('NODE_STALE', 'the node changed since it was read', { retryable: true });
+              }
+              broughtIntoView.push(ref.id);
+              return;
+            }
             if (action.kind !== 'swipe') throw new Error(`unexpected ${action.kind}`);
+            if (script.refuse === 'always') throw new EngineError('NOT_ACTIONABLE', 'the window has nothing that scrolls', { retryable: false });
+            if (script.refuse === 'committed') throw new EngineError('ACTION_MAY_HAVE_COMMITTED', 'the window closed while the input was sent', { retryable: false });
             if (script.hang !== undefined && script.hang !== false) {
               const budget = script.hang === true ? operation.timeoutMs : script.hang;
               await sleep(budget);
               throw new EngineError('OPERATION_TIMEOUT', `swipe exceeded ${budget} ms`, { retryable: false });
             }
+            if (script.refuse !== undefined && Math.ceil(action.distance / STEP.distance) * action.durationMs >= operation.timeoutMs) {
+              throw script.refuse === 'unsent'
+                ? tooShort('OPERATION_TIMEOUT', 'nothing was sent')
+                : tooShort('ACTION_MAY_HAVE_COMMITTED', 'the swipe sent part of its input');
+            }
             // A swipe resolves once the scroll it caused is on screen, a frame or more later.
-            await sleep(SWIPE_MS);
-            swipes.push({ ref: ref.id, direction: action.direction, momentum: action.momentum, ...(action.continuation ? { continuation: true } : {}) });
+            await sleep(script.swipeMs ?? SWIPE_MS);
+            swipes.push({ ref: ref.id, direction: action.direction, distance: action.distance, durationMs: action.durationMs, ...(action.continuation ? { continuation: true } : {}) });
           },
         }),
     timeoutMs: script.actionTimeout ?? 1_000,
+    ...(script.attemptMs === undefined ? {} : { attemptMs: script.attemptMs }),
+    ...(script.abort === undefined ? {} : { signal: script.abort.signal }),
   });
-  return { screen, steps, swipes };
+  return { screen, steps, swipes, broughtIntoView, located };
 }
 
 beforeEach(() => {
@@ -94,25 +197,34 @@ describe('screen.scrollUntilVisible', () => {
     const { screen, swipes } = await scrollScreen({ screens: [[feed()], [feed()], [feed(TARGET)]] });
     await screen.getByRole('list', { name: 'Feed' }).scrollUntilVisible(screen.getByText('Accept'));
     expect(swipes).toEqual([
-      { ref: 'feed', direction: 'down', momentum: 'slow' },
-      { ref: 'feed', direction: 'down', momentum: 'slow' },
+      { ref: 'feed', direction: 'down', ...STEP },
+      { ref: 'feed', direction: 'down', ...STEP },
     ]);
   });
 
-  it('takes a direction and a momentum for the stride of each step, on the screen and on a locator', async () => {
+  it('takes a direction, a distance, and a duration for each step, on the screen and on a locator', async () => {
     const viewport = await scrollScreen({ screens: [[], [TARGET]] });
-    await viewport.screen.scrollUntilVisible(viewport.screen.getByText('Accept'), { direction: 'up', momentum: 'none' });
-    expect(viewport.swipes).toEqual([{ ref: 'root', direction: 'up', momentum: 'none' }]);
+    await viewport.screen.scrollUntilVisible(viewport.screen.getByText('Accept'), { direction: 'up', distance: 0.4, duration: 150 });
+    expect(viewport.swipes).toEqual([{ ref: 'root', direction: 'up', distance: 0.4, durationMs: 150 }]);
     const { screen, swipes } = await scrollScreen({ screens: [[feed()], [feed(TARGET)]] });
-    await screen.getByRole('list', { name: 'Feed' }).scrollUntilVisible(screen.getByText('Accept'), { direction: 'right', momentum: 'none' });
-    expect(swipes).toEqual([{ ref: 'feed', direction: 'right', momentum: 'none' }]);
+    await screen.getByRole('list', { name: 'Feed' }).scrollUntilVisible(screen.getByText('Accept'), { direction: 'right', duration: 1500 });
+    expect(swipes).toEqual([{ ref: 'feed', direction: 'right', distance: 0.65, durationMs: 1500 }]);
   });
 
-  it('refuses an option it does not take before any swipe', async () => {
+  it.each([
+    ['a distance of 0', { distance: 0 }],
+    ['a distance above 1', { distance: 1.5 }],
+    ['a duration below 16 ms', { duration: 10 }],
+    ['a duration that is not a whole number', { duration: 400.5 }],
+    ['a direction that is not up, down, left, or right', { direction: 'dowm' }],
+    ['a direction of null', { direction: null }],
+    ['a distance of null', { distance: null }],
+    ['the removed momentum option', { momentum: 'slow' }],
+  ])('refuses %s before any swipe', async (_label, options) => {
     const { screen, swipes } = await scrollScreen({ screens: [[], [TARGET]] });
-    await expect(
-      screen.scrollUntilVisible(screen.getByText('Accept'), invalid<ScrollOptions>({ speed: 'fast' })),
-    ).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    await expect(screen.scrollUntilVisible(screen.getByText('Accept'), invalid<ScrollOptions>(options))).rejects.toMatchObject({
+      code: 'INVALID_ARGUMENT',
+    });
     expect(swipes).toEqual([]);
   });
 
@@ -122,14 +234,133 @@ describe('screen.scrollUntilVisible', () => {
     expect(swipes).toEqual([]);
   });
 
+  it('brings a target visible on the first read into view without swiping, acting on the node it just read', async () => {
+    const { screen, swipes, broughtIntoView, located } = await scrollScreen({ screens: [[TARGET]], bringsIntoView: true });
+    await screen.scrollUntilVisible(screen.getByText('Accept'));
+    expect(swipes).toEqual([]);
+    expect(broughtIntoView).toEqual(['target']);
+    expect(located).toEqual(['target']);
+  });
+
+  it('brings the target into view after a step', async () => {
+    const { screen, swipes, broughtIntoView } = await scrollScreen({ screens: [[], [TARGET]], bringsIntoView: true });
+    await screen.scrollUntilVisible(screen.getByText('Accept'));
+    expect(swipes).toEqual([{ ref: 'root', direction: 'down', ...STEP }]);
+    expect(broughtIntoView).toEqual(['target']);
+  });
+
+  it('locates the target again when the node it read went stale', async () => {
+    const { screen, broughtIntoView, located } = await scrollScreen({ screens: [[TARGET]], bringsIntoView: true, intoViewFails: 'stale' });
+    await screen.scrollUntilVisible(screen.getByText('Accept'));
+    expect(broughtIntoView).toEqual(['target']);
+    expect(located).toEqual(['target', 'target']);
+  });
+
+  it('passes once the target is visible, when bringing it into view no longer fits the time left', async () => {
+    const first = await scrollScreen({ screens: [[TARGET]], bringsIntoView: true, intoViewFails: 'timeout' });
+    await first.screen.scrollUntilVisible(first.screen.getByText('Accept'));
+    const { screen, swipes } = await scrollScreen({ screens: [[], [TARGET]], bringsIntoView: true, intoViewFails: 'timeout' });
+    await screen.scrollUntilVisible(screen.getByText('Accept'));
+    expect(swipes).toEqual([{ ref: 'root', direction: 'down', ...STEP }]);
+  });
+
+  it('passes once the target is visible, when a later drag bringing it into view no longer fits the time left', async () => {
+    const { screen, swipes } = await scrollScreen({ screens: [[], [TARGET]], bringsIntoView: true, intoViewFails: 'budget' });
+    await screen.scrollUntilVisible(screen.getByText('Accept'));
+    expect(swipes).toEqual([{ ref: 'root', direction: 'down', ...STEP }]);
+  });
+
+  it('passes once the target still reads as visible, when the deadline cuts off a drag bringing it into view that may have committed', async () => {
+    const { screen, swipes, located } = await scrollScreen({ screens: [[], [TARGET]], bringsIntoView: true, intoViewFails: 'cut' });
+    await screen.scrollUntilVisible(screen.getByText('Accept'), { timeout: 300 });
+    expect(swipes).toEqual([{ ref: 'root', direction: 'down', ...STEP }]);
+    expect(located).toEqual(['target', 'target']);
+  });
+
+  it('passes once the target is visible, when the engine refuses to bring it into view because it keeps moving', async () => {
+    const { screen, swipes } = await scrollScreen({ screens: [[], [TARGET]], bringsIntoView: true, intoViewFails: 'moving' });
+    await screen.scrollUntilVisible(screen.getByText('Accept'));
+    expect(swipes).toEqual([{ ref: 'root', direction: 'down', ...STEP }]);
+  });
+
+  it('gives up bringing a visible target that never stops moving into view after 10 seconds, and passes', async () => {
+    const { screen } = await scrollScreen({ screens: [[TARGET]], bringsIntoView: true, intoViewFails: 'hang', attemptMs: 60_000 });
+    const started = Date.now();
+    await screen.scrollUntilVisible(screen.getByText('Accept'), { timeout: 30_000 });
+    expect(Date.now() - started).toBe(10_000);
+  });
+
+  it('gives up bringing a visible target that never stops moving into view when a shorter timeout ends, and passes once it still reads as visible', async () => {
+    const { screen, located } = await scrollScreen({ screens: [[TARGET]], bringsIntoView: true, intoViewFails: 'hang', attemptMs: 60_000 });
+    const started = Date.now();
+    await screen.scrollUntilVisible(screen.getByText('Accept'), { timeout: 3_000 });
+    expect(Date.now() - started).toBe(3_000);
+    expect(located).toEqual(['target', 'target']);
+  });
+
+  it('fails with the read timeout when the read after a failed scroll into view times out before the search timeout', async () => {
+    const { screen } = await scrollScreen({ screens: [[TARGET]], bringsIntoView: true, intoViewFails: 'moving', readTimesOutAfterIntoView: true });
+    const failure = await screen.scrollUntilVisible(screen.getByText('Accept'), { timeout: 5_000 }).catch((cause: unknown) => cause);
+    expect(failure).not.toMatchObject({ code: 'LOCATOR_NOT_FOUND' });
+    expect(failure).toMatchObject({ cause: expect.objectContaining({ code: 'OPERATION_TIMEOUT' }) });
+  });
+
+  it('fails as LOCATOR_NOT_FOUND when the read after a scroll into view that used up the timeout times out', async () => {
+    const { screen } = await scrollScreen({ screens: [[TARGET]], bringsIntoView: true, intoViewFails: 'hang', readTimesOutAfterIntoView: true, attemptMs: 60_000 });
+    await expect(screen.scrollUntilVisible(screen.getByText('Accept'), { timeout: 3_000 })).rejects.toMatchObject({ code: 'LOCATOR_NOT_FOUND' });
+  });
+
+  it('fails as LOCATOR_NOT_FOUND on a target hidden while bringing it into view uses up the timeout', async () => {
+    const { screen, swipes } = await scrollScreen({ screens: [[TARGET]], bringsIntoView: true, intoViewFails: 'hiddenHang', attemptMs: 60_000 });
+    await expect(screen.scrollUntilVisible(screen.getByText('Accept'), { timeout: 3_000 })).rejects.toMatchObject({ code: 'LOCATOR_NOT_FOUND' });
+    expect(swipes).toEqual([]);
+  });
+
+  it('keeps searching for a target hidden after it was read visible, when bringing it into view fails', async () => {
+    const { screen, swipes } = await scrollScreen({ screens: [[TARGET]], bringsIntoView: true, intoViewFails: 'hidden' });
+    await expect(screen.scrollUntilVisible(screen.getByText('Accept'), { timeout: 250 })).rejects.toMatchObject({ code: 'LOCATOR_NOT_FOUND' });
+    expect(swipes.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('fails as CANCELLED when the test is cancelled while the visible target is brought into view', async () => {
+    const { screen } = await scrollScreen({ screens: [[TARGET]], bringsIntoView: true, intoViewFails: 'aborted', abort: new AbortController() });
+    await expect(screen.scrollUntilVisible(screen.getByText('Accept'))).rejects.toMatchObject({ code: 'CANCELLED' });
+  });
+
+  it('keeps bringing the target into view that may have committed for another reason as the failure it is', async () => {
+    const { screen } = await scrollScreen({ screens: [[TARGET]], bringsIntoView: true, intoViewFails: 'committed' });
+    await expect(screen.scrollUntilVisible(screen.getByText('Accept'), { timeout: 15_000 })).rejects.toMatchObject({
+      code: 'ACTION_FAILED',
+      cause: expect.objectContaining({ code: 'ACTION_MAY_HAVE_COMMITTED' }),
+    });
+  });
+
+  it('passes on a target that a step past the deadline showed, without bringing it into view', async () => {
+    const { screen, swipes, broughtIntoView } = await scrollScreen({ screens: [[], [TARGET]], bringsIntoView: true, intoViewFails: 'gone', swipeMs: 150 });
+    await screen.scrollUntilVisible(screen.getByText('Accept'), { timeout: 100 });
+    expect(swipes).toEqual([{ ref: 'root', direction: 'down', ...STEP }]);
+    expect(broughtIntoView).toEqual([]);
+  });
+
+  it('fails as LOCATOR_NOT_FOUND when the visible target leaves the screen before it is brought into view', async () => {
+    const { screen, swipes } = await scrollScreen({ screens: [[TARGET]], bringsIntoView: true, intoViewFails: 'gone' });
+    await expect(screen.scrollUntilVisible(screen.getByText('Accept'), { timeout: 250 })).rejects.toMatchObject({ code: 'LOCATOR_NOT_FOUND' });
+    expect(swipes.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('fails as CANCELLED when bringing the visible target into view is cancelled', async () => {
+    const { screen } = await scrollScreen({ screens: [[TARGET]], bringsIntoView: true, intoViewFails: 'cancelled' });
+    await expect(screen.scrollUntilVisible(screen.getByText('Accept'))).rejects.toMatchObject({ code: 'CANCELLED' });
+  });
+
   it('marks only repeat swipes within the same viewport search', async () => {
     const { screen, swipes } = await scrollScreen({ screens: [[], [], [TARGET], [feed()]] });
     await screen.scrollUntilVisible(screen.getByText('Accept'));
     await screen.scrollUntilVisible(screen.getByRole('list'));
     expect(swipes).toEqual([
-      { ref: 'root', direction: 'down', momentum: 'slow' },
-      { ref: 'root', direction: 'down', momentum: 'slow', continuation: true },
-      { ref: 'root', direction: 'down', momentum: 'slow' },
+      { ref: 'root', direction: 'down', ...STEP },
+      { ref: 'root', direction: 'down', ...STEP, continuation: true },
+      { ref: 'root', direction: 'down', ...STEP },
     ]);
   });
 
@@ -199,7 +430,43 @@ describe('screen.scrollUntilVisible', () => {
   it('still swipes with less than a poll interval of the budget left', async () => {
     const { screen, swipes } = await scrollScreen({ screens: [[], [TARGET]] });
     await screen.scrollUntilVisible(screen.getByText('Accept'), { timeout: 50 });
-    expect(swipes).toEqual([{ ref: 'root', direction: 'down', momentum: 'slow' }]);
+    expect(swipes).toEqual([{ ref: 'root', direction: 'down', ...STEP }]);
+  });
+
+  it.each(['unsent', 'part'] as const)(
+    'fails with LOCATOR_NOT_FOUND on screen and locator when a two-drag step no longer fits before the deadline (%s)',
+    async (refuse) => {
+      const { screen, swipes } = await scrollScreen({ screens: [[feed()]], refuse });
+      const target = screen.getByText('Accept');
+      await expect(screen.scrollUntilVisible(target, { distance: 1, timeout: 1_000 })).rejects.toMatchObject({ code: 'LOCATOR_NOT_FOUND' });
+      await expect(screen.getByRole('list', { name: 'Feed' }).scrollUntilVisible(target, { distance: 1, timeout: 1_000 })).rejects.toMatchObject({
+        code: 'LOCATOR_NOT_FOUND',
+      });
+      expect(swipes).toEqual([]);
+    },
+  );
+
+  it('keeps a swipe that may have committed for another reason as the failure it is, with a long step', async () => {
+    const { screen, swipes } = await scrollScreen({ screens: [[feed()]], refuse: 'committed' });
+    const target = screen.getByText('Accept');
+    for (const scope of [screen, screen.getByRole('list', { name: 'Feed' })]) {
+      await expect(scope.scrollUntilVisible(target, { distance: 1, duration: 10_000, timeout: 15_000 })).rejects.toMatchObject({
+        code: 'ACTION_FAILED',
+        cause: expect.objectContaining({ code: 'ACTION_MAY_HAVE_COMMITTED' }),
+      });
+    }
+    expect(swipes).toEqual([]);
+  });
+
+  it('preserves non-timeout swipe errors even near the deadline', async () => {
+    const { screen } = await scrollScreen({ screens: [[feed()]], refuse: 'always' });
+    const target = screen.getByText('Accept');
+    for (const scope of [screen, screen.getByRole('list', { name: 'Feed' })]) {
+      await expect(scope.scrollUntilVisible(target, { timeout: 500 })).rejects.toMatchObject({
+        code: 'ACTION_FAILED',
+        cause: expect.objectContaining({ code: 'NOT_ACTIONABLE' }),
+      });
+    }
   });
 
   it('keeps an engine timeout far from the deadline as the action failure it is', async () => {
@@ -246,6 +513,36 @@ describe('screen.scrollUntilVisible', () => {
     await expect(absent.screen.scrollUntilVisible(absent.screen.getByText('Accept'))).rejects.toMatchObject({
       code: 'UNSUPPORTED_CAPABILITY',
     });
+  });
+});
+
+describe('screen.swipe and locator.swipe', () => {
+  it('send half the box over 400 ms by default, or the distance and duration given', async () => {
+    const { screen, swipes } = await scrollScreen({ screens: [[feed()]] });
+    await screen.swipe({ direction: 'up' });
+    await screen.swipe({ direction: 'down', distance: 1, duration: 1500 });
+    await screen.getByRole('list', { name: 'Feed' }).swipe({ direction: 'left', distance: 0.25, duration: 150 });
+    expect(swipes).toEqual([
+      { ref: 'root', direction: 'up', distance: 0.5, durationMs: 400 },
+      { ref: 'root', direction: 'down', distance: 1, durationMs: 1500 },
+      { ref: 'feed', direction: 'left', distance: 0.25, durationMs: 150 },
+    ]);
+  });
+
+  it.each([
+    ['a distance of 0', { distance: 0 }],
+    ['a distance above 1', { distance: 1.01 }],
+    ['a duration above 10000 ms', { duration: 10_001 }],
+    ['a distance of null', { distance: null }],
+    ['the removed momentum option', { momentum: 'fast' }],
+  ])('refuse %s before any swipe', async (_label, options) => {
+    const { screen, swipes } = await scrollScreen({ screens: [[feed()]] });
+    await expect(screen.swipe(invalid<Parameters<Screen['swipe']>[0]>({ direction: 'down', ...options }))).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    const list = screen.getByRole('list', { name: 'Feed' });
+    await expect(Promise.resolve().then(() => list.swipe(invalid<Parameters<Locator['swipe']>[0]>({ direction: 'down', ...options })))).rejects.toMatchObject({
+      code: 'INVALID_ARGUMENT',
+    });
+    expect(swipes).toEqual([]);
   });
 });
 

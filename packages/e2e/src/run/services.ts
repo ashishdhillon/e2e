@@ -46,6 +46,13 @@ export type ServiceReply = { readonly result: string } | { readonly error: strin
 /** Sends a call for function index `call` with serialized `args` to the runner process. */
 export type ServiceCaller = (call: number, args: string) => Promise<ServiceReply>;
 
+/** A configured service, with the names of the services it needs. */
+export type ResolvedService = {
+  readonly name: string;
+  readonly service: Service<object, boolean>;
+  readonly needs: readonly string[];
+};
+
 /** Tracks a service generator that has been created so it can be resumed on stop. */
 type StartedService = {
   readonly name: string;
@@ -104,15 +111,31 @@ export const NO_SERVICES: RunServices = {
 };
 
 /**
- * The services to start for `targets`, in config order: every service that
- * starts on its own, and each service with `autoStart: false` that one of
- * `targets` lists in `needs`.
+ * The services a target that lists `needs` sees, in startup order: every
+ * service that starts on its own, and each one `needs` lists.
  */
-export function neededServices(
-  services: readonly (readonly [string, Service<object, boolean>])[],
-  targets: readonly { readonly needs: readonly string[] }[],
-): readonly (readonly [string, Service<object, boolean>])[] {
-  return services.filter(([name, service]) => service.autoStart !== false || targets.some((target) => target.needs.includes(name)));
+export function seenServices(services: readonly ResolvedService[], needs: readonly string[]): readonly ResolvedService[] {
+  return services.filter(({ name, service }) => service.autoStart !== false || needs.includes(name));
+}
+
+/**
+ * The services to start for targets that list `needs`, in startup order:
+ * the ones they see, and every service those need, directly or not.
+ */
+export function servicesToStart(services: readonly ResolvedService[], needs: readonly string[]): readonly ResolvedService[] {
+  const starting = new Set(seenServices(services, needs).map(({ name }) => name));
+
+  // A service comes after the ones it needs, so walking back from the last
+  // reaches each needed service after the services that need it.
+  for (const { name, needs: own } of services.toReversed()) {
+    if (starting.has(name)) {
+      for (const need of own) {
+        starting.add(need);
+      }
+    }
+  }
+
+  return services.filter(({ name }) => starting.has(name));
 }
 
 /**
@@ -196,9 +219,12 @@ function forwardCalls(functions: readonly { readonly call: ServiceCaller; readon
 }
 
 /**
- * Starts `services` in order and validates each yielded value. If `signal`
- * aborts, remaining services don't start. If a service fails to start, any
- * services already created are stopped before the error is rethrown.
+ * Starts `services` in order and validates each yielded value. Each
+ * service's `start` gets copies of the values of the services it needs,
+ * started before it, or held in `needed` when they were started elsewhere,
+ * as `e2e mcp` does. If `signal` aborts, remaining services don't start. If
+ * a service fails to start, any services already created are stopped before
+ * the error is rethrown.
  *
  * When `force` aborts (a second Ctrl+C), the active service's stop signal
  * aborts along with the signals of any remaining services.
@@ -208,17 +234,50 @@ function forwardCalls(functions: readonly { readonly call: ServiceCaller; readon
  * `e2e run` installs it for the whole run instead.
  */
 export async function startServices(
-  services: readonly (readonly [string, Service<object, boolean>])[],
+  services: readonly ResolvedService[],
   signal: AbortSignal,
   force: AbortSignal,
   hooks: ServiceHooks,
   registry?: SecretRegistry,
+  needed?: Pick<RunServices, 'wire' | 'call'>,
 ): Promise<RunServices> {
   const hold = (): (() => void) => (registry === undefined ? () => undefined : holdSecretRegistry(registry));
   const started: StartedService[] = [];
   // A null prototype keeps a service named `__proto__` as a plain key.
   const values: Record<string, unknown> = Object.create(null);
   const functions: { readonly path: ValuePath; readonly call: ServiceFunction }[] = [];
+
+  const wire = (): ServiceWire => ({ data: encode(values), functions: functions.map(({ path }) => path) });
+
+  const call: ServiceCaller = async (index, args) => {
+    const entry = functions[index];
+
+    if (entry === undefined) {
+      return errorReply(new Error(`no service function has index ${index}`));
+    }
+
+    let result: unknown;
+
+    try {
+      const decoded = decode(args);
+
+      result = await entry.call(Array.isArray(decoded) ? decoded : []);
+    } catch (cause) {
+      return errorReply(cause);
+    }
+
+    try {
+      const copy = copyValue(result, [], {
+        to: 'the caller',
+        refuse: (problem) => new Error(`it returned ${problem}`),
+        copies: new Map(),
+      });
+
+      return { result: encode(copy) };
+    } catch (cause) {
+      return errorReply(cause);
+    }
+  };
 
   const stop = async (onFailure: (cause: unknown) => void): Promise<void> => {
     const stopping = started.splice(0).toReversed();
@@ -255,7 +314,7 @@ export async function startServices(
   const release = hold();
 
   try {
-    for (const [name, service] of services) {
+    for (const { name, service, needs } of services) {
       if (signal.aborted) {
         break;
       }
@@ -268,7 +327,11 @@ export async function startServices(
       }
 
       const startedAt = Date.now();
-      const value = await startService(name, service, signal, started);
+      const available = needs.length === 0 ? NO_SERVICES : pickServices(needed ?? { wire: wire(), call }, needs);
+      // A null prototype makes a service left out of `needs`, named like a
+      // member of `Object.prototype` such as `constructor`, read as `undefined`.
+      const received: Record<string, unknown> = Object.assign(Object.create(null), copyServiceValues(available.wire, available.call));
+      const value = await startService(name, service, received, signal, started);
 
       if (value === ABORTED) {
         break;
@@ -281,8 +344,8 @@ export async function startServices(
       values[name] = copyValue(value, [], {
         to: 'tests',
         refuse: (problem) => new ConfigurationError('INVALID_SERVICE_VALUE', `service "${name}" yielded ${problem}`),
-        onFunction: (call, path) => {
-          functions.push({ path: [name, ...path], call });
+        onFunction: (run, path) => {
+          functions.push({ path: [name, ...path], call: run });
 
           return null;
         },
@@ -295,36 +358,8 @@ export async function startServices(
     }
 
     return {
-      wire: { data: encode(values), functions: functions.map(({ path }) => path) },
-      call: async (call, args) => {
-        const entry = functions[call];
-
-        if (entry === undefined) {
-          return errorReply(new Error(`no service function has index ${call}`));
-        }
-
-        let result: unknown;
-
-        try {
-          const decoded = decode(args);
-
-          result = await entry.call(Array.isArray(decoded) ? decoded : []);
-        } catch (cause) {
-          return errorReply(cause);
-        }
-
-        try {
-          const copy = copyValue(result, [], {
-            to: 'the caller',
-            refuse: (problem) => new Error(`it returned ${problem}`),
-            copies: new Map(),
-          });
-
-          return { result: encode(copy) };
-        } catch (cause) {
-          return errorReply(cause);
-        }
-      },
+      wire: wire(),
+      call,
       stop,
     };
   } catch (cause) {
@@ -337,7 +372,8 @@ export async function startServices(
 }
 
 /**
- * Runs one service's generator up to its `yield`. The service is added to
+ * Runs one service's generator up to its `yield`, passing `needed`, the
+ * values of the services it needs, to `start`. The service is added to
  * `started` as soon as the generator is created, so cleanup still resumes it
  * if it yields after the runner stops waiting.
  *
@@ -345,7 +381,13 @@ export async function startServices(
  * was cancelled). The service's signal aborts when the run is cancelled or
  * when startup doesn't yield within the service's `startupTimeout`.
  */
-async function startService(name: string, service: Service<object, boolean>, signal: AbortSignal, started: StartedService[]): Promise<unknown> {
+async function startService(
+  name: string,
+  service: Service<object, boolean>,
+  needed: Readonly<Record<string, unknown>>,
+  signal: AbortSignal,
+  started: StartedService[],
+): Promise<unknown> {
   const limitMs = service.startupTimeout ?? 60_000;
 
   const controller = new AbortController();
@@ -353,7 +395,7 @@ async function startService(name: string, service: Service<object, boolean>, sig
   let generator: AsyncGenerator<object, void, undefined>;
 
   try {
-    generator = service.start({ signal: controller.signal });
+    generator = service.start({ signal: controller.signal, services: needed });
   } catch (cause) {
     throw startFailure(name, cause);
   }

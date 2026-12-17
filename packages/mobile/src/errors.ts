@@ -91,6 +91,22 @@ const NO_SESSION_REASON = 'session_or_device_selector_required';
 const RUNTIME_MISSING_REASON = 'generic-route-runtime-missing';
 
 /**
+ * Why agent-device refused a command in density-independent pixels on
+ * Android, before sending any input: the device reported no display density
+ * to convert with. Its own hint names client settings e2e sets for the user,
+ * so the message names the `mobile()` option instead.
+ */
+const DENSITY_UNKNOWN_REASON = 'coordinate_unit_density_unknown';
+
+/**
+ * Why the agent-device client refused a command in density-independent
+ * pixels without sending it: the daemon is older than 0.21.47 and doesn't
+ * convert. It refuses every command the same way, a close included, so the
+ * daemon never opens a session.
+ */
+const DP_UNSUPPORTED_REASON = 'dp_coordinates_unsupported';
+
+/**
  * The `details.reason` values agent-device refuses an `@ref` with: the ref
  * names no node of the session's tree, or belongs to a capture the session
  * has since moved past (a newer snapshot, or an action that expired its refs).
@@ -239,6 +255,32 @@ export function isNoSession(cause: unknown): boolean {
 }
 
 /**
+ * The `UNSUPPORTED_CAPABILITY` of an Android device with no display density
+ * under dp, told apart by its class from the others a screenshot can fail
+ * with, such as a backend that takes none (see `isDensityUnknown`).
+ */
+class DensityUnknownError extends EngineError {}
+
+/** Fails `operation` on an Android device that reports no display density to convert its coordinates to dp with, naming `coordinates: 'px'`. */
+export function densityUnknown(operation: string, cause?: unknown): EngineError {
+  return new DensityUnknownError(
+    'UNSUPPORTED_CAPABILITY',
+    `${operation} failed: this Android device reports no display density, so its coordinates can't be converted to density-independent pixels (dp). Use physical pixels on it with mobile({ platform: 'android', coordinates: 'px' })`,
+    { retryable: false, cause },
+  );
+}
+
+/** Whether `error` is the refusal `densityUnknown` builds. */
+export function isDensityUnknown(error: unknown): boolean {
+  return error instanceof DensityUnknownError;
+}
+
+/** Whether the agent-device client refused a command, unsent, because the daemon doesn't convert Android coordinates to dp. */
+export function isDpUnsupported(cause: unknown): boolean {
+  return details(cause).reason === DP_UNSUPPORTED_REASON;
+}
+
+/**
  * Translates an unexpected agent-device error at the contract boundary.
  * `where` names the session and device the command ran under, for the
  * messages whose recovery is per device.
@@ -251,6 +293,14 @@ export function translateError(cause: unknown, operation: string, where?: string
   const options = { retryable: false, cause };
   if (isNoSession(cause)) {
     return new EngineError('INVALID_STATE', text, options);
+  }
+  if (details(cause).reason === DENSITY_UNKNOWN_REASON) return densityUnknown(operation, cause);
+  if (isDpUnsupported(cause)) {
+    return new ConfigurationError(
+      'UNSUPPORTED_CAPABILITY',
+      `${operation} failed: the agent-device daemon doesn't convert Android coordinates to density-independent pixels (dp). Upgrade the daemon to agent-device 0.21.47 or newer, or use physical pixels with mobile({ platform: 'android', coordinates: 'px' })`,
+      { cause },
+    );
   }
   if (UNSUPPORTED_CODES.has(normalized.code) || UNSUPPORTED_PATTERN.test(normalized.message) || details(cause).reason === RUNTIME_MISSING_REASON) {
     return new EngineError('UNSUPPORTED_CAPABILITY', text, options);
@@ -392,6 +442,11 @@ export async function runCommand<T>(label: string, work: () => Promise<T>, signa
  */
 const OUT_OF_BOUNDS_REASON = 'GESTURE_TRAJECTORY_OUT_OF_BOUNDS';
 
+/** A number as agent-device writes it in a refusal: to two decimal places. */
+function hundredths(value: number): number {
+  return Math.round(value * 100) / 100;
+}
+
 function rectIn(value: unknown): { readonly x: number; readonly y: number; readonly width: number; readonly height: number } | undefined {
   if (typeof value !== 'object' || value === null) return undefined;
   const { x, y, width, height } = value as Record<string, unknown>;
@@ -409,6 +464,13 @@ function rectIn(value: unknown): { readonly x: number; readonly y: number; reado
  * bottom edge, the only point a timed pan would take. Any other refusal keeps
  * agent-device's own hint (an edge point, screenshot pixels), and an error
  * with another reason is returned unchanged.
+ *
+ * Under dp on Android, agent-device converts the refusal's viewport and
+ * point to dp, but its message keeps the physical pixels it checked and its
+ * hint names its own `coordinateUnit` setting, so the message is written
+ * again from the dp values. The agent aims in screenshot pixels, so its
+ * hint names those instead of dp. `screen` reports whole dp there, so the
+ * widths only have to agree to within one.
  */
 export async function refusedSwipePath(
   cause: unknown,
@@ -417,20 +479,32 @@ export async function refusedSwipePath(
   screen: () => Promise<ViewportSize>,
 ): Promise<unknown> {
   const { timed, origin } = swipe;
-  const { reason, viewport, sample } = details(cause);
+  const { reason, viewport, sample, coordinates } = details(cause);
   if (reason !== OUT_OF_BOUNDS_REASON) return cause;
   const checked = rectIn(viewport);
   const point = typeof sample === 'object' && sample !== null ? (sample as Record<string, unknown>).point : undefined;
   const at = typeof point === 'object' && point !== null ? (point as Record<string, unknown>) : {};
   const { x, y } = at;
-  const belowCut = !timed && checked !== undefined && typeof x === 'number' && typeof y === 'number' &&
-    x >= checked.x + 1 && x <= checked.x + checked.width && y > checked.y + checked.height;
-  const size = belowCut ? await screen().catch(() => undefined) : undefined;
-  const keyboardCut = size !== undefined && checked !== undefined && typeof y === 'number' &&
-    checked.width === size.width && checked.height < size.height && y <= size.height - 1;
-  const text = keyboardCut
-    ? `${message(cause)} Hint: Nothing was sent. The open soft keyboard cuts the ${size.height}-point screen to that viewport for a swipe with no duration; ${origin === 'agent' ? 'dismiss the keyboard first, or end the swipe above it' : 'pass duration to send the path as given, across the keyboard'}.`
-    : withHint(cause, message(cause));
+  const inDp = typeof coordinates === 'object' && coordinates !== null && (coordinates as Record<string, unknown>).unit === 'dp';
+  let text = withHint(cause, message(cause));
+
+  if (checked !== undefined && typeof x === 'number' && typeof y === 'number') {
+    const belowCut = !timed && x >= checked.x + 1 && x <= checked.x + checked.width && y > checked.y + checked.height;
+    const size = belowCut ? await screen().catch(() => undefined) : undefined;
+    const offset = checked.x === 0 && checked.y === 0 ? '' : ` at (${hundredths(checked.x)}, ${hundredths(checked.y)})`;
+    const refused = inDp
+      ? `Gesture point (${hundredths(x)}, ${hundredths(y)}) is outside the usable area of the ${hundredths(checked.width)}x${hundredths(checked.height)} dp viewport${offset}.`
+      : message(cause);
+
+    const sameWidth = (width: number): boolean => (inDp ? Math.abs(checked.width - width) < 1 : checked.width === width);
+
+    if (size !== undefined && sameWidth(size.width) && checked.height < size.height && y <= size.height - 1) {
+      text = `${refused} Hint: Nothing was sent. The open soft keyboard cuts the ${size.height}-${inDp ? 'dp' : 'point'} screen to that viewport for a swipe with no duration; ${origin === 'agent' ? 'dismiss the keyboard first, or end the swipe above it' : 'pass duration to send the path as given, across the keyboard'}.`;
+    } else if (inDp) {
+      text = `${refused} Hint: Nothing was sent. ${origin === 'agent' ? 'Choose a point farther inside the screenshot, away from its edges.' : 'Use the density-independent pixels (dp) the screen reports, not screenshot pixels, and move the gesture away from the edge.'}`;
+    }
+  }
+
   return new EngineError('NOT_ACTIONABLE', `${operation} failed: ${text}`, { retryable: false, cause });
 }
 

@@ -62,7 +62,7 @@ import { failedSkipIds, recordSinceLastRun, type SinceLastRun } from './since-la
 import { carryForward, fileDurationKey, lastFailedIds, readLastRun, readWithReruns, reportArtifactPaths, retainCollectedHistory, type RerunCollection } from './last-run.ts';
 import { loadTimings, writeTimings } from './timings.ts';
 import { childProcessSpawner } from './worker/handle.ts';
-import { copyServiceValues, neededServices, NO_SERVICES, pickServices, startServices, type RunServices } from './services.ts';
+import { copyServiceValues, NO_SERVICES, pickServices, seenServices, servicesToStart, startServices, type RunServices } from './services.ts';
 import { setSecretRegistry } from '@e2e-dev/core/lib/secrets';
 import type { RecordingMode } from '../types/project.ts';
 import type { BuiltinReporter, E2EConfig, Reporter } from '../run-types.ts';
@@ -1190,16 +1190,17 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
 
     // Start configured services before app commands, each as a setup step,
     // because a command's `env` function can read their values. Only a
-    // target with tests to run starts the services it needs.
+    // target with tests to run starts the services it needs, and each
+    // service starts the services it needs.
     const serviceStep = (name: string) => ({ kind: 'service' as const, label: `service "${name}"` });
     const activeNames = new Set(plans.filter((plan) => plan.setupUnits.length + plan.fileUnits.length > 0).map((plan) => plan.target.name));
     const activeTargets = targets.filter((target) => activeNames.has(target.name));
-    const started = new Set(neededServices(config.services, activeTargets).map(([name]) => name));
+    const starting = hasWork ? servicesToStart(config.services, activeTargets.flatMap((target) => target.needs)) : [];
 
     if (hasWork) {
       services = await debug.time('services.start', () =>
         startServices(
-          config.services.filter(([name]) => started.has(name)),
+          starting,
           interrupted,
           forceController.signal,
           {
@@ -1216,13 +1217,14 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
     }
 
     // Each target sees the services that start on their own and the ones it
-    // needs, never a service only another target needs. Targets that see the
-    // same services share one copy of their values. A target with no test to
-    // run still starts its app command, and its `env` function doesn't see
-    // the `autoStart: false` services it needs, since none started for it.
+    // needs, never a service only another target or service needs. Targets
+    // that see the same services share one copy of their values. A target
+    // with no test to run still starts its app command, and its `env`
+    // function doesn't see the `autoStart: false` services it needs, since
+    // none started for it.
     const views = new Map<string, ServiceView>();
     const serviceView = (target: ResolvedTarget): ServiceView => {
-      const names = neededServices(config.services, [target]).map(([name]) => name).filter((name) => started.has(name));
+      const names = seenServices(starting, target.needs).map(({ name }) => name);
       const key = JSON.stringify(names);
       const known = views.get(key);
 
@@ -1231,7 +1233,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
       }
 
       const picked = pickServices(services, names);
-      const wire = { ...picked.wire, hiddenNames: config.services.map(([name]) => name).filter((name) => !names.includes(name)) };
+      const wire = { ...picked.wire, hiddenNames: config.services.map(({ name }) => name).filter((name) => !names.includes(name)) };
       const view = { ...picked, wire, values: copyServiceValues(wire, picked.call) };
 
       views.set(key, view);

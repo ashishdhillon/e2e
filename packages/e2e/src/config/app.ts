@@ -30,7 +30,7 @@ export function checkTargetApp(name: string, engine: Engine, declared: unknown):
 }
 
 /** Keys a target itself takes; anything else is refused, naming where it belongs. */
-export const TARGET_KEYS: ReadonlySet<string> = new Set(['name', 'engine', 'app', 'needs', 'trace', 'video', 'fullyParallel']);
+export const TARGET_KEYS: ReadonlySet<string> = new Set(['name', 'engine', 'app', 'needs', 'trace', 'video', 'fullyParallel', 'failOnAppError']);
 
 /** Keys a target took before, each with what to do instead. */
 const REMOVED_TARGET_KEYS: ReadonlyMap<string, string> = new Map([
@@ -43,7 +43,7 @@ export function unknownTargetKey(where: string, key: string): ConfigurationError
   if (removed !== undefined) return new ConfigurationError('INVALID_CONFIG', `${where} sets ${key}, which targets no longer accept. ${removed}`);
   return new ConfigurationError(
     'INVALID_CONFIG',
-    `${where} has unknown key "${key}"; a target is { name?, engine, app?, needs?, trace?, video?, fullyParallel? }${didYouMean(key, [...TARGET_KEYS])}`,
+    `${where} has unknown key "${key}"; a target is { name?, engine, app?, needs?, trace?, video?, fullyParallel?, failOnAppError? }${didYouMean(key, [...TARGET_KEYS])}`,
   );
 }
 

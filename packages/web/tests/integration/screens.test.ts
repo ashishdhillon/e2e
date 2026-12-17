@@ -257,7 +257,7 @@ describe('screens', () => {
       expect(await members(FIRST_SCREEN).evaluate("document.querySelector('input').value")).toBe('');
 
       await handle.performAt({ x: 5, y: 5 }, { kind: 'tap' }, on);
-      await handle.perform(observed.root.ref, { kind: 'swipe', direction: 'down' }, on);
+      await handle.perform(observed.root.ref, { kind: 'swipe', direction: 'down', distance: 0.5, durationMs: 400 }, on);
       await expect.poll(() => members(popup.id).evaluate('window.scrollY > 0')).toBe(true);
       expect(await members(FIRST_SCREEN).evaluate('window.scrollY')).toBe(0);
 

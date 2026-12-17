@@ -10,7 +10,7 @@ import { bound } from '../internal/text.ts';
 import { FIRST_SCREEN } from './contract.ts';
 import type { LogLocation } from '../types.ts';
 import type { EngineEvent, EngineLogOrigin } from './index.ts';
-import type { AppEvent, AppLogEntry, AppLogRoute, DownloadRoute, EnvironmentFacts } from './surface.ts';
+import type { AppEvent, AppLogEntry, AppLogField, AppLogRoute, DownloadRoute, EnvironmentFacts } from './surface.ts';
 
 /**
  * App log entries one attempt's trace keeps: errors and warnings, and `info`
@@ -82,16 +82,28 @@ export function createAppLogRoute(): AppLogRoute {
 
 /**
  * `entry` with each text field cut by `cutField`, so a held entry is no
- * larger than the one `app.logs` keeps. It arrives redacted, and a field
- * is cut after that: a secret cut first would leave its head behind.
+ * larger than the one `app.logs` keeps, and the fields it cut in `cut`. It
+ * arrives redacted, and a field is cut after that: a secret cut first
+ * would leave its head behind.
  */
 function cutEntry(entry: AppLogEntry): AppLogEntry {
   const { location, error } = entry;
+  const cut: AppLogField[] = [];
+  const cutText = (field: AppLogField, text: string): string => {
+    const result = cutField(text);
+    if (result !== text) {
+      cut.push(field);
+    }
+
+    return result;
+  };
+
   return {
     ...entry,
-    text: cutField(entry.text),
-    ...(location === undefined ? {} : { location: { ...location, url: cutField(location.url) } }),
-    ...(error === undefined ? {} : { error: { name: cutField(error.name), message: cutField(error.message), stack: cutField(error.stack) } }),
+    text: cutText('text', entry.text),
+    ...(location === undefined ? {} : { location: { ...location, url: cutText('url', location.url) } }),
+    ...(error === undefined ? {} : { error: { name: cutText('name', error.name), message: cutText('message', error.message), stack: cutText('stack', error.stack) } }),
+    ...(cut.length === 0 ? {} : { cut }),
   };
 }
 
@@ -121,6 +133,9 @@ export function cutField(text: string): string {
 function marker(count: number): string {
   return `…[cut: ${count} more characters]`;
 }
+
+/** The marker `cutField` ends a cut field with, as found at the end of a text. */
+export const CUT_MARKER = /…\[cut: \d+ more characters\]$/;
 
 /**
  * The session's download route; see `DownloadRoute`. A sink's writes run
@@ -350,14 +365,15 @@ export function redactHeardEvent<T extends HeardEvent>(event: T, redact: (text: 
  * the `name: message` header an error prints as: a secret that spans the
  * two is found only there. The message is then what follows the name in
  * the redacted header, or the whole header, with no name, when the secret
- * took the name's end or the `: ` after it.
+ * took the name's end or the `: ` after it. `redact` is told which part it
+ * redacts, so a caller can redact each by its own rule.
  */
-export function redactErrorParts<T extends { readonly name: string; readonly message: string; readonly stack: string }>(error: T, redact: (text: string) => string): T {
-  const name = redact(error.name);
-  const message = redact(error.message);
-  const stack = redact(error.stack);
+export function redactErrorParts<T extends { readonly name: string; readonly message: string; readonly stack: string }>(error: T, redact: (text: string, part: 'name' | 'message' | 'stack' | 'header') => string): T {
+  const name = redact(error.name, 'name');
+  const message = redact(error.message, 'message');
+  const stack = redact(error.stack, 'stack');
   if (error.name === '' || error.message === '') return { ...error, name, message, stack };
-  const header = redact(`${error.name}: ${error.message}`);
+  const header = redact(`${error.name}: ${error.message}`, 'header');
   if (header === `${name}: ${message}`) return { ...error, name, message, stack };
   if (header.startsWith(`${name}: `)) return { ...error, name, message: header.slice(name.length + 2), stack };
   return { ...error, name: '', message: header, stack };

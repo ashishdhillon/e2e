@@ -1,4 +1,4 @@
-/** `writeBlob`: a Blob streamed into a file, and what it leaves behind when the write stops part-way. */
+/** `writeBlob`: a Blob or chunks streamed into a file, and what it leaves behind when the write stops part-way. */
 
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -28,22 +28,20 @@ describe('writeBlob', () => {
   it('removes what it wrote when the signal aborts, and opens nothing on one aborted already', async () => {
     const dir = scratch();
     const controller = new AbortController();
-    let sent = 0;
     let cancelled = false;
-    const stream = new ReadableStream<Uint8Array>({
-      pull(source) {
-        sent += 1;
-        // The second chunk is read once the first is written: abort between them.
-        if (sent === 2) controller.abort(new Error('stopped'));
-        source.enqueue(new Uint8Array(1024).fill(sent));
-      },
-      cancel() {
+    function* chunks(): Generator<Uint8Array> {
+      try {
+        for (let sent = 1; ; sent += 1) {
+          // The second chunk is made once the first is written: abort between them.
+          if (sent === 2) controller.abort(new Error('stopped'));
+          yield new Uint8Array(1024).fill(sent);
+        }
+      } finally {
         cancelled = true;
-      },
-    });
-    const blob = { stream: () => stream } as unknown as Blob;
+      }
+    }
     const file = path.join(dir, 'aborted.webm');
-    await expect(writeBlob(file, blob, { signal: controller.signal })).rejects.toThrow('stopped');
+    await expect(writeBlob(file, chunks(), { signal: controller.signal })).rejects.toThrow('stopped');
     expect(existsSync(file)).toBe(false);
     expect(cancelled).toBe(true);
 

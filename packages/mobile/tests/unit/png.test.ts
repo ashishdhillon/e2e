@@ -2,6 +2,13 @@ import { describe, expect, it } from 'vitest';
 import { maskPng } from '../../src/png.ts';
 import { decodePng, encodePng, rawPng, type DecodedPng } from '../helpers/png.ts';
 
+/** The image `maskPng` returns, decoded; fails the test on a size mismatch. */
+async function masking(...args: Parameters<typeof maskPng>): Promise<DecodedPng> {
+  const masked = await maskPng(...args);
+  if (masked === 'size-mismatch') throw new Error('the image does not match the screen');
+  return decodePng(masked);
+}
+
 function solid(width: number, height: number, channels: 3 | 4, value: number): DecodedPng {
   const pixels = new Uint8Array(width * height * channels).fill(value);
   if (channels === 4) for (let i = 3; i < pixels.length; i += 4) pixels[i] = 200;
@@ -10,7 +17,7 @@ function solid(width: number, height: number, channels: 3 | 4, value: number): D
 
 describe('screenshot masking', () => {
   it.each(['none', 'paeth'] as const)('masks and clips RGBA screenshots encoded with filter %s', async (filter) => {
-    const masked = decodePng(await maskPng(encodePng(solid(10, 10, 4, 255), filter), [{ x: 2, y: 2, width: 3, height: 2 }, { x: 8, y: 8, width: 50, height: 50 }]));
+    const masked = await masking(encodePng(solid(10, 10, 4, 255), filter), [{ x: 2, y: 2, width: 3, height: 2 }, { x: 8, y: 8, width: 50, height: 50 }]);
     const at = (x: number, y: number) => [...masked.pixels.subarray((y * 10 + x) * 4, (y * 10 + x) * 4 + 4)];
     expect(at(2, 2)).toEqual([0, 0, 0, 255]);
     expect(at(4, 3)).toEqual([0, 0, 0, 255]);
@@ -21,12 +28,21 @@ describe('screenshot masking', () => {
   });
 
   it('scales logical points to a device-scale screenshot by its width over the screen width', async () => {
-    const masked = decodePng(await maskPng(encodePng(solid(10, 10, 4, 255)), [{ x: 1, y: 1, width: 1, height: 1 }], 5));
+    const masked = await masking(encodePng(solid(10, 10, 4, 255)), [{ x: 1, y: 1, width: 1, height: 1 }], { pointWidth: 5 });
     const at = (x: number, y: number) => [...masked.pixels.subarray((y * 10 + x) * 4, (y * 10 + x) * 4 + 4)];
     expect(at(2, 2)).toEqual([0, 0, 0, 255]);
     expect(at(3, 3)).toEqual([0, 0, 0, 255]);
     expect(at(1, 1)).toEqual([255, 255, 255, 200]);
     expect(at(4, 4)).toEqual([255, 255, 255, 200]);
+  });
+
+  it('scales logical points by a density on a screenshot of the screen at that density, system bar rows below it included', async () => {
+    const masked = await masking(encodePng(solid(10, 12, 4, 255)), [{ x: 1, y: 1, width: 1, height: 1 }], { density: 2.5, screen: { width: 4, height: 4 } });
+    const at = (x: number, y: number) => [...masked.pixels.subarray((y * 10 + x) * 4, (y * 10 + x) * 4 + 4)];
+    expect(at(2, 2)).toEqual([0, 0, 0, 255]);
+    expect(at(4, 4)).toEqual([0, 0, 0, 255]);
+    expect(at(1, 1)).toEqual([255, 255, 255, 200]);
+    expect(at(5, 5)).toEqual([255, 255, 255, 200]);
   });
 
   /** A 4 by 4 screenshot whose every pixel has the same `samples`, as the color type and bit depth pack them. */
@@ -42,7 +58,7 @@ describe('screenshot masking', () => {
     ['16-bit RGB', filled(16, 2, [255, 255, 128, 0, 1, 1]), [255, 128, 1, 255]],
     ['16-bit RGBA', filled(16, 6, [0, 0, 255, 255, 0, 0, 128, 0]), [0, 255, 0, 128]],
   ] as const)('masks a %s screenshot and writes the rest of it as RGBA', async (_label, bytes, color) => {
-    const masked = decodePng(await maskPng(bytes, [{ x: 0, y: 0, width: 2, height: 2 }]));
+    const masked = await masking(bytes, [{ x: 0, y: 0, width: 2, height: 2 }]);
     const at = (x: number, y: number) => [...masked.pixels.subarray((y * 4 + x) * 4, (y * 4 + x) * 4 + 4)];
     expect(at(0, 0)).toEqual([0, 0, 0, 255]);
     expect(at(1, 1)).toEqual([0, 0, 0, 255]);
@@ -61,7 +77,7 @@ describe('screenshot masking', () => {
     await expect(maskPng(corrupt, rects)).rejects.toThrow();
     const jpeg = Uint8Array.from([0xff, 0xd8, 0xff, 0xe0, 0, 16, 0x4a, 0x46, 0x49, 0x46, 0, 1, 1, 0, 0, 1, 0, 1, 0, 0, 0xff, 0xd9]);
     await expect(maskPng(jpeg, rects)).rejects.toThrow('the format jpeg is not supported');
-    const masked = decodePng(await maskPng(bytes, rects));
+    const masked = await masking(bytes, rects);
     expect([...masked.pixels.subarray(0, 4)]).toEqual([0, 0, 0, 255]);
     expect([...masked.pixels.subarray(4, 8)]).toEqual([9, 9, 9, 255]);
   });

@@ -5,11 +5,14 @@
 
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
+import path from 'node:path';
 import { setFlagsFromString } from 'node:v8';
+import { inspect } from 'node:util';
 import { runInNewContext } from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
 import { StepRecorder, type StepCacheInfo } from '@e2e-dev/core/lib/run/steps';
 import { AgentError } from '@e2e-dev/core/lib/agent/error';
+import { ConfigurationError, InfrastructureError } from '@e2e-dev/core/lib/internal/errors';
 import { processSecrets } from '@e2e-dev/core/lib/run/secrecy';
 
 const pass = async (): Promise<void> => undefined;
@@ -94,23 +97,60 @@ describe('StepRecorder.lastVerifiedStepIndex', () => {
     expect(steps.lastVerifiedStepIndex).toBe(5);
   });
 
-  it('throws a failed step\'s error classified and redacted when asked to', async () => {
+  it('throws a failed step\'s error classified, redacted, and without its cause when asked to', async () => {
     const redact = (text: string): string => text.replaceAll('hunter2', '[SECRET]');
     const thrown = new Error('the page printed hunter2', { cause: new Error('driver saw hunter2') });
     const steps = new StepRecorder('attempt', { redact, redactThrown: true });
     const caught = await steps.run('app', 'app.open', '/', () => Promise.reject(thrown)).then(() => undefined, (cause: Error) => cause);
-    expect(caught).toMatchObject({ code: 'ERROR', cause: thrown });
-    expect(`${thrown.message} ${thrown.stack} ${(thrown.cause as Error).message}`).not.toContain('hunter2');
-    const kept = new Error('the page printed hunter2');
-    await new StepRecorder('attempt', { redact }).run('app', 'app.open', '/', () => Promise.reject(kept)).catch(() => undefined);
-    expect(kept.message).toContain('hunter2');
+    expect(caught).toMatchObject({ code: 'ERROR', name: 'TestError', message: expect.stringContaining('the page printed [SECRET]') });
+    expect(caught).not.toHaveProperty('cause');
+    expect(`${caught?.message} ${caught?.stack}`).not.toContain('hunter2');
+    // The test's own error is not rewritten.
+    expect(thrown.message).toContain('hunter2');
   });
 
-  it('keeps the cause of an agent error that is not a failed model call, such as a hook\'s own error', async () => {
-    const mine = new Error('the test stopped the run');
-    const steps = new StepRecorder('attempt', { redact: (text) => text, redactThrown: true });
-    const caught = await steps.run('agent', 'agent.act', 'x', () => Promise.reject(new AgentError('ACTION_FAILED', 'hook failed', { cause: mine }))).then(() => undefined, (cause: Error) => cause);
-    expect(caught?.cause).toBe(mine);
+  it.each([
+    ['INVALID_CONFIG', ConfigurationError],
+    ['ENGINE_FAILURE', InfrastructureError],
+  ] as const)('replaces a custom error code containing a secret with %s', async (code, ErrorClass) => {
+    const secret = 'private-driver-token';
+    const redact = (text: string): string => text.replaceAll(secret, '<secret:TOKEN>');
+    const steps = new StepRecorder('attempt', { redact, redactThrown: true });
+    const thrown = new ErrorClass(`DRIVER_${secret}`, `driver saw ${secret}`);
+    const caught = await steps.run('app', 'app.open', '/', () => Promise.reject(thrown)).catch((error: unknown) => error);
+    expect(caught).toMatchObject({ code, message: 'driver saw <secret:TOKEN>' });
+    expect(inspect(caught, { showHidden: true })).not.toContain(secret);
+  });
+
+  it('keeps no raw data from a thrown error that cannot be redacted in place', async () => {
+    const secret = 'sk-fake-thrown-4d1c';
+    const redact = (text: string): string => text.replaceAll(secret, '<secret:k>');
+    const withProperty = Object.assign(new Error('request failed'), { response: { body: secret } });
+    const withRecordCause = new Error('request failed', { cause: { token: secret } });
+    const aggregate = new AggregateError([new Error(`inner ${secret}`), { token: secret }], 'two failures');
+    const frozen = Object.freeze(new Error(`frozen ${secret}`));
+    const frozenRunner = Object.freeze(Object.assign(new AgentError('ACTION_FAILED', `agent saw ${secret}`, { cause: { token: secret } }), { extra: secret }));
+    for (const thrown of [withProperty, withRecordCause, aggregate, frozen, frozenRunner]) {
+      const steps = new StepRecorder('attempt', { redact, redactThrown: true });
+      const caught = await steps.run('app', 'app.open', '/', () => Promise.reject(thrown)).then(() => undefined, (cause: unknown) => cause);
+      expect(caught).toBeInstanceOf(Error);
+      expect(caught).toMatchObject({ code: expect.any(String), category: expect.any(String) });
+      expect(caught).not.toHaveProperty('cause');
+      expect(caught).not.toHaveProperty('errors');
+      expect(Object.keys(caught as object)).not.toContain('response');
+      expect(inspect(caught, { depth: 10, showHidden: true })).not.toContain(secret);
+    }
+  });
+
+  it('keeps an agent error\'s class, code, and blocked flag but not its cause', async () => {
+    const mine = new Error('the test stopped the run with hunter2');
+    const redact = (text: string): string => text.replaceAll('hunter2', '[SECRET]');
+    const steps = new StepRecorder('attempt', { redact, redactThrown: true });
+    const thrown = new AgentError('ACTION_FAILED', 'hook failed: hunter2', { cause: mine, blocked: true });
+    const caught = await steps.run('agent', 'agent.act', 'x', () => Promise.reject(thrown)).then(() => undefined, (cause: Error) => cause);
+    expect(caught).toBeInstanceOf(AgentError);
+    expect(caught).toMatchObject({ code: 'ACTION_FAILED', blocked: true, message: 'hook failed: [SECRET]', explanation: 'hook failed: [SECRET]' });
+    expect(caught).not.toHaveProperty('cause');
   });
 
   it('rebuilds a failed model call, from this copy or another, as its own agent error with its text redacted and no cause', async () => {
@@ -128,6 +168,62 @@ describe('StepRecorder.lastVerifiedStepIndex', () => {
         expect(caught).toMatchObject({ code: 'MODEL_PROVIDER_FAILED', message: 'provider said <secret:k>', explanation: 'provider said <secret:k>' });
         expect((caught as Error).cause).toBeUndefined();
       }
+    }
+  });
+
+  it('keeps a stackless failed model call stackless, so no unredacted workspace path reaches the caller', async () => {
+    // Any stack captured while the failure is rebuilt has a frame under the workspace.
+    const workspace = path.resolve(import.meta.dirname, '../../../..');
+    const redact = (text: string): string => text.replaceAll(workspace, '<secret:workspace>');
+    const own = (): Error => new AgentError('MODEL_PROVIDER_FAILED', 'the provider went away');
+    const foreign = (): Error => {
+      const error = Object.assign(new Error('the provider went away'), { code: 'MODEL_PROVIDER_FAILED', explanation: 'the provider went away', blocked: false });
+      Object.defineProperty(error, Symbol.for('e2e.agent-error.v1'), { value: true });
+      return error;
+    };
+    for (const make of [own, foreign]) {
+      for (const redactThrown of [false, true]) {
+        const stackless = make();
+        delete stackless.stack;
+        const caught = await new StepRecorder('attempt', { redact, redactThrown }).run('agent', 'agent.act', 'x', () => Promise.reject(stackless)).catch((error: unknown) => error);
+        expect(caught).toBeInstanceOf(AgentError);
+        expect(caught).toMatchObject({ code: 'MODEL_PROVIDER_FAILED', message: 'the provider went away' });
+        expect((caught as Error).stack).toBeUndefined();
+        expect(inspect(caught, { depth: 10, showHidden: true })).not.toContain(workspace);
+      }
+    }
+  });
+
+  it('redacts the stack of a failed model call that its phase deadline cut', async () => {
+    const workspace = path.resolve(import.meta.dirname, '../../../..');
+    const redact = (text: string): string => text.replaceAll(workspace, '<secret:workspace>');
+    for (const stackless of [false, true]) {
+      const steps = new StepRecorder('attempt', { redact, redactThrown: true });
+      steps.timedBy({ timeOutIfDue: () => true });
+      const thrown = new AgentError('MODEL_PROVIDER_FAILED', 'the provider went away', { cause: { responseBody: workspace } });
+      if (stackless) delete thrown.stack;
+      const caught = await steps.run('agent', 'agent.act', 'x', () => Promise.reject(thrown)).catch((error: unknown) => error);
+      expect(caught).toMatchObject({ code: 'CANCELLED', category: 'infrastructure' });
+      expect(inspect(caught, { depth: 10, showHidden: true })).not.toContain(workspace);
+      expect(caught).not.toHaveProperty('cause');
+    }
+  });
+
+  it('redacts an agent error\'s screenshot path', async () => {
+    const secret = 'sk-fake-screenshot-61b0';
+    const redact = (text: string): string => text.replaceAll(secret, '<secret:k>');
+    const screenshot = `/artifacts/${secret}/failure.png`;
+    // A failed model call is rebuilt whether or not the recorder redacts what it throws; any other agent error only when it does.
+    const cases = [
+      { code: 'MODEL_PROVIDER_FAILED', redactThrown: false },
+      { code: 'MODEL_PROVIDER_FAILED', redactThrown: true },
+      { code: 'ACTION_FAILED', redactThrown: true },
+    ] as const;
+    for (const { code, redactThrown } of cases) {
+      const thrown = new AgentError(code, 'the step failed', { screenshot });
+      const caught = await new StepRecorder('attempt', { redact, redactThrown }).run('agent', 'agent.act', 'x', () => Promise.reject(thrown)).catch((error: unknown) => error);
+      expect(caught).toBeInstanceOf(AgentError);
+      expect(caught).toMatchObject({ code, screenshot: '/artifacts/<secret:k>/failure.png' });
     }
   });
 

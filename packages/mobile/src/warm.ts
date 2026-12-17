@@ -8,7 +8,7 @@
 import type { DeviceBootOptions } from 'agent-device';
 import { ConfigurationError, EngineError, isE2EError, withinCleanupBudget, type EngineDisposeOptions } from '@e2e-dev/core/engine';
 import { deviceLabel, deviceSelection, type DeviceSelection, type PoolPrepareInfo, type SlotBinding } from './bindings.ts';
-import { isNoSession, isRunnerFailure, deviceHolder, message, runCommand } from './errors.ts';
+import { isDpUnsupported, isNoSession, isRunnerFailure, deviceHolder, message, runCommand } from './errors.ts';
 import type { AgentDeviceClient, MobilePlatform } from './options.ts';
 
 /**
@@ -71,6 +71,11 @@ export class WarmedSessions {
   /** Holds a session before its first command: a boot that fails still opened it. */
   hold(session: string, client: AgentDeviceClient): void {
     this.open.set(session, client);
+  }
+
+  /** Forgets a session the daemon never opened, so no close is sent for it. */
+  forget(session: string): void {
+    this.open.delete(session);
   }
 
   /** Gives up a slot's device: closes its session, so the device is free for another session. */
@@ -214,6 +219,7 @@ export async function warmSession(
     if (platform === 'ios') await timed(took, 'iOS runner', () => prepareRunner(client, where, info, at, warm.movable));
   } catch (cause) {
     if (!progress.booted && boot !== undefined && info.signal.aborted) sessions.abandonBoot(boot, client, session);
+    if (cause instanceof Error && isDpUnsupported(cause.cause)) sessions.forget(session);
     throw cause;
   } finally {
     info.log(`${label}: ${took.join(', ')}`);

@@ -6,7 +6,7 @@
 
 import type { AgentTool } from '@e2e-dev/core/lib/types';
 import type { CommandConfig, Target, TargetApp } from '../types/project.ts';
-import type { CopyableServiceValue, GuaranteedNeeds, Service, ServiceMap, ServiceStartContext, ServiceValues } from '../types/services.ts';
+import type { CopyableServiceValue, Service, ServiceMap, ServiceNeeds, ServiceStartContext, ServiceValues } from '../types/services.ts';
 import type { AgentsConfig } from '@e2e-dev/core';
 import type { E2EConfig } from '../run-types.ts';
 
@@ -30,12 +30,22 @@ export function defineConfig<
   const Config extends Omit<E2EConfig, 'agents' | 'services' | 'targets'> & object,
   Services extends ServiceMap = {},
   const Needs extends readonly unknown[] = readonly unknown[],
+  ServiceName extends string = Extract<keyof Services, string>,
 >(
   config: { readonly [Key in keyof Config]: Key extends 'targets' ? (readonly unknown[] extends Needs ? Config[Key] : unknown) : Config[Key] } &
-    { readonly services?: Services } &
+    // TypeScript types the parameters of a `start` written in `services`
+    // while `Services` is still its default, `{}`, so `ServiceMap` types
+    // them: `services` holds any service, each possibly `undefined`.
+    // `defineService` types them from the service's `needs`. When a target
+    // lists `needs`, TypeScript then fixes `Services` at `{}`, so
+    // `ServiceName`, which it infers from the keys alone, holds the names
+    // that target may need. It sits in a member of its own, since in the
+    // same one it keeps one branch of `ci ? { backend } : {}`.
+    { readonly services?: Services & NoInfer<CheckedServices<Services>> & ServiceMap } &
+    { readonly services?: { readonly [Name in ServiceName]?: ServiceMap[string] } } &
     { readonly [Key in Exclude<keyof Config, keyof E2EConfig>]: never } &
-    { readonly targets: { readonly [Index in keyof Needs]: CheckedTarget<Needs[Index], Services> } } &
-    { readonly agents?: CheckedAgents<NoInfer<ServiceValues<Services, GuaranteedNeeds<Needs[number]>>>> } &
+    { readonly targets: { readonly [Index in keyof Needs]: CheckedTarget<Needs[Index], Services, ServiceName> } } &
+    { readonly agents?: CheckedAgents<NoInfer<ServiceValues<Services, Needs[number]>>> } &
     UnknownTargetKeys<Config>,
 ): Config;
 /**
@@ -43,19 +53,22 @@ export function defineConfig<
  * as `ci ? [shop, blog] : [shop]`: it makes one tuple of the two lists, and
  * one of them doesn't fit it. Each target's `env` and the tool factories see
  * a service with `autoStart: false` as possibly `undefined`, and `needs` is
- * checked as above. `Needs` has no default, and a services map isn't a
- * list of names, so a `Config` given as a type argument, with `Services` or
- * without, skips this signature, which doesn't check targets against it.
+ * checked as above, with `NeededName` holding the keys of every target's
+ * `needs` and `ServiceName` the names in `services`. `NeededName` has no default, and a services map isn't a string,
+ * so a `Config` given as a type argument, with `Services` or without, skips
+ * this signature, which doesn't check targets against it.
  */
 export function defineConfig<
   const Config extends Omit<E2EConfig, 'agents' | 'services' | 'targets'> & object,
-  const Needs extends readonly string[],
+  NeededName extends string,
   Services extends ServiceMap = {},
+  ServiceName extends string = Extract<keyof Services, string>,
 >(
   config: { readonly [Key in keyof Config]: Key extends 'targets' ? unknown : Config[Key] } &
-    { readonly services?: Services } &
+    { readonly services?: Services & NoInfer<CheckedServices<Services>> & ServiceMap } &
+    { readonly services?: { readonly [Name in ServiceName]?: ServiceMap[string] } } &
     { readonly [Key in Exclude<keyof Config, keyof E2EConfig>]: never } &
-    { readonly targets: readonly CheckedTarget<Needs, Services, never>[] } &
+    { readonly targets: readonly CheckedTarget<{ readonly [Name in NeededName]?: Service<object, boolean> }, Services, ServiceName, ServiceValues<Services>>[] } &
     { readonly agents?: CheckedAgents<NoInfer<ServiceValues<Services>>> } &
     UnknownTargetKeys<Config>,
 ): Config;
@@ -78,15 +91,74 @@ type UnknownTargetKey<Config> = Config extends { readonly targets: readonly (inf
 
 /**
  * A target that lists `Needs` in `needs`, its `app.command.env` typed with
- * the services it sees when it needs `Seen`. A list written in the config
- * may name only the services the config always defines. A list typed `string[]`, such as
- * the one of a target typed by an annotation, is checked when the runner
- * loads the config.
+ * `Values`, the services it sees. Each key of `needs` must be a service the
+ * config always defines, and its value must fit that service. That the value
+ * is the same object `services` has is checked when the runner loads the
+ * config. TypeScript infers `Needs` as `unknown` for a target in a list a
+ * condition picks, like `ci ? [shop] : [blog]`, so that target's `needs` is
+ * checked against the services the config always defines, or as an object
+ * of services when it always defines none.
  */
-type CheckedTarget<Needs, Services, Seen = GuaranteedNeeds<Needs>> = Omit<Target, 'app' | 'needs'> & {
-  app?: CheckedApp<NoInfer<ServiceValues<Services, Seen>>>;
-  readonly needs?: Needs & (Needs extends readonly [] | readonly [unknown, ...unknown[]] ? readonly DefinedServiceName<Services>[] : readonly string[]);
+type CheckedTarget<Needs, Services, ServiceName = never, Values = ServiceValues<Services, Needs>> = Omit<Target, 'app' | 'needs'> & {
+  app?: CheckedApp<NoInfer<Values>>;
+  readonly needs?: unknown extends Needs
+    ? ([keyof AlwaysDefined<Services>] extends [never] ? ServiceNeeds : AlwaysDefined<Services>)
+    : Needs & ServiceNeeds & NoInfer<DefinedNeeds<Needs, Services, ServiceName>>;
 };
+
+/** The services `Services` always defines, each one a target may need. */
+type AlwaysDefined<Services> = { readonly [Name in keyof Services as undefined extends Services[Name] ? never : Name]?: Services[Name] };
+
+/**
+ * Each service's `needs`, checked as a target's is, in each services map a
+ * condition can give, like `ci ? { backend, seed } : {}`. Services that need
+ * each other in a cycle are refused when the runner loads the config.
+ */
+type CheckedServices<Services> = Services extends unknown ? { readonly [Name in keyof Services]: CheckedService<Services[Name], Services> } : never;
+
+/**
+ * One entry of `services`, each member of a union like `ci ? seed : undefined`
+ * checked on its own. Its `start` is checked one way against its `needs`, as
+ * `defineService` checks it, so an entry written in `services` whose `start`
+ * reads a service its `needs` doesn't list is refused too. An optional
+ * `needs`, as a spread like `...(ci ? { needs } : {})` gives, may be missing.
+ */
+type CheckedService<Entry, Services> = Entry extends { readonly start: unknown; readonly needs?: infer Needs }
+  ? {
+    readonly needs?: DefinedNeeds<Needs, Services>;
+    readonly start: (context: ServiceStartContext<Entry extends { readonly needs: infer Present } ? NeedsOf<Present> : unknown extends Needs ? {} : NeedsOf<Needs> | {}>) => unknown;
+  }
+  : Entry;
+
+/**
+ * `Needs` with each value a service of the same name in `Services`, or
+ * `never` for a name `Services` may not define. The names come from every
+ * member of a union, like `ci ? { payments, sms } : { payments }`, so each
+ * member is checked for all of them. A `needs` typed with an index
+ * signature, such as the one of a target typed by an annotation, is checked
+ * when the runner loads the config. A name in `ServiceName` passes with any
+ * service when `Services` has no names, as `defineConfig` explains, and the
+ * runner checks it when it loads the config.
+ */
+type DefinedNeeds<Needs, Services, ServiceName = never> = PresentNeeds<Needs> & (string extends NeedName<Needs>
+  ? unknown
+  : {
+    readonly [Name in NeedName<Needs>]?: Name extends keyof Services
+      ? (undefined extends Services[Name] ? never : Services[Name])
+      : Name extends ServiceName ? ([NeedName<Services>] extends [never] ? ServiceMap[string] : never) : never;
+  });
+
+/**
+ * `Needs` with `never` for each name a member lists without `?` whose value
+ * may be `undefined`, like `needs: { backend: undefined }`, which needs a
+ * service that starts nothing. `ServiceNeeds` allows `undefined` values, so
+ * `ci ? { backend } : {}` fits it without `exactOptionalPropertyTypes`, where
+ * TypeScript types the `{}` as `{ backend?: undefined }`.
+ */
+type PresentNeeds<Needs> = Needs extends unknown ? { readonly [Name in keyof Needs]: {} extends Pick<Needs, Name> ? Needs[Name] : Exclude<Needs[Name], undefined> } : never;
+
+/** The names any member of `Needs` has. */
+type NeedName<Needs> = Needs extends unknown ? keyof Needs : never;
 
 /**
  * A target's `app`, with an `env` function declared as a function rather
@@ -100,9 +172,6 @@ type CheckedApp<Values> = Omit<TargetApp<Values>, 'command'> & {
   }) | undefined;
 };
 
-/** The names of the services every member of `Services` defines with an entry that is never `undefined`. */
-type DefinedServiceName<Services, Name = keyof Services> = Name extends keyof Services & string ? (undefined extends Services[Name] ? never : Name) : never;
-
 /**
  * The config's agents, with a tool factory declared as a function rather
  * than as `AgentToolFactory`'s method. TypeScript compares a method's
@@ -114,20 +183,38 @@ type CheckedAgents<Values> = AgentsConfig<AgentTool | ((context: { readonly serv
 
 /**
  * Returns `service` unchanged, preserving the inferred type that `start`
- * yields for both the config and tests, and whether it starts on its own.
- * A yielded value that can't be copied to tests is a type error.
+ * yields for both the config and tests, whether it starts on its own, and
+ * the services it needs, whose values `start` receives. A yielded value
+ * that can't be copied to tests is a type error.
  */
-export function defineService<Value extends object, AutoStart extends boolean | undefined = true>(
-  service: Service<Value, NoInfer<AutoStartOf<AutoStart>>> &
+export function defineService<Value extends object, AutoStart extends boolean | undefined = true, Needs extends ServiceNeeds | undefined = {}>(
+  service: Service<Value, NoInfer<AutoStartOf<AutoStart>>, NoInfer<NeedsOf<Needs>>> &
     // Inferred from here, where `undefined` is allowed: without
     // `exactOptionalPropertyTypes`, `autoStart: undefined` would otherwise
-    // infer `boolean`, the constraint, since `undefined` isn't a boolean.
+    // infer `boolean`, the constraint, since `undefined` isn't a boolean, and
+    // `needs: undefined` would infer `ServiceNeeds`, typing every name as a
+    // service `start` reads. `ServiceNeeds` refuses a `needs` that isn't an
+    // object of services when `Needs` is given as a type argument. `Needs`
+    // is inferred apart from the checks, which would otherwise keep only one
+    // member of a union like `ci ? { x } : { y }` from a copy of a service.
     { readonly autoStart?: AutoStart } &
-    { start(context: ServiceStartContext): AsyncGenerator<NoInfer<CopyableServiceValue<Value>>, void, undefined> },
-): Service<Value, AutoStartOf<AutoStart>>;
+    { readonly needs?: Needs } &
+    { readonly needs?: ServiceNeeds & NoInfer<PresentNeeds<Needs>> } &
+    // A function rather than `Service`'s method, so its parameter is
+    // compared one way: a `start` that reads a service `needs` doesn't list,
+    // such as another service's `start`, is refused.
+    { start: (context: ServiceStartContext<NoInfer<NeedsOf<Needs>>>) => AsyncGenerator<NoInfer<CopyableServiceValue<Value>>, void, undefined> },
+  // `NoInfer` keeps a contextual type, like an entry of `services` or
+  // `satisfies ServiceMap`, from inferring `AutoStart` as `boolean` from the
+  // return type. That would type a service without `autoStart` as possibly
+  // `undefined`.
+): Service<Value, NoInfer<AutoStartOf<AutoStart>>, NoInfer<NeedsOf<Needs>>>;
 export function defineService(service: object): object {
   return service;
 }
+
+/** The services a service needs: none for `needs: undefined`. */
+type NeedsOf<Needs> = Needs extends undefined ? {} : Needs;
 
 /** The `autoStart` a service has: `undefined` starts it on its own, like `true`. */
 type AutoStartOf<AutoStart> = Exclude<AutoStart, undefined> | (undefined extends AutoStart ? true : never);

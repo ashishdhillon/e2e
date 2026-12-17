@@ -1,3 +1,4 @@
+import { inspect } from 'node:util';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   classifyError,
@@ -7,7 +8,6 @@ import {
   exitCodeForCategory,
   InfrastructureError,
   messageWithCauses,
-  redactErrorDetails,
   redactSerializedError,
   sanitizeRecordedText,
   sanitizeText,
@@ -18,7 +18,9 @@ import {
   translateProvisioningError,
   truncateUtf8,
 } from '@e2e-dev/core/lib/internal/errors';
+import { AgentError } from '@e2e-dev/core/lib/agent/error';
 import { EngineError } from '@e2e-dev/core/lib/engine/surface';
+import { redactedCopy } from '@e2e-dev/core/lib/run/redact-opening';
 
 describe('translateProvisioningError', () => {
   it('never yields a test error: an engine error of any code is infrastructure', () => {
@@ -295,17 +297,27 @@ describe('redacting an error a program catches itself', () => {
 
   it('rewrites the text fields of its details and keeps the counts', () => {
     const error = new TestError('LOCATOR_NOT_FOUND', 'nothing matched', { details: { locator: 'getByText("hunter2-secret")', name: 'hunter2-secret', matches: 0 } });
-    redactErrorDetails(error, redact);
-    expect(error.details).toEqual({ locator: 'getByText("<secret:pw>")', name: '<secret:pw>', matches: 0 });
+    expect(redactedCopy(error, redact).details).toEqual({ locator: 'getByText("<secret:pw>")', name: '<secret:pw>', matches: 0 });
   });
 
   it('drops details of a shape it cannot read, which it cannot redact either', () => {
     const foreign = Object.assign(new Error('from another copy'), { details: { screenText: 'hunter2-secret' } });
-    redactErrorDetails(foreign, redact);
-    expect('details' in foreign).toBe(false);
-    const plain = new Error('no details');
-    redactErrorDetails(plain, redact);
-    expect('details' in plain).toBe(false);
+    expect(redactedCopy(foreign, redact).details).toBeUndefined();
+    expect(redactedCopy(new Error('no details'), redact).details).toBeUndefined();
+  });
+
+  it.each([
+    ['an agent error', (): Error => new AgentError('ACTION_FAILED', 'the step failed')],
+    ['a configuration error', (): Error => new ConfigurationError('INVALID_CONFIG', 'no such target')],
+    ['an infrastructure error', (): Error => new InfrastructureError('ENGINE_FAILURE', 'the driver went away')],
+    ['a test error', (): Error => new TestError('ERROR', 'nothing matched')],
+    ['an engine error', (): Error => new EngineError('ENGINE_FAILURE', 'the driver went away', { retryable: false })],
+  ])('never hands back a stack the redactor has not seen when %s has none', (_, make) => {
+    const stackless = make();
+    delete stackless.stack;
+    // Any stack captured during the copy has a frame in this file.
+    const copy = redactedCopy(stackless, (text) => text.replaceAll(import.meta.filename, '<secret:workspace>'));
+    expect(inspect(copy, { showHidden: true })).not.toContain(import.meta.filename);
   });
 
   it('rewrites the message, details, and stack of a serialized error taken from another session\'s record', () => {

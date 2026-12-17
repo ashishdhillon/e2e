@@ -11,6 +11,9 @@
  * (ERESOLVE). `restore-peer-ranges.ts` puts the ranges back after a publish;
  * this check is what notices when it did not run.
  *
+ * The floor must exist or ship in the pending release. Dropping a supported
+ * sibling minor requires a breaking changeset (see `peer-floors.ts`).
+ *
  * It also holds every package that drives agent-device to the engine's pin
  * (`agent-device-pins.ts`): the version check between them runs only once a
  * device is leased, so a pin a bump missed would install and then fail.
@@ -21,6 +24,7 @@
 
 import { execFileSync } from 'node:child_process';
 import { relative } from 'node:path';
+import { peerFloors } from './peer-floors.ts';
 import { agentDevicePins, engineReleases } from './agent-device-pins.ts';
 import { REPO_ROOT, isWidePeerRange, publicPackages, siblingPeers } from './public-packages.ts';
 
@@ -47,6 +51,10 @@ function git(...args: string[]): string | undefined {
     return undefined;
   }
 }
+
+const floors = await peerFloors(packages, git);
+problems.push(...floors.problems);
+for (const note of floors.notes) process.stderr.write(`${note}\n`);
 
 const pins = agentDevicePins(packages.map(({ manifest }) => manifest), engineReleases(git));
 problems.push(...pins.problems);

@@ -61,6 +61,7 @@ export default {
       name: 'android',
       engine: mobile({
         platform: 'android',
+        coordinates: 'px',
         device: revyl({ app: 'https://builds.example.com/app.apk', device: 'Pixel 7' }),
       }),
       app: { bundleId: 'com.example.app' },
@@ -82,7 +83,7 @@ for that build, because that uploads it a second time.
 ```ts title="e2e.config.ts"
 {
   name: 'android-local',
-  engine: mobile({ platform: 'android', device: revyl({ device: 'Pixel 7' }) }),
+  engine: mobile({ platform: 'android', coordinates: 'px', device: revyl({ device: 'Pixel 7' }) }),
   app: { appPath: './build/app-debug.apk', bundleId: 'com.example.app' },
 }
 ```
@@ -148,6 +149,10 @@ Unknown or invalid options fail config load with `INVALID_CONFIG`.
   into the focused field. On Android, the error comes before anything is
   sent. On iOS, `locator.press('Backspace')` first taps an unfocused field,
   which only focuses it. Use `clear()` or `fill()`.
+- Revyl Android reports no display density, so screen reads and point actions
+  fail with `UNSUPPORTED_CAPABILITY` under the default dp mode. Set
+  [`coordinates: 'px'`](/reference/mobile#coordinates) on
+  `mobile({ platform: 'android', ... })` for Revyl Android targets.
 - `setAppearance` and `setPermission` work on both platforms, but Revyl's
   iOS simulators refuse the `camera` and `notifications` permissions.
   `setOrientation` turns an Android device to all four sides, and an iOS

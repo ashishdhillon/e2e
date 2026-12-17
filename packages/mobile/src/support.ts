@@ -1,7 +1,7 @@
 /** Shared helpers for the agent-device engine: error constructors, filenames, PNG headers, gestures, the screen location and size. */
 
 import type { CaptureScreenshotResult, PressOptions } from 'agent-device';
-import { EngineError, isTimeoutReason, withTimeout, type Momentum, type ScrollDirection, type ViewportSize } from '@e2e-dev/core/engine';
+import { EngineError, isTimeoutReason, withTimeout, type ScrollDirection, type ViewportSize } from '@e2e-dev/core/engine';
 import type { AgentDeviceClient } from './options.ts';
 
 export interface Point {
@@ -14,6 +14,20 @@ export interface Rect {
   readonly y: number;
   readonly width: number;
   readonly height: number;
+}
+
+/** Whether a point lies inside a rect, edges included. */
+export function contains(rect: Rect, point: Point): boolean {
+  return point.x >= rect.x && point.x <= rect.x + rect.width && point.y >= rect.y && point.y <= rect.y + rect.height;
+}
+
+/**
+ * A scroll container's box, and whether agent-device reports content hidden
+ * above or below it.
+ */
+export interface ScrollBox extends Rect {
+  readonly hiddenAbove: boolean;
+  readonly hiddenBelow: boolean;
 }
 
 export function cancelled(text: string): EngineError {
@@ -70,19 +84,25 @@ export class InputBudget {
    * nothing: `OPERATION_TIMEOUT`, or `ACTION_MAY_HAVE_COMMITTED` once an
    * earlier input of this operation went out. A gesture that holds (`holdMs`)
    * at least as long as the budget left could only be cut off mid-gesture, so
-   * it is refused unsent. An input that does not answer in time may have
-   * landed, so it is `ACTION_MAY_HAVE_COMMITTED` and the runner never repeats it.
+   * it is refused unsent: `NOT_ACTIONABLE`, or `ACTION_MAY_HAVE_COMMITTED`
+   * with an `OPERATION_TIMEOUT` cause after an earlier input went out, so
+   * callers know the timeout ran out rather than the device failing (see
+   * `SwipeAction.durationMs`). An input that does not answer in time
+   * may have landed, so it is `ACTION_MAY_HAVE_COMMITTED` and the runner
+   * never repeats it.
    */
   send<T>(dispatch: (signal: AbortSignal) => Promise<T>, holdMs = 0, kind: 'input' | 'swipe' = 'input'): Promise<T> {
     const remaining = this.remainingMs();
     if (remaining <= 0) return Promise.reject(this.spent());
     if (holdMs >= remaining) {
+      const left = `holds for ${holdMs} ms, but only ${Math.floor(remaining)} ms of its timeout are left`;
       return Promise.reject(
-        new EngineError(
-          'NOT_ACTIONABLE',
-          `${this.label} holds for ${holdMs} ms, but only ${Math.floor(remaining)} ms of its timeout are left; raise the timeout or shorten the hold`,
-          { retryable: false },
-        ),
+        this.sent
+          ? new EngineError('ACTION_MAY_HAVE_COMMITTED', `${this.label} sent partial input, and the next part ${left}. Raise the timeout.`, {
+            retryable: false,
+            cause: new EngineError('OPERATION_TIMEOUT', `${this.label} ${left}`, { retryable: false }),
+          })
+          : new EngineError('NOT_ACTIONABLE', `${this.label} ${left}; raise the timeout or shorten the hold`, { retryable: false }),
       );
     }
     const answerMs = Math.max(remaining, MIN_ANSWER_MS);
@@ -130,6 +150,11 @@ export class InputBudget {
       : new EngineError('OPERATION_TIMEOUT', `${this.label} timed out before it was sent`, { retryable: false, cause });
   }
 
+  /** Whether this operation has dispatched any input. */
+  get hasSent(): boolean {
+    return this.sent;
+  }
+
   /** Milliseconds left of the budget; zero or less once it is spent. */
   remainingMs(): number {
     return this.endsAt - Date.now();
@@ -145,6 +170,7 @@ export class InputBudget {
   private maybeCommitted(): EngineError {
     return new EngineError('ACTION_MAY_HAVE_COMMITTED', `${this.label} timed out before the device answered; its input may have been dispatched`, {
       retryable: false,
+      cause: new EngineError('OPERATION_TIMEOUT', `${this.label} timed out`, { retryable: false }),
     });
   }
 }
@@ -178,35 +204,88 @@ export function sanitizeFilename(name: string): string {
   return name.replaceAll(/[^A-Za-z0-9._-]/g, '_').slice(0, 64).replace(/^\.+/, '') || 'artifact';
 }
 
+/** One finger drag in logical pixels for agent-device's `pan`, with a start point and travel delta. */
+export interface Drag {
+  readonly x: number;
+  readonly y: number;
+  readonly dx: number;
+  readonly dy: number;
+}
+
+/** Fraction of the box inset from the edge the content scrolls in from where a drag starts. */
+const DRAG_START = 0.25;
+
+/** Maximum fraction of the box one drag covers, ending 10% before the far edge. */
+const MAX_SINGLE_DRAG = 0.65;
+
+/** Coordinate unit for device node bounds: iOS points, Android dp, or physical pixels under `coordinates: 'px'`. */
+export type BoxUnit = 'points' | 'dp' | 'px';
+
 /**
- * The finger gesture that scrolls one rect's content in `direction`. Scrolling
- * down reveals what is below, so the finger travels up; the travel is a share
- * of the rect's extent scaled by momentum, and never leaves the rect. The
- * root scroll sends no share (agent-device's default, see `perform`); these
- * are for a gesture inside one control, and deterministic tests step through
- * a list with `slow`, a quarter of the box, shorter than any row, so every
- * row lands fully on screen at some stop. At three quarters the mobile
- * benchmark's scenario list dragged rows past.
+ * Minimum vertical distance for a centring drag, roughly 1.5x platform touch
+ * slop (11 to 12 pt on iOS, 8 dp or 21 to 28 px on Android). Shorter drags
+ * register as taps or barely move the list while still paying a full pan.
  */
-export function swipeWithin(
-  rect: Rect,
-  direction: ScrollDirection,
-  momentum: Momentum | undefined,
-): { from: Point; to: Point } {
-  const ratio = momentum === 'fast' ? 0.8 : momentum === 'slow' ? 0.25 : 0.5;
-  const centre = { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
-  const dx = (rect.width * ratio) / 2;
-  const dy = (rect.height * ratio) / 2;
-  switch (direction) {
-    case 'down':
-      return { from: { x: centre.x, y: centre.y + dy }, to: { x: centre.x, y: centre.y - dy } };
-    case 'up':
-      return { from: { x: centre.x, y: centre.y - dy }, to: { x: centre.x, y: centre.y + dy } };
-    case 'right':
-      return { from: { x: centre.x + dx, y: centre.y }, to: { x: centre.x - dx, y: centre.y } };
-    case 'left':
-      return { from: { x: centre.x - dx, y: centre.y }, to: { x: centre.x + dx, y: centre.y } };
-  }
+const MIN_CENTRING_MOVE: Readonly<Record<BoxUnit, number>> = { points: 16, dp: 12, px: 32 };
+
+/**
+ * Splits a scroll of `distance` of `box` in `direction` into equal drags,
+ * each covering at most `MAX_SINGLE_DRAG` of the box.
+ */
+export function swipeDrags(box: Rect, direction: ScrollDirection, distance: number): Drag[] {
+  const count = Math.ceil(distance / MAX_SINGLE_DRAG);
+  const drag = dragWithin(box, direction, distance / count);
+  return Array.from({ length: count }, () => drag);
+}
+
+/**
+ * Builds one drag that scrolls `box` in `direction` by `distance`, matching
+ * Appium's WebDriverAgent. Scrolling down reveals content below, so the finger
+ * moves up. The drag starts `DRAG_START` in from that edge, centred on the
+ * cross axis, to stay clear of footers and tab bars.
+ */
+export function dragWithin(box: Rect, direction: ScrollDirection, distance: number): Drag {
+  const vertical = direction === 'up' || direction === 'down';
+  const extent = vertical ? box.height : box.width;
+  const sign = direction === 'down' || direction === 'right' ? -1 : 1;
+  const start = (vertical ? box.y : box.x) + extent * (sign < 0 ? 1 - DRAG_START : DRAG_START);
+  const travel = sign * extent * distance;
+  return vertical
+    ? { x: box.x + box.width / 2, y: start, dx: 0, dy: travel }
+    : { x: start, y: box.y + box.height / 2, dx: travel, dy: 0 };
+}
+
+/**
+ * Returns vertical drags to move `rect` toward the middle of `container`, or
+ * an empty list when the node should stay put:
+ *
+ * - A node already inside its container within 1 pixel stays put. A
+ *   pull-to-refresh list treats a drag on its first row as a refresh, and row
+ *   bounds can sit a fraction of a pixel past the top edge. A row flush with
+ *   an edge that has hidden content past it still counts as clipped because
+ *   agent-device clips row bounds to the screen.
+ * - A node taller than its container moves only far enough to fill it,
+ *   aligning whichever edge is closer.
+ *
+ * Drags are vertical only because rows in vertical lists are often off-center
+ * horizontally, and a sideways drag can trigger a row swipe action. Moves
+ * shorter than `MIN_CENTRING_MOVE` for `unit` are skipped, and no move exceeds
+ * the container's height.
+ */
+export function centringDrags(rect: Rect, container: ScrollBox, unit: BoxUnit): Drag[] {
+  const top = container.y;
+  const bottom = container.y + container.height;
+  const end = rect.y + rect.height;
+  const cutAbove = rect.y < top - 1 || (container.hiddenAbove && rect.y <= top);
+  const cutBelow = end > bottom + 1 || (container.hiddenBelow && end >= bottom);
+  if (!cutAbove && !cutBelow) return [];
+
+  const offset = rect.height > container.height
+    ? Math.max(rect.y - top, 0) + Math.min(end - bottom, 0)
+    : rect.y + rect.height / 2 - (top + container.height / 2);
+  const direction = offset > 0 ? 'down' : 'up';
+  if (Math.abs(offset) < MIN_CENTRING_MOVE[unit]) return [];
+  return swipeDrags(container, direction, Math.min(Math.abs(offset) / container.height, 1));
 }
 
 /**
@@ -225,8 +304,8 @@ export function screenLocation(app: string | undefined, title: string | undefine
   return parts.length === 0 ? undefined : parts.join(' / ');
 }
 
-/** The screenshot fields a viewport probe reads off agent-device's response. */
-export type RawScreenshotResult = Partial<Pick<CaptureScreenshotResult, 'path' | 'width' | 'height' | 'logicalWidth' | 'logicalHeight' | 'pixelDensity'>>;
+/** The screenshot fields a viewport probe and masking read off agent-device's response. */
+export type RawScreenshotResult = Partial<Pick<CaptureScreenshotResult, 'path' | 'width' | 'height' | 'logicalWidth' | 'logicalHeight' | 'pixelDensity' | 'coordinates'>>;
 
 /**
  * The device's logical screen size as its screenshot reports it, in points:

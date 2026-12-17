@@ -105,6 +105,11 @@ export function mobile<Platform extends MobilePlatform>(options: MobileOptions<P
         daemonBaseUrl: local ? '' : connection?.daemon?.baseUrl,
         daemonAuthToken: local ? '' : connection?.daemon?.authToken,
         daemonTransport: local ? 'auto' as const : undefined,
+        // Only Android asks for dp: iOS points need no conversion, and the
+        // client refuses dp before sending to a daemon older than 0.21.47.
+        // `coordinates: 'px'` leaves the unit unset, so agent-device keeps
+        // physical pixels.
+        coordinateUnit: platform === 'android' && options.coordinates !== 'px' ? 'dp' as const : undefined,
       }),
     );
   };

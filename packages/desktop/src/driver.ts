@@ -256,7 +256,10 @@ export async function call<T>(start: () => Promise<Envelope<T>>, options: Driver
   if (outcome === 'aborted') throw abortError(options.signal, options.label, options.input);
   if (outcome === 'timeout') {
     throw options.input
-      ? new EngineError('ACTION_MAY_HAVE_COMMITTED', `${options.label} timed out before the driver answered; its input may have reached the app`, { retryable: false })
+      ? new EngineError('ACTION_MAY_HAVE_COMMITTED', `${options.label} timed out before the driver answered; its input may have reached the app`, {
+        retryable: false,
+        cause: new EngineError('OPERATION_TIMEOUT', `${options.label} timed out`, { retryable: false }),
+      })
       : new EngineError('OPERATION_TIMEOUT', `${options.label} timed out`, { retryable: false });
   }
   if (!outcome.ok) throw new DriverFailure(outcome.error);
