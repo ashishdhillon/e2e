@@ -2,7 +2,7 @@
 import { existsSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { firefox, webkit } from 'playwright-core';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { launch, prepare, type PreparedEngine } from '@e2e-dev/core';
 import type { LocatorExpression, SemanticNode } from '@e2e-dev/core/engine';
 import { web, type BrowserName } from '../../src/index.ts';
@@ -208,8 +208,8 @@ describe('an iframe a CSS transform draws', () => {
         '/nested-upright': { x: 50, y: 50, width: 100, height: 40 },
         '/barely-widened': { x: 0, y: 0, width: expect.closeTo(2001, 2), height: 40 },
         '/barely-narrowed': { x: 0, y: 0, width: expect.closeTo(999.2, 2), height: 40 },
-        // Drawn without the perspective above it, the dialog's turn only narrows it: by cos 20deg about its middle.
         '/in-form': { x: 50, y: 50, width: 100, height: 40 },
+        // Drawn without the perspective above it, the dialog's turn only narrows it: by cos 20deg about its middle.
         '/dialog-tilted': { x: expect.closeTo(150 - 100 * Math.cos(Math.PI / 9), 3), y: 50, width: expect.closeTo(100 * Math.cos(Math.PI / 9), 3), height: 40 },
       });
     } finally {
@@ -268,12 +268,15 @@ describe('an iframe a CSS transform draws', () => {
       const opened = await openHandle(worker);
       try {
         await opened.handle.navigate({ url: `${url}/scaled` }, call());
-        await expect.poll(async () => named((await opened.handle.observe({}, call())).root, 'Left')).toBeDefined();
-        const seen = named((await opened.handle.observe({}, call())).root, 'Left')!;
+        const seen = await vi.waitFor(async () => {
+          const found = named((await opened.handle.observe({}, call())).root, 'Left');
+          if (found?.framePath === undefined) throw new Error('the frame has not loaded');
+          return { node: found, framePath: found.framePath };
+        });
         const left: LocatorExpression = { kind: 'query', query: { kind: 'role', value: { kind: 'string', value: 'button', exact: true }, name: { kind: 'string', value: 'Left', exact: true } } };
-        const [located] = await opened.handle.locate({ kind: 'custom', type: 'observedTarget', value: [seen.ref.id, ...seen.framePath!], source: left }, call());
-        expect(seen.rect).toEqual({ x: 50, y: 50, width: 200, height: 80 });
-        expect(located!.rect).toEqual(seen.rect);
+        const [located] = await opened.handle.locate({ kind: 'custom', type: 'observedTarget', value: [seen.node.ref.id, ...seen.framePath], source: left }, call());
+        expect(seen.node.rect).toEqual({ x: 50, y: 50, width: 200, height: 80 });
+        expect(located?.rect).toEqual(seen.node.rect);
       } finally {
         await opened.close();
         await worker.dispose({ signal: AbortSignal.timeout(30_000) });
