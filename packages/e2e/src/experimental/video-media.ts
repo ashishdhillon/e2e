@@ -24,7 +24,8 @@ function run(tool: string, program: string, args: string[], stdin?: Buffer): Pro
       encoding: 'buffer', timeout: 15_000, maxBuffer: 36_000_000, windowsHide: true,
       env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot },
     }, (error, stdout) => {
-      if (error) reject(new Error(`compareVideos: ${tool} failed. Check the executable and recording format.`));
+      if (error?.code === 'ENOENT') reject(new Error(`compareVideos: ${tool} was not found.`));
+      else if (error) reject(new Error(`compareVideos: ${tool} failed. Check the executable and recording format.`));
       else resolve(stdout);
     });
     child.stdin?.on('error', () => reject(new Error(`compareVideos: ${tool} refused the input.`)));
@@ -40,10 +41,15 @@ function input(file: string): string[] {
 /** Reject incomplete source clocks before FFmpeg's frame rate conversion can hide a gap. */
 async function inspect({ videos, startMs: start }: VideoWindow, durationMs: number, route: 'native' | 'pixels') {
   if (!Number.isSafeInteger(start) || start < 0) throw new Error('compareVideos needs a nonnegative integer startMs.');
-  const file = recordingForComparison(videos, route);
-  if (!file || !file.endsWith('.webm')) {
+  const recording = recordingForComparison(videos, route);
+  if (!recording?.file.endsWith('.webm')) {
     const condition = route === 'native' ? ' from an HTTP(S) session without known app secrets' : '';
     throw new Error(`compareVideos requires an original single local WebM${condition}.`);
+  }
+  const { file, capturedMs } = recording;
+  const end = start + durationMs;
+  if (!Number.isFinite(capturedMs) || end > capturedMs) {
+    throw new Error('compareVideos needs continuous coverage up to the end of each window. Keep recording until then.');
   }
   const stat = await lstat(file);
   if (!stat.isFile() || stat.size > 32 * 1024 * 1024) throw new Error('compareVideos requires a regular WebM up to 32 MiB.');
@@ -55,7 +61,6 @@ async function inspect({ videos, startMs: start }: VideoWindow, durationMs: numb
   if (!parsed.success) throw new Error('compareVideos requires one video stream up to 1280x720 and at most 500 frames.');
   const { streams: [stream], frames } = parsed.data;
   const times = frames.map(frame => Math.round(frame.best_effort_timestamp_time * 1000));
-  const end = start + durationMs;
   if (
     times[0]! > start || times.at(-1)! < end - 40 ||
     times.some((time, i) => i > 0 && (time <= times[i - 1]! || (time > start && times[i - 1]! < end && time - times[i - 1]! > 120)))
@@ -91,7 +96,7 @@ export async function preparePair(reference: VideoWindow, candidate: VideoWindow
     '-filter_complex', filter.join(';'), '-map', '[pair]', '-an', '-map_metadata', '-1', '-threads', native ? '2' : '1',
     '-frames:v', String(count), ...format, 'pipe:1',
   ]);
-  if ([left, right].some(side => recordingForComparison(side.videos, route) !== side.file)) {
+  if ([left, right].some(side => recordingForComparison(side.videos, route)?.file !== side.file)) {
     throw new Error('compareVideos cannot use an altered recording.');
   }
   if (!bytes.length || (!native && bytes.length !== count * 2 * 200 * 120 * 3)) {

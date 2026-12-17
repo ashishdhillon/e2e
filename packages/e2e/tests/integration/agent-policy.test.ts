@@ -640,7 +640,7 @@ test('private recording', { video: 'off' }, async ({ app, screen }) => {
   const videos = await screen.stopRecording();
   assert.equal(videos.length, 1);
   assert.ok(videos[0].path.endsWith('.webm'));
-  assert.equal(recordingForComparison(videos, 'pixels'), videos[0].path);
+  assert.equal(recordingForComparison(videos, 'pixels')?.file, videos[0].path);
   assert.equal(recordingForComparison(videos, 'native'), undefined);
   const side = { videos, startMs: 0 };
   let calls = 0;

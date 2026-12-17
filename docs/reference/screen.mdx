@@ -588,10 +588,11 @@ if ('path' in video) console.log(video.path);
 Import `compareVideos` from `e2e/experimental/video`. Pass `reference` and
 `candidate`. Give each the original `videos` array from
 `screen.stopRecording()` in this process and a nonnegative integer `startMs`.
-Set `durationMs` to 200 through 10000 in 40 ms steps. Both windows need
-continuous coverage. The caller aligns the action. The helper cannot tell a
-recording stall from an app freeze. It does not manage baselines or update
-snapshots.
+Set `durationMs` to a value from 200 through 10000 in 40 ms steps. Align each
+action yourself. Each window needs continuous coverage and must end by the
+time you call `screen.stopRecording()`. Repeated frames after that call cannot
+extend the window. The helper cannot tell a recording stall from an app
+freeze. It does not manage baselines or update snapshots.
 
 Each recording must be one unchanged local WebM. Both recordings need equal
 dimensions up to 1280 by 720, with at most 500 frames and 32 MiB per
@@ -637,7 +638,9 @@ never switches to pixels.
 `source: 'native'` includes `framesRead`, `evidence` and an `outcome` of `ok`,
 `defect` or `uncertain`. Only `defect` gives a time range. The other outcomes
 have null times. The helper throws on missing video evidence or unconfirmed
-upload deletion. Allow time in your test for the provider and cleanup. Read
+upload deletion. Allow time in your test for media preparation and cleanup.
+The helper sets separate timeouts of 15 seconds for upload, 60 seconds for
+native review, and 15 seconds for deletion. Read
 [what leaves your machine](/reference/security#outbound-connections) before
 enabling uploads.
 

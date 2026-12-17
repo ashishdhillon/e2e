@@ -30,11 +30,11 @@ const suite = `${recording}
     return;
   }
   const original = videos[0].path;
-  assert.equal(recordingForComparison(videos, 'native'), original);
+  assert.equal(recordingForComparison(videos, 'native')?.file, original);
   const copy = await import(import.meta.resolve('@e2e-dev/core/lib/run/app') + '?second');
   assert.notEqual(copy.recordingForComparison, recordingForComparison);
-  assert.equal(copy.recordingForComparison(videos, 'pixels'), original);
-  assert.equal(copy.recordingForComparison(videos, 'native'), original);
+  assert.equal(copy.recordingForComparison(videos, 'pixels')?.file, original);
+  assert.equal(copy.recordingForComparison(videos, 'native')?.file, original);
   assert.equal(copy.recordingForComparison([...videos], 'native'), undefined);
   await assert.rejects(compare(videos, 199), /durationMs/);
   await assert.rejects(compare(videos, 201), /durationMs/);
@@ -60,6 +60,34 @@ it.each([false, true])('rejects altered or split recording results (includes hos
   }
 });
 
+const denyReview = `
+  const { createOpenAI } = await import('@ai-sdk/openai');
+  let calls = 0;
+  const provider = createOpenAI({ apiKey: 'offline-only', fetch: async () => { calls++; throw new Error('unexpected upload'); } });
+  const native = { model: 'gpt-6.3-astra', prompt: 'Check movement.', provider, allowUnredactedUpload: true };
+  await assert.rejects(compareVideos({ reference: side, candidate: side, durationMs: 200, native }), reason);
+  assert.equal(calls, 0);`;
+
+it('rejects windows past the stop request before decoding or uploading', async () => {
+  const fake = createFakeEngine({ video: true });
+  const test = `${recording}
+  const side = { videos, startMs: 10_000 };
+  // Editing the public timestamp must not extend the original span.
+  videos[0].startedAt = new Date(0).toISOString();
+  const reason = /continuous coverage/;
+  const pixels = { binary: (await import('node:path')).resolve('unused') };
+  await assert.rejects(compareVideos({ reference: side, candidate: side, durationMs: 200, pixels }), reason);
+  ${denyReview}
+});`;
+  const { project, outcome } = await runProject({ 'tests/video.e2e.ts': test }, { config: engineConfig(fake.engine) });
+  try {
+    const attempt = resultByTitle(outcome, 'check recording').attempts[0]!;
+    expect(attempt.status, JSON.stringify(attempt.error)).toBe('passed');
+  } finally {
+    project.cleanup();
+  }
+});
+
 // Configured secrets persist across sessions. A secret in the policy suite would mask a missing file-app guard.
 it('denies native video review for a file app without any secrets', async () => {
   const fake = createFakeEngine({ video: true });
@@ -68,15 +96,11 @@ it('denies native video review for a file app without any secrets', async () => 
     'tests/video.e2e.ts': `${recording}
   assert.equal(videos.length, 1);
   assert.ok(videos[0].path.endsWith('.webm'));
-  assert.equal(recordingForComparison(videos, 'pixels'), videos[0].path);
+  assert.equal(recordingForComparison(videos, 'pixels')?.file, videos[0].path);
   assert.equal(recordingForComparison(videos, 'native'), undefined);
   const side = { videos, startMs: 0 };
-  const { createOpenAI } = await import('@ai-sdk/openai');
-  let calls = 0;
-  const provider = createOpenAI({ apiKey: 'offline-only', fetch: async () => { calls++; throw new Error('unexpected upload'); } });
-  const native = { model: 'gpt-6.3-astra', prompt: 'Check movement.', provider, allowUnredactedUpload: true };
-  await assert.rejects(compareVideos({ reference: side, candidate: side, durationMs: 200, native }), /original single local WebM/);
-  assert.equal(calls, 0);
+  const reason = /original single local WebM/;
+  ${denyReview}
 });`,
   });
   try {
@@ -96,10 +120,13 @@ it('keeps pixels local and denies upload if a secret becomes known after recordi
   });
   const test = `${recording}
   const { secrets } = await import('e2e');
-  assert.equal(recordingForComparison(videos, 'native'), videos[0].path);
+  assert.equal(recordingForComparison(videos, 'native')?.file, videos[0].path);
   await screen.getByLabel('Code').fill(secrets.get('CODE'));
-  assert.equal(recordingForComparison(videos, 'pixels'), videos[0].path);
+  assert.equal(recordingForComparison(videos, 'pixels')?.file, videos[0].path);
   assert.equal(recordingForComparison(videos, 'native'), undefined);
+  const side = { videos, startMs: 0 };
+  const reason = /original single local WebM/;
+  ${denyReview}
 });`;
   const { project, outcome } = await runProject({ 'tests/video.e2e.ts': test }, {
     config: engineConfig(fake.engine, { secrets: { CODE: () => 'only-in-this-fixture' } }),

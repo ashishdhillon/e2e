@@ -12,6 +12,8 @@ const reference = { videos: [], startMs: 0 };
 const candidate = { videos: [], startMs: 40 };
 const helper = path.resolve('e2e-video-pixels');
 const rgb = Buffer.alloc(5 * 2 * 200 * 120 * 3);
+const left = { file: '/left.webm', capturedMs: 400 };
+const right = { file: '/right.webm', capturedMs: 400 };
 
 function probe(times = [0, 40, 80, 120, 160, 200, 240], width = 800, height = 480) {
   return Buffer.from(JSON.stringify({
@@ -33,7 +35,7 @@ function outputs(...results: (Buffer | Error | string)[]) {
 beforeEach(() => {
   vi.resetAllMocks();
   vi.unstubAllEnvs();
-  eligible.mockImplementation(videos => videos === reference.videos ? '/left.webm' : '/right.webm');
+  eligible.mockImplementation(videos => videos === reference.videos ? left : right);
   stat.mockResolvedValue({ isFile: () => true, size: 1 });
 });
 
@@ -66,6 +68,17 @@ it.each([
   expect(execute).toHaveBeenCalledTimes(2);
 });
 
+it.each([true, false])('checks each window against the unpadded span including its offset (native: %s)', async native => {
+  for (const capturedMs of [Number.NaN, -1, 239]) {
+    eligible.mockReturnValue({ ...right, capturedMs });
+    await expect(preparePair(candidate, candidate, 200, native)).rejects.toThrow('continuous coverage');
+    expect(execute).not.toHaveBeenCalled();
+  }
+  eligible.mockReturnValue({ ...right, capturedMs: 240 });
+  outputs(probe(), probe(), rgb);
+  await expect(preparePair(candidate, candidate, 200, native)).resolves.toEqual(rgb);
+});
+
 it('checks dimensions before combining recordings', async () => {
   outputs(probe(), probe(undefined, 801));
   await expect(preparePair(reference, candidate, 200, false)).rejects.toThrow('equal recording dimensions');
@@ -74,9 +87,19 @@ it('checks dimensions before combining recordings', async () => {
 });
 
 it('rejects a recording replaced while FFmpeg reads it', async () => {
-  eligible.mockReturnValueOnce('/left.webm').mockReturnValueOnce('/right.webm').mockReturnValueOnce(undefined);
+  eligible.mockReturnValueOnce(left).mockReturnValueOnce(right).mockReturnValueOnce(undefined);
   outputs(probe(), probe(), 'changed');
   await expect(preparePair(reference, candidate, 200, true)).rejects.toThrow('altered recording');
+});
+
+it('identifies a missing executable without disclosing its path', async () => {
+  const missing = Object.assign(new Error('/private/recording'), { code: 'ENOENT' });
+  outputs(missing, missing);
+  await expect(preparePair(reference, candidate, 200, false)).rejects.toThrow(/^compareVideos: ffprobe was not found\.$/);
+  outputs(probe(), probe(), missing);
+  await expect(preparePair(reference, candidate, 200, true)).rejects.toThrow(/^compareVideos: ffmpeg was not found\.$/);
+  outputs(missing);
+  await expect(comparePixels(helper, rgb, 200)).rejects.toThrow(/^compareVideos: e2e-video-pixels was not found\.$/);
 });
 
 it('does not expose subprocess diagnostics or accept incomplete RGB output', async () => {
@@ -101,10 +124,10 @@ it.each([0, 160, 201, 200.5, 10_040])('refuses an invalid duration of %d ms with
 
 it('rejects a file or clock outside the supported recording bounds', async () => {
   await expect(preparePair({ ...reference, startMs: 0.5 }, { ...candidate, startMs: -1 }, 200, true)).rejects.toThrow('startMs');
-  eligible.mockReturnValue('/video.mp4');
+  eligible.mockReturnValue({ ...left, file: '/video.mp4' });
   await expect(preparePair(reference, candidate, 200, true)).rejects.toThrow('HTTP(S) session without known app secrets');
   await expect(preparePair(reference, candidate, 200, false)).rejects.toThrow(/^compareVideos requires an original single local WebM\.$/);
-  eligible.mockReturnValue('/video.webm');
+  eligible.mockReturnValue(left);
   stat.mockResolvedValue({ isFile: () => true, size: 32 * 1024 * 1024 + 1 });
   await expect(preparePair(reference, candidate, 200, true)).rejects.toThrow('32 MiB');
   expect(execute).not.toHaveBeenCalled();

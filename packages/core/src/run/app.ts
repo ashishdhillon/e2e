@@ -128,6 +128,7 @@ function failedOpen(target: Pick<ResolvedTarget, 'app'>, url: string, cause: unk
 interface RecordingFacts {
   readonly file: string;
   readonly stamp: string;
+  readonly capturedMs: number;
   readonly canUpload: (() => boolean) | undefined;
 }
 
@@ -155,12 +156,13 @@ function recordingStamp(file: string): string | undefined {
 }
 
 /** Resolves a single approved span in this process, never a URL, copied result or substituted path. */
-export function recordingForComparison(videos: readonly RecordedVideo[], route: 'native' | 'pixels'): string | undefined {
+export function recordingForComparison(videos: readonly RecordedVideo[], route: 'native' | 'pixels'): Pick<RecordingFacts, 'file' | 'capturedMs'> | undefined {
   const saved = recordingFacts().get(videos);
   if (!saved || (route !== 'pixels' && !saved.canUpload?.())) return undefined;
-  const video = videos?.[0];
+  const video = videos[0];
   if (videos.length !== 1 || !video || !('path' in video) || video.path !== saved.file) return undefined;
-  return recordingStamp(saved.file) === saved.stamp ? saved.file : undefined;
+  if (recordingStamp(saved.file) !== saved.stamp) return undefined;
+  return { file: saved.file, capturedMs: saved.capturedMs };
 }
 
 /** What the app lifecycle of a session is built from. */
@@ -292,6 +294,8 @@ export function appLifecycle(environment: LifecycleEnvironment, engine: LocatorE
     },
     stopRecording: () =>
       steps.run('app', 'screen.stopRecording', '', async () => {
+        // Encoders can repeat the last frame during finalization. Only the time before stop counts.
+        const stoppedAt = Date.now();
         const { ids, videos } = await recordings.stopSpan(recordingOperation(), environment.artifacts);
         for (const id of ids) environment.steps.attachArtifact(id);
         // Save the recording before surfacing a pending engine error.
@@ -299,12 +303,13 @@ export function appLifecycle(environment: LifecycleEnvironment, engine: LocatorE
         if (videos.length === 1 && 'path' in videos[0]) {
           const file = videos[0].path;
           const stamp = recordingStamp(file);
+          const capturedMs = stoppedAt - Date.parse(videos[0].startedAt);
           const ledger = sessionLedger(environment.session, config.allSecrets);
           // A secret may first resolve between capture and review. Require a clean session at both points.
           const canUpload = target.app.base !== undefined && !isFileApp(target.app) && !ledger.hasAppSecrets
             ? () => !ledger.hasAppSecrets
             : undefined;
-          if (stamp !== undefined) recordingFacts().set(videos, { file, stamp, canUpload });
+          if (stamp !== undefined) recordingFacts().set(videos, { file, stamp, capturedMs, canUpload });
         }
         return videos;
       }),
