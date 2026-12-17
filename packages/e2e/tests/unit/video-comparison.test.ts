@@ -42,7 +42,7 @@ function fixture({ output = [read(), images()], answer = defect, deleted = true,
 } = {}) {
   const requests: string[] = [];
   const provider = createOpenAI({
-    apiKey: 'offline-only', baseURL: 'https://video.invalid/v1',
+    name: 'offline-openai', apiKey: 'offline-only', baseURL: 'https://video.invalid/v1',
     fetch: async (url, init) => {
       const path = new URL(String(url)).pathname;
       requests.push(`${init?.method} ${path}`);
@@ -186,6 +186,7 @@ it('does not contact the provider without support for cleanup or when it selects
     const provider = { files: () => invalid, responses: native.provider.responses };
     await expect(compareVideos({ ...pair, native: { ...native, provider } })).rejects.toThrow('deletion');
   }
+  expect(preparePair).not.toHaveBeenCalled();
   expect(files.uploadFile).not.toHaveBeenCalled();
   const wrongModel = { files: native.provider.files, responses: () => native.provider.responses('gpt-6.2-sol') };
   await expect(compareVideos({ ...pair, native: { ...native, provider: wrongModel } })).rejects.toThrow('different video model');
@@ -204,4 +205,33 @@ it('refuses blank native instructions before any media is prepared', async () =>
 it('leaves a local-only request local', async () => {
   await expect(compareVideos({ ...pair, pixels })).resolves.toEqual({ source: 'pixels', outcome: 'same' });
   expect(preparePair).toHaveBeenCalledExactlyOnceWith(side, side, 200, false);
+});
+
+it('uses the configured local mode when the optional video adapter is missing', async () => {
+  const { native, requests } = fixture();
+  vi.doMock('@ai-sdk/openai', () => { throw new Error('private package path'); });
+  try {
+    const options = { ...pair, native };
+    await expect(compareVideos(options)).rejects.toThrow('No native video support');
+    await expect(compareVideos({ ...options, pixels: { ...pixels, mode: 'motion' } })).resolves.toMatchObject({ source: 'pixels' });
+    expect(comparePixels).toHaveBeenCalledWith(pixels.binary, Buffer.from('silent video'), 200, 'motion');
+    expect(requests).toEqual([]);
+  } finally {
+    vi.doUnmock('@ai-sdk/openai');
+  }
+});
+
+it('uses only explicit local comparison when the optional AI SDK cannot upload', async () => {
+  const { native, requests } = fixture();
+  vi.doMock('@e2e-dev/core/lib/agent/ai-sdk', () => ({ loadAiSdkIfInstalled: async () => undefined }));
+  vi.resetModules();
+  try {
+    const { compareVideos: compare } = await import('../../src/experimental/video.ts');
+    await expect(compare({ ...pair, native })).rejects.toThrow('No native video support');
+    await expect(compare({ ...pair, native, pixels })).resolves.toMatchObject({ source: 'pixels' });
+    expect(requests).toEqual([]);
+  } finally {
+    vi.doUnmock('@e2e-dev/core/lib/agent/ai-sdk');
+    vi.resetModules();
+  }
 });

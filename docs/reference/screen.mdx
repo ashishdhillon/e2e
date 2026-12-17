@@ -593,10 +593,13 @@ continuous coverage. The caller aligns the action. The helper cannot tell a
 recording stall from an app freeze. It does not manage baselines or update
 snapshots.
 
-Each recording must be one unchanged local WebM from an HTTP or HTTPS app with
-no known app secrets. Use equal dimensions up to 1280 by 720, with at most 500
-frames and 32 MiB per recording. Install `ffprobe` and `ffmpeg` on `PATH`.
-`E2E_FFMPEG_PATH` selects a different `ffmpeg`. Native review needs `libx264`.
+Each recording must be one unchanged local WebM. Both recordings need equal
+dimensions up to 1280 by 720, with at most 500 frames and 32 MiB per
+recording. Install `ffprobe` and `ffmpeg` on `PATH`. Set `E2E_FFMPEG_PATH` to
+select a different `ffmpeg`. Native review requires `libx264` and accepts only
+HTTP or HTTPS apps without known app secrets. Local comparison also works with
+file apps and configured secrets. Use a trusted binary because it receives
+unmasked frames.
 
 For local comparison, build the Rust helper from the e2e repository root and
 pass its absolute path as `pixels.binary`. The npm package includes no binary.
@@ -612,9 +615,17 @@ const result = await compareVideos({ reference, candidate, durationMs: 2800, pix
 
 `source: 'pixels'` returns `outcome: 'same'` or `'different'`. A `'different'`
 result includes `fromMs` and `toMs` for the first sustained change relative to
-the selected window. At 25 fps, the helper compares 200 by 120 frames and
-allows 80 ms of timing variation. It flags five or more consecutive frames
-where at least 4.5% of pixels differ by at least 60 in any RGB channel.
+the selected window. The helper compares 200 by 120 frames at 25 fps. For each
+frame on either side, it searches for a match within 80 ms on the other side.
+It flags five consecutive unmatched frames (200 ms).
+
+- `pixels.mode: 'frames'` is the default. It marks frames as different when at
+  least 4.5% of pixels differ by at least 60 in any RGB channel.
+- Set `pixels.mode: 'motion'` to focus on small movements. This mode includes
+  a pixel when any RGB channel changes by at least 80 from its own first frame
+  in either recording. It marks frames as different when at least 5% of
+  included pixels differ by at least 80 in any channel. It ignores regions
+  that stay still throughout both clips.
 
 For native review, use `ai` and `@ai-sdk/openai` with video support. Supply
 `native.provider`, `native.model`, `native.prompt` and

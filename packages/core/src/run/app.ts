@@ -10,6 +10,7 @@ import { isFileApp } from '../config/app.ts';
 import { addMembers } from './context.ts';
 import { asEngineError, classifyError, ConfigurationError, E2EError, errorMessage, InfrastructureError, isE2EError, TestError } from '../internal/errors.ts';
 import { isPlainObject, rejectUnknownOptions } from '../internal/options.ts';
+import { realmSlot } from '../internal/realm-slot.ts';
 import { stepTimeout } from '../internal/time.ts';
 import { containsSensitiveUrl, hasResidualSensitiveUrl, navigationLabel, printableUrl, redactUrlsInText } from '../internal/urls.ts';
 import type { LocatorEngine } from '../locator/engine.ts';
@@ -124,8 +125,23 @@ function failedOpen(target: Pick<ResolvedTarget, 'app'>, url: string, cause: unk
   return new E2EError(category, code, safe, { retryable });
 }
 
-// Keep eligibility on the exact result, outside reports and caller-editable path objects.
-const reviewableRecordings = new WeakMap<readonly RecordedVideo[], { file: string; stamp: string }>();
+interface RecordingFacts {
+  readonly file: string;
+  readonly stamp: string;
+  readonly canUpload: (() => boolean) | undefined;
+}
+
+const recordingsSlot = realmSlot<WeakMap<readonly RecordedVideo[], RecordingFacts>>('e2e.recordingFacts.v1');
+
+/** The runner and the test can load different installations of the same version. */
+function recordingFacts(): WeakMap<readonly RecordedVideo[], RecordingFacts> {
+  let facts = recordingsSlot.get(globalThis);
+  if (facts === undefined) {
+    facts = new WeakMap();
+    recordingsSlot.set(globalThis, facts);
+  }
+  return facts;
+}
 
 /** A replaced or changed artifact is no longer the recording the user approved. */
 function recordingStamp(file: string): string | undefined {
@@ -139,10 +155,11 @@ function recordingStamp(file: string): string | undefined {
 }
 
 /** Resolves a single approved span in this process, never a URL, copied result or substituted path. */
-export function recordingForComparison(videos: readonly RecordedVideo[]): string | undefined {
-  const saved = reviewableRecordings.get(videos);
+export function recordingForComparison(videos: readonly RecordedVideo[], route: 'native' | 'pixels'): string | undefined {
+  const saved = recordingFacts().get(videos);
+  if (!saved || (route !== 'pixels' && !saved.canUpload?.())) return undefined;
   const video = videos?.[0];
-  if (!saved || videos.length !== 1 || !video || !('path' in video) || video.path !== saved.file) return undefined;
+  if (videos.length !== 1 || !video || !('path' in video) || video.path !== saved.file) return undefined;
   return recordingStamp(saved.file) === saved.stamp ? saved.file : undefined;
 }
 
@@ -279,14 +296,15 @@ export function appLifecycle(environment: LifecycleEnvironment, engine: LocatorE
         for (const id of ids) environment.steps.attachArtifact(id);
         // Save the recording before surfacing a pending engine error.
         engine.session.throwPending();
-        if (
-          videos.length === 1 && 'path' in videos[0] &&
-          target.app.base !== undefined && !isFileApp(target.app) &&
-          !sessionLedger(environment.session, config.allSecrets).hasAppSecrets
-        ) {
+        if (videos.length === 1 && 'path' in videos[0]) {
           const file = videos[0].path;
           const stamp = recordingStamp(file);
-          if (stamp !== undefined) reviewableRecordings.set(videos, { file, stamp });
+          const ledger = sessionLedger(environment.session, config.allSecrets);
+          // A secret may first resolve between capture and review. Require a clean session at both points.
+          const canUpload = target.app.base !== undefined && !isFileApp(target.app) && !ledger.hasAppSecrets
+            ? () => !ledger.hasAppSecrets
+            : undefined;
+          if (stamp !== undefined) recordingFacts().set(videos, { file, stamp, canUpload });
         }
         return videos;
       }),

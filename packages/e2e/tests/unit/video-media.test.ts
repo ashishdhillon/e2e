@@ -44,7 +44,8 @@ it('selects the two requested windows and removes audio and metadata from native
   const [tool, args, options] = execute.mock.calls[2]!;
   expect(tool).toBe('/opt/local/ffmpeg');
   expect(args).toEqual(expect.arrayContaining(['-an', '-map_metadata', '-1', 'libx264', 'mp4', '/left.webm', '/right.webm']));
-  expect(args.join(' ')).toMatch(/trim=start=0:end=0\.2.*trim=start=0\.04:end=0\.24.*hstack/);
+  expect(args.join(' ')).toMatch(/setpts=PTS-0\/TB.*setpts=PTS-0\.04\/TB.*hstack/);
+  expect(eligible).toHaveBeenCalledWith(reference.videos, 'native');
   expect(options.env).toEqual({ PATH: process.env.PATH, SystemRoot: process.env.SystemRoot });
   expect(options.shell).toBeUndefined();
 });
@@ -99,7 +100,8 @@ it.each([0, 160, 201, 200.5, 10_040])('refuses an invalid duration of %d ms with
 it('rejects a file or clock outside the supported recording bounds', async () => {
   await expect(preparePair({ ...reference, startMs: 0.5 }, { ...candidate, startMs: -1 }, 200, true)).rejects.toThrow('startMs');
   eligible.mockReturnValue('/video.mp4');
-  await expect(preparePair(reference, candidate, 200, true)).rejects.toThrow('single local WebM');
+  await expect(preparePair(reference, candidate, 200, true)).rejects.toThrow('HTTP(S) session without known app secrets');
+  await expect(preparePair(reference, candidate, 200, false)).rejects.toThrow(/^compareVideos requires an original single local WebM\.$/);
   eligible.mockReturnValue('/video.webm');
   stat.mockResolvedValue({ isFile: () => true, size: 32 * 1024 * 1024 + 1 });
   await expect(preparePair(reference, candidate, 200, true)).rejects.toThrow('32 MiB');
@@ -114,4 +116,23 @@ it('allows a 120 ms gap and ignores pauses entirely outside the requested window
   const metadata = probe([0, 200, 320, 360, 400, 560]);
   outputs(metadata, metadata, 'native');
   await expect(preparePair(offset, offset, 200, true)).resolves.toEqual(Buffer.from('native'));
+});
+
+it('keeps the frame already on screen when a window starts between frames', async () => {
+  outputs(probe([0, 120, 160, 200, 240]), probe(), rgb);
+  const between = { ...reference, startMs: 20 };
+  await preparePair(between, candidate, 200, false);
+  const filter = execute.mock.calls[2]![1].join(' ');
+  expect(filter).toContain('setpts=PTS-0.02/TB,fps=25:start_time=0:round=up,trim=end_frame=5');
+  expect(eligible).toHaveBeenCalledWith(between.videos, 'pixels');
+});
+
+it('requests motion comparison only for that mode', async () => {
+  // @ts-expect-error check the runtime boundary for untyped callers
+  await expect(comparePixels(helper, rgb, 200, 'unknown')).rejects.toThrow('pixels.mode');
+  expect(execute).not.toHaveBeenCalled();
+  outputs('same', 'same');
+  await comparePixels(helper, rgb, 200);
+  await comparePixels(helper, rgb, 200, 'motion');
+  expect(execute.mock.calls.map(call => call[1])).toEqual([['5', 'frames'], ['5', 'motion']]);
 });

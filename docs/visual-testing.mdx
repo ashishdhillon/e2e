@@ -209,7 +209,7 @@ test('compare the checkout animation', { video: 'off' }, async ({ screen }) => {
       reference,
       candidate,
       durationMs: 2800,
-      pixels: { binary: '/absolute/path/to/e2e-video-pixels' },
+      pixels: { binary: '/absolute/path/to/e2e-video-pixels', mode: 'motion' },
     }),
   );
   if (result.outcome === 'different') {
@@ -218,8 +218,9 @@ test('compare the checkout animation', { video: 'off' }, async ({ screen }) => {
 });
 ```
 
-Use the result for review alongside your usual assertions. A `same` pixel
-result can miss small or brief changes. See [comparison options and
+Review the result alongside your usual assertions. A `same` pixel result can
+miss small or brief changes. Use `pixels.mode: 'motion'` when only a small
+part of the scene moves. See [comparison options and
 limits](/reference/screen#comparevideos-experimental).
 
 ## Next

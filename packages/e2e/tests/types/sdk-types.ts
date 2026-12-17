@@ -205,8 +205,11 @@ void (async () => {
   const reference = { videos, startMs: 0 };
   const pair = { reference, candidate: reference, durationMs: 800 };
   const compared: VideoComparison = await compareVideos({ ...pair, pixels: { binary: '/bin/e2e-video-pixels' } });
-  if (compared.source === 'native') compared.evidence satisfies string;
-  else {
+  if (compared.source === 'native') {
+    compared.evidence satisfies string;
+    if (compared.outcome === 'defect') compared.fromMs satisfies number;
+    else compared.toMs satisfies null;
+  } else {
     // @ts-expect-error pixels measure differences, they cannot explain them
     void compared.evidence;
   }

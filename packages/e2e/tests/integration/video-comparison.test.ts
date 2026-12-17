@@ -30,7 +30,12 @@ const suite = `${recording}
     return;
   }
   const original = videos[0].path;
-  assert.equal(recordingForComparison(videos), original);
+  assert.equal(recordingForComparison(videos, 'native'), original);
+  const copy = await import(import.meta.resolve('@e2e-dev/core/lib/run/app') + '?second');
+  assert.notEqual(copy.recordingForComparison, recordingForComparison);
+  assert.equal(copy.recordingForComparison(videos, 'pixels'), original);
+  assert.equal(copy.recordingForComparison(videos, 'native'), original);
+  assert.equal(copy.recordingForComparison([...videos], 'native'), undefined);
   await assert.rejects(compare(videos, 199), /durationMs/);
   await assert.rejects(compare(videos, 201), /durationMs/);
   await assert.rejects(compare(videos, 10040), /durationMs/);
@@ -63,7 +68,8 @@ it('denies native video review for a file app without any secrets', async () => 
     'tests/video.e2e.ts': `${recording}
   assert.equal(videos.length, 1);
   assert.ok(videos[0].path.endsWith('.webm'));
-  assert.equal(recordingForComparison(videos), undefined);
+  assert.equal(recordingForComparison(videos, 'pixels'), videos[0].path);
+  assert.equal(recordingForComparison(videos, 'native'), undefined);
   const side = { videos, startMs: 0 };
   const { createOpenAI } = await import('@ai-sdk/openai');
   let calls = 0;
@@ -76,6 +82,29 @@ it('denies native video review for a file app without any secrets', async () => 
   try {
     const app = { url: pathToFileURL(path.join(project.dir, 'index.html')).href };
     const outcome = await runExisting(project, { config: { targets: [{ name: 'fake', engine: fake.engine, app }] } });
+    const attempt = resultByTitle(outcome, 'check recording').attempts[0]!;
+    expect(attempt.status, JSON.stringify(attempt.error)).toBe('passed');
+  } finally {
+    project.cleanup();
+  }
+});
+
+it('keeps pixels local and denies upload if a secret becomes known after recording', async () => {
+  const fake = createFakeEngine({
+    video: true,
+    scene: () => [{ id: 'code', role: 'textbox', name: 'Code', value: '' }],
+  });
+  const test = `${recording}
+  const { secrets } = await import('e2e');
+  assert.equal(recordingForComparison(videos, 'native'), videos[0].path);
+  await screen.getByLabel('Code').fill(secrets.get('CODE'));
+  assert.equal(recordingForComparison(videos, 'pixels'), videos[0].path);
+  assert.equal(recordingForComparison(videos, 'native'), undefined);
+});`;
+  const { project, outcome } = await runProject({ 'tests/video.e2e.ts': test }, {
+    config: engineConfig(fake.engine, { secrets: { CODE: () => 'only-in-this-fixture' } }),
+  });
+  try {
     const attempt = resultByTitle(outcome, 'check recording').attempts[0]!;
     expect(attempt.status, JSON.stringify(attempt.error)).toBe('passed');
   } finally {

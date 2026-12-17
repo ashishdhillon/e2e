@@ -39,11 +39,12 @@ function input(file: string): string[] {
 }
 
 /** Reject incomplete source clocks before FFmpeg's frame rate conversion can hide a gap. */
-async function inspect({ videos, startMs: start }: VideoWindow, durationMs: number) {
+async function inspect({ videos, startMs: start }: VideoWindow, durationMs: number, route: 'native' | 'pixels') {
   if (!Number.isSafeInteger(start) || start < 0) throw new Error('compareVideos needs a nonnegative integer startMs.');
-  const file = recordingForComparison(videos);
+  const file = recordingForComparison(videos, route);
   if (!file || !file.endsWith('.webm')) {
-    throw new Error('compareVideos requires an original single local WebM from an HTTP(S) session without known app secrets.');
+    const condition = route === 'native' ? ' from an HTTP(S) session without known app secrets' : '';
+    throw new Error(`compareVideos requires an original single local WebM${condition}.`);
   }
   const stat = await lstat(file);
   if (!stat.isFile() || stat.size > 32 * 1024 * 1024) throw new Error('compareVideos requires a regular WebM up to 32 MiB.');
@@ -70,11 +71,13 @@ export async function preparePair(reference: VideoWindow, candidate: VideoWindow
   if (!Number.isInteger(durationMs) || durationMs < 200 || durationMs > 10_000 || durationMs % 40 !== 0) {
     throw new Error('compareVideos needs a durationMs of 200 to 10000 in 40 ms steps.');
   }
-  const [left, right] = await Promise.all([inspect(reference, durationMs), inspect(candidate, durationMs)]);
+  const route = native ? 'native' : 'pixels';
+  const [left, right] = await Promise.all([inspect(reference, durationMs, route), inspect(candidate, durationMs, route)]);
   if (left.width !== right.width || left.height !== right.height) throw new Error('compareVideos requires equal recording dimensions.');
   const count = durationMs / 40;
+  // Keep the frame visible at the start. Rounding up prevents a later frame from appearing early.
   const filter = [left, right].map((side, i) =>
-    `[${i}:v]trim=start=${side.start / 1000}:end=${(side.start + durationMs) / 1000},setpts=PTS-${side.start / 1000}/TB,fps=25:start_time=0,setsar=1${native ? '' : ',scale=200:120:flags=area'}[v${i}]`,
+    `[${i}:v]setpts=PTS-${side.start / 1000}/TB,fps=25:start_time=0:round=up,trim=end_frame=${count},setsar=1${native ? '' : ',scale=200:120:flags=area'}[v${i}]`,
   );
   filter.push(`[v0][v1]${native ? 'hstack' : 'vstack'}=shortest=1[pair]`);
   const format = native
@@ -85,7 +88,7 @@ export async function preparePair(reference: VideoWindow, candidate: VideoWindow
     '-filter_complex', filter.join(';'), '-map', '[pair]', '-an', '-map_metadata', '-1', '-threads', '1',
     '-frames:v', String(count), ...format, 'pipe:1',
   ]);
-  if ([left, right].some(side => recordingForComparison(side.videos) !== side.file)) {
+  if ([left, right].some(side => recordingForComparison(side.videos, route) !== side.file)) {
     throw new Error('compareVideos cannot use an altered recording.');
   }
   if (!bytes.length || (!native && bytes.length !== count * 2 * 200 * 120 * 3)) {
@@ -95,9 +98,10 @@ export async function preparePair(reference: VideoWindow, candidate: VideoWindow
 }
 
 /** The external comparator sees RGB bytes only. A failed or malformed result never means "same". */
-export async function comparePixels(binary: string, frames: Buffer, durationMs: number) {
+export async function comparePixels(binary: string, frames: Buffer, durationMs: number, mode: 'frames' | 'motion' = 'frames') {
   if (typeof binary !== 'string' || !isAbsolute(binary)) throw new Error('compareVideos requires an absolute path to e2e-video-pixels.');
-  const result = (await run('e2e-video-pixels', binary, [String(durationMs / 40)], frames)).toString().trim();
+  if (mode !== 'frames' && mode !== 'motion') throw new Error("compareVideos requires pixels.mode to be 'frames' or 'motion'.");
+  const result = (await run('e2e-video-pixels', binary, [String(durationMs / 40), mode], frames)).toString().trim();
   if (result === 'same') return { source: 'pixels', outcome: 'same' } as const;
   const [fromMs, toMs] = result.split(' ').map(Number);
   if (!/^\d+ \d+$/.test(result) || fromMs === undefined || toMs === undefined || fromMs % 40 !== 0 ||

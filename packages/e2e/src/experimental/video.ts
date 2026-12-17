@@ -1,5 +1,5 @@
 /** Experimental, opt-in comparison of two manually recorded actions. */
-import { asSdkLanguageModel, loadAiSdk } from '@e2e-dev/core/lib/agent/ai-sdk';
+import { asSdkLanguageModel, loadAiSdkIfInstalled, type AiSdk } from '@e2e-dev/core/lib/agent/ai-sdk';
 import type { ModelInstance } from '@e2e-dev/core/lib/types';
 import type { FilesV4 } from '@ai-sdk/provider';
 import { z } from 'zod';
@@ -20,6 +20,8 @@ interface NativeReview {
 interface Pixels {
   /** Absolute path to the optional e2e-video-pixels executable. */
   readonly binary: string;
+  /** Compare all pixels by default, or focus on pixels that move during either recording. */
+  readonly mode?: 'frames' | 'motion';
 }
 
 export type VideoComparisonOptions = {
@@ -37,7 +39,10 @@ const answer = z.object({
 });
 
 export type VideoComparison =
-  | ({ readonly source: 'native'; readonly framesRead: number } & z.infer<typeof answer>)
+  | ({ readonly source: 'native'; readonly framesRead: number; readonly evidence: string } & (
+    | { readonly outcome: 'defect'; readonly fromMs: number; readonly toMs: number }
+    | { readonly outcome: 'ok' | 'uncertain'; readonly fromMs: null; readonly toMs: null }
+  ))
   | { readonly source: 'pixels'; readonly outcome: 'same' }
   | { readonly source: 'pixels'; readonly outcome: 'different'; readonly fromMs: number; readonly toMs: number };
 
@@ -49,15 +54,16 @@ export async function compareVideos(options: VideoComparisonOptions): Promise<Vi
     if (native.allowUnredactedUpload !== true || !native.prompt?.trim() || !native.model?.trim()) {
       throw new Error('Native comparison requires a model, prompt and allowUnredactedUpload: true.');
     }
-    const { openai, openaiModelCapabilities } = await import('@ai-sdk/openai');
-    const capabilities = openaiModelCapabilities?.(native.model)?.endpoints?.responses?.capabilities;
-    if (capabilities?.inputs?.video === true && capabilities.tools?.videoRead === true) {
-      const video = await preparePair(reference, candidate, durationMs, true);
-      return review(native, video, durationMs, openai.tools.videoRead);
+    const adapter = await import('@ai-sdk/openai').catch(() => undefined);
+    const capabilities = adapter?.openaiModelCapabilities?.(native.model)?.endpoints?.responses?.capabilities;
+    const videoRead = adapter?.openai.tools.videoRead;
+    if (capabilities?.inputs?.video === true && capabilities.tools?.videoRead === true && videoRead) {
+      const sdk = await loadAiSdkIfInstalled();
+      if (sdk?.uploadFile) return review(native, { reference, candidate, durationMs }, sdk, videoRead);
     }
   }
-  if (!pixels) throw new Error('No native video support for this model. Configure pixels for a local comparison.');
-  return comparePixels(pixels.binary, await preparePair(reference, candidate, durationMs, false), durationMs);
+  if (!pixels) throw new Error('No native video support. Check the model and ai and @ai-sdk/openai versions, or configure pixels.');
+  return comparePixels(pixels.binary, await preparePair(reference, candidate, durationMs, false), durationMs, pixels.mode);
 }
 
 /** Check the file API without requiring optional SDK types in pixel-only projects. */
@@ -72,17 +78,17 @@ function isFileStore(value: unknown): value is FilesV4 & Required<Pick<FilesV4, 
 /** One bounded provider call. Only the selected provider can upload or delete the comparison. */
 async function review(
   native: NativeReview,
-  video: Buffer,
-  durationMs: number,
+  { reference, candidate, durationMs }: Pick<VideoComparisonOptions, 'reference' | 'candidate' | 'durationMs'>,
+  { generateText, Output, uploadFile }: AiSdk,
   videoRead: typeof import('@ai-sdk/openai').openai.tools.videoRead,
 ): Promise<VideoComparison> {
-  const { generateText, Output, uploadFile } = await loadAiSdk();
   const { provider, model, prompt } = native;
   if (typeof provider?.files !== 'function' || typeof provider.responses !== 'function') throw new Error('Video review requires a provider with file support.');
   const files = provider.files();
-  if (!isFileStore(files) || !videoRead) throw new Error('The provider requires file deletion and video_read support.');
+  if (!isFileStore(files)) throw new Error('The provider requires file deletion and video_read support.');
   const client = asSdkLanguageModel(provider.responses(model));
   if (client.modelId !== model) throw new Error('The provider selected a different video model.');
+  const video = await preparePair(reference, candidate, durationMs, true);
   const uploaded = await uploadFile({
     api: files, data: video, filename: 'comparison.mp4', mediaType: 'video/mp4',
     providerOptions: { openai: { purpose: 'user_data', expiresAfter: 3600 } },
@@ -105,14 +111,15 @@ async function review(
     if (reply.finishReason !== 'stop') throw new Error('Incomplete review.');
     const framesRead = verifyReads(reply.toolCalls, reply.toolResults, file.openai, durationMs);
     const { fromMs, toMs, evidence, outcome } = reply.output;
-    const valid = outcome === 'defect'
-      ? fromMs !== null && toMs !== null && fromMs >= 0 && fromMs < toMs && toMs <= durationMs
-      : fromMs === null && toMs === null;
-    if (!valid || !evidence.trim()) throw new Error('Invalid video review.');
-    result = { source: 'native', framesRead, outcome, fromMs, toMs, evidence };
+    if (!evidence.trim()) throw new Error('Empty video evidence.');
+    if (outcome === 'defect') {
+      if (fromMs === null || toMs === null || fromMs < 0 || fromMs >= toMs || toMs > durationMs) throw new Error('Invalid defect interval.');
+      result = { source: 'native', framesRead, outcome, fromMs, toMs, evidence };
+    } else if (fromMs === null && toMs === null) {
+      result = { source: 'native', framesRead, outcome, fromMs, toMs, evidence };
+    }
   } catch {
     // A provider exception can contain an authorization header or untrusted media.
-    result = undefined;
   }
   let removed = false;
   try {
