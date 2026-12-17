@@ -638,8 +638,13 @@ never switches to pixels.
 `source: 'native'` includes `framesRead`, `evidence` and an `outcome` of `ok`,
 `defect` or `uncertain`. Only `defect` gives a time range. The other outcomes
 have null times. The helper throws on missing video evidence or unconfirmed
-upload deletion. If the provider does not confirm deletion, the error includes
-the MP4 filename. Look for that filename in the provider's file store.
+upload deletion.
+
+If the provider does not confirm deletion, the error reports the submitted
+filename. When available, the error also includes the SHA-256 hash of the
+uploaded file ID. Providers can rename files. To find the right clip, encode
+each candidate file ID as UTF-8 with no trailing newline. Compute its SHA-256
+hash and compare the result with the hash in the error.
 
 Allow time in your test for media preparation and cleanup.
 The helper sets separate timeouts of 15 seconds for upload, 60 seconds for

@@ -1,5 +1,5 @@
 /** Experimental, opt-in comparison of two manually recorded actions. */
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { isAbsolute } from 'node:path';
 import { asSdkLanguageModel, loadAiSdkIfInstalled, type AiSdk } from '@e2e-dev/core/lib/agent/ai-sdk';
 import type { ModelInstance } from '@e2e-dev/core/lib/types';
@@ -94,7 +94,6 @@ async function review(
   const client = asSdkLanguageModel(provider.responses(model));
   if (client.modelId !== model) throw new Error('The provider selected a different video model.');
   const video = await preparePair(reference, candidate, durationMs, true);
-  // A local name identifies an orphaned upload without exposing provider-supplied data.
   const filename = `comparison-${randomUUID()}.mp4`;
   const uploaded = await uploadFile({
     api: files, data: video, filename, mediaType: 'video/mp4',
@@ -102,8 +101,10 @@ async function review(
     abortSignal: AbortSignal.timeout(15_000),
   }).catch(() => { throw new Error('Video upload failed.'); });
   const file = uploaded.providerReference;
+  let fileId: string | undefined;
   let result: VideoComparison | undefined;
   try {
+    fileId = file.openai;
     const reply = await generateText({
       model: client,
       providerOptions: { openai: { store: false } },
@@ -116,7 +117,7 @@ async function review(
       maxRetries: 0, maxOutputTokens: 3000, abortSignal: AbortSignal.timeout(60_000),
     });
     if (reply.finishReason !== 'stop') throw new Error('Incomplete review.');
-    const framesRead = verifyReads(reply.toolCalls, reply.toolResults, file.openai, durationMs);
+    const framesRead = verifyReads(reply.toolCalls, reply.toolResults, fileId, durationMs);
     const { fromMs, toMs, evidence, outcome } = reply.output;
     if (!evidence.trim()) throw new Error('Empty video evidence.');
     if (outcome === 'defect') {
@@ -131,12 +132,16 @@ async function review(
   let removed = false;
   try {
     const deleted = await files.deleteFile({ file, abortSignal: AbortSignal.timeout(15_000) });
-    removed = deleted.deleted === true && !!file.openai && deleted.providerReference.openai === file.openai;
+    removed = deleted.deleted === true && !!fileId && deleted.providerReference.openai === fileId;
   } catch {
     // Report the cleanup failure without including a provider message.
   }
   const failure = 'Native video comparison failed or returned incomplete evidence.';
-  if (!removed) throw new Error(`${result ? '' : failure + ' '}Video upload deletion was not confirmed. Check the provider file store for ${filename}.`);
+  if (!removed) {
+    // The store can rename a file. Match the upload without logging a provider-supplied name or ID.
+    const fingerprint = typeof fileId === 'string' && fileId ? ` File ID SHA-256 ${createHash('sha256').update(fileId).digest('hex')}.` : '';
+    throw new Error(`${result ? '' : failure + ' '}Video upload deletion was not confirmed. Submitted filename ${filename}.${fingerprint}`);
+  }
   if (!result) throw new Error(failure);
   return result;
 }

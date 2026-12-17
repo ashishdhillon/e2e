@@ -1,4 +1,5 @@
 /** Exercise the actual provider adapter with an in-memory transport. No recording leaves the test. */
+import { createHash } from 'node:crypto';
 import { createOpenAI } from '@ai-sdk/openai';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { compareVideos } from '../../src/experimental/video.ts';
@@ -33,7 +34,9 @@ function images() {
 }
 
 /** Keep only the requests that a correct call would send to the configured endpoint. */
-function fixture({ output = [read(), images()], answer = defect, deleted = true, fail = '', deleteId = fileId }: {
+function fixture({ id = fileId, filename, output = [{ ...read(), file_id: id }, images()], answer = defect, deleted = true, fail = '', deleteId = id }: {
+  id?: string;
+  filename?: string;
   output?: unknown[];
   answer?: { outcome: string; fromMs: number | null; toMs: number | null; evidence: string };
   deleted?: boolean;
@@ -54,13 +57,13 @@ function fixture({ output = [read(), images()], answer = defect, deleted = true,
         expect(form.get('purpose')).toBe('user_data');
         filenames.push((form.get('file') as File).name);
         expect((form.get('file') as File).type).toBe('video/mp4');
-        return Response.json({ id: fileId, object: 'file', bytes: 12, purpose: 'user_data' });
+        return Response.json({ id, filename, object: 'file', bytes: 12, purpose: 'user_data' });
       }
-      if (path === '/v1/files/' + fileId) return Response.json({ id: deleteId, object: 'file', deleted });
+      if (path === '/v1/files/' + id) return Response.json({ id: deleteId, object: 'file', deleted });
       const request = JSON.parse(String(init?.body));
       expect(request).toMatchObject({ model, store: false, tools: [{ type: 'video_read', execution: 'server' }] });
       expect(request.text.format).toMatchObject({ type: 'json_schema', schema: { required: ['outcome', 'fromMs', 'toMs', 'evidence'] } });
-      expect(request.input[0].content[0]).toEqual({ type: 'input_video_reference', execution: 'server', file_id: fileId });
+      expect(request.input[0].content[0]).toEqual({ type: 'input_video_reference', execution: 'server', file_id: id });
       expect(request.input[0].content[1].text).toContain('Watch the panel');
       return Response.json({
         id: 'resp', status: 'completed', object: 'response', model, created_at: 1,
@@ -73,7 +76,7 @@ function fixture({ output = [read(), images()], answer = defect, deleted = true,
     },
   });
   const native = { provider, model, prompt: 'Watch the panel', allowUnredactedUpload: true } as const;
-  return { native, requests, filenames };
+  return { native, requests, filenames, id };
 }
 
 const sequence = ['POST /v1/files', 'POST /v1/responses', 'DELETE /v1/files/' + fileId];
@@ -164,16 +167,22 @@ it('reports a failed upload without asking the model', async () => {
   expect(comparePixels).not.toHaveBeenCalled();
 });
 
-it('identifies each concurrent upload by its own filename when deletion is unconfirmed', async () => {
-  const runs = [fixture({ deleted: false }), fixture({ deleteId: 'another-file' }), fixture({ fail: '/v1/files/' + fileId })];
+it('identifies each unconfirmed deletion even when the provider renames concurrent uploads alike', async () => {
+  const filename = 'private-provider-name.mp4';
+  const runs = [
+    fixture({ id: 'file-first', filename, deleted: false }),
+    fixture({ id: 'file-second', filename, deleteId: 'another-file' }),
+    fixture({ fail: '/v1/files/' + fileId }),
+  ];
   const results = await Promise.allSettled(runs.map(({ native }) => compareVideos({ ...pair, pixels, native })));
   expect(new Set(runs.flatMap(run => run.filenames)).size).toBe(runs.length);
-  for (const [index, { requests, filenames }] of runs.entries()) {
-    expect(requests).toEqual(sequence);
+  for (const [index, { requests, filenames, id }] of runs.entries()) {
+    expect(requests).toEqual(['POST /v1/files', 'POST /v1/responses', 'DELETE /v1/files/' + id]);
     expect(filenames).toEqual([expect.stringMatching(/^comparison-[0-9a-f-]{36}\.mp4$/)]);
+    const digest = createHash('sha256').update(id).digest('hex');
     expect(results[index]).toEqual({
       status: 'rejected',
-      reason: new Error(`Video upload deletion was not confirmed. Check the provider file store for ${filenames[0]}.`),
+      reason: new Error(`Video upload deletion was not confirmed. Submitted filename ${filenames[0]}. File ID SHA-256 ${digest}.`),
     });
   }
   expect(comparePixels).not.toHaveBeenCalled();
@@ -183,6 +192,22 @@ it('reports both failures if the provider rejects review and does not confirm de
   const { native, requests } = fixture({ fail: '/v1/responses', deleted: false });
   await expect(compareVideos({ ...pair, native })).rejects.toThrow(/incomplete evidence\. Video upload deletion was not confirmed/);
   expect(requests).toEqual(sequence);
+});
+
+it('still attempts deletion without exposing an unreadable provider reference', async () => {
+  const { native, requests } = fixture();
+  const file = { get openai(): string { throw new Error('private file detail'); } };
+  const deleteFile = vi.fn().mockRejectedValue(new Error('private deletion detail'));
+  const files = {
+    specificationVersion: 'v4', provider: 'test', deleteFile,
+    uploadFile: async () => ({ providerReference: file, warnings: [] }),
+  };
+  const provider = { files: () => files, responses: native.provider.responses };
+  await expect(compareVideos({ ...pair, native: { ...native, provider } })).rejects.toThrow(
+    /^Native video comparison failed or returned incomplete evidence\. Video upload deletion was not confirmed\. Submitted filename comparison-[0-9a-f-]{36}\.mp4\.$/,
+  );
+  expect(deleteFile).toHaveBeenCalledOnce();
+  expect(requests).toEqual([]);
 });
 
 it('does not contact the provider without support for cleanup or when it selects another model', async () => {
