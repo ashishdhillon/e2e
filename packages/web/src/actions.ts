@@ -40,6 +40,13 @@ const DETACHED_PATTERN = /element (is |was )?(detached|not attached)/i;
 const TARGET_CLOSED_PATTERN = /Target page, context or browser has been closed|Target closed/i;
 
 /**
+ * How long a check waits for a page to say it closed after a call on it
+ * failed as closed: Playwright tells the page soon after the call, and a
+ * frame of its own closing under a page that stays open tells it nothing.
+ */
+const CLOSE_EVENT_WAIT_MS = 1000;
+
+/**
  * Sets a checkbox, switch, or radio to `checked` with one click, as
  * Playwright's `check` does, apart from the reads after the click. Playwright
  * reads the state once; here it is polled until the operation's deadline, so
@@ -89,13 +96,24 @@ async function setChecked(target: ActionTarget, checked: boolean, operation: Con
         retryable: false,
       });
     // Playwright can fail a call on a page that closed before it tells the page so, mostly on a busy machine, so a
-    // call that failed that way waits for the page to say it closed.
+    // call that failed that way waits a moment for the page to say it closed. A browser that went away closes its
+    // pages too, but that says nothing of the control: its own error stands.
     const closedUnder = async (cause: unknown): Promise<boolean> => {
-      if (!page.isClosed() && TARGET_CLOSED_PATTERN.test(message(cause))) {
-        await page.waitForEvent('close', { timeout: remaining() }).catch(() => undefined);
+      if (!page.isClosed() && !operation.signal.aborted && TARGET_CLOSED_PATTERN.test(message(cause))) {
+        await new Promise<void>((resolve) => {
+          const done = (): void => {
+            clearTimeout(timer);
+            page.off('close', done);
+            operation.signal.removeEventListener('abort', done);
+            resolve();
+          };
+          const timer = setTimeout(done, Math.min(remaining(), CLOSE_EVENT_WAIT_MS));
+          page.once('close', done);
+          operation.signal.addEventListener('abort', done, { once: true });
+        });
       }
 
-      return page.isClosed();
+      return page.isClosed() && page.context().browser()?.isConnected() !== false;
     };
     // A page that closed is done only if its box reported the wanted state. A click's log can name it performed
     // while nothing changed: Playwright logs that before it sends the events, and a cover that takes them, or a

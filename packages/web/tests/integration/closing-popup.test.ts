@@ -1,4 +1,5 @@
 /** A `check()` or `uncheck()` whose change closes its own popup tab, through the public `launch(web())` API. */
+import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { firefox, webkit } from 'playwright-core';
@@ -217,6 +218,57 @@ describe('a browser that goes away while a check waits for its box', () => {
     // The browser can go while the click is sent or while the box is read next: either error says the tab closed.
     await expect(session.screen.getByRole('checkbox', 'Gone').check()).rejects.toMatchObject({
       message: expect.stringContaining('the tab closed'),
+    });
+  }, 60_000);
+});
+
+describe.each(BROWSERS.filter(({ name }) => name !== 'chromium'))('a $name browser that goes away while a check waits for its box', ({ name, installed }) => {
+  // The directory Playwright installed the browser's build in, such as `webkit-2191`, which its processes run from.
+  const build = (name === 'firefox' ? firefox : webkit).executablePath().split('/ms-playwright/')[1]?.split('/')[0];
+  const server = createServer((request, response) => {
+    // The box's click asks for the browser to go, as a crash takes it: the processes of the build under this test's
+    // own process are killed.
+    if (request.url === '/gone' && build !== undefined) {
+      const rows = execFileSync('ps', ['-axo', 'pid=,ppid=,command=']).toString().split('\n').map((row) => /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(row)).filter((row) => row !== null);
+      const ours = new Set([process.pid]);
+      for (let grown = true; grown;) {
+        grown = false;
+        for (const [, pid, parent] of rows) {
+          if (ours.has(Number(parent)) && !ours.has(Number(pid))) {
+            ours.add(Number(pid));
+            grown = true;
+          }
+        }
+      }
+      for (const [, pid, , command] of rows) {
+        if (ours.has(Number(pid)) && command?.includes(build) === true) process.kill(Number(pid), 'SIGKILL');
+      }
+    }
+    response.writeHead(200, { 'content-type': 'text/html' });
+    response.end(`<!doctype html><label><input type="checkbox" onclick="event.preventDefault(); fetch('/gone')">Gone</label>`);
+  });
+
+  let prepared: PreparedEngine<ReturnType<typeof web>>;
+
+  beforeAll(async () => {
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    if (address === null || typeof address === 'string') throw new Error('test server has no port');
+    if (installed) prepared = prepare(web({ browser: name }), { app: { url: `http://127.0.0.1:${address.port}` } });
+  });
+
+  afterAll(async () => {
+    await prepared?.dispose();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+
+  it.skipIf(!installed)('fails a check with the error of the lost browser, not as a box that did not change', async () => {
+    await using session = await launch(prepared);
+    await session.screen.navigate('/');
+    // The browser can go while the click is sent or while the box is read next: either call fails as Playwright's.
+    await expect(session.screen.getByRole('checkbox', 'Gone').check()).rejects.toMatchObject({
+      code: 'ENGINE_FAILURE',
+      message: expect.stringContaining('Target page, context or browser has been closed'),
     });
   }, 60_000);
 });
