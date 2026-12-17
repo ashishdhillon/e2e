@@ -9,8 +9,9 @@
  * the mobile tool pack names `ai` in types only. `copilot()` loads
  * `@ai-sdk/openai` lazily too, only for the models Copilot serves over its
  * Responses API, and `opencodeConsole()` loads every SDK but
- * `@ai-sdk/openai-compatible` lazily. Type imports erase and are
- * exempt, as is the scaffold text `e2e init` writes from template literals.
+ * `@ai-sdk/openai-compatible` lazily. Only an explicit native video request
+ * loads OpenAI's model capabilities in the experimental entry.
+ * Type imports erase and are exempt, as is the scaffold text `e2e init` writes.
  * The startup table at the end holds the other half: what an entry loads
  * before its code runs leaves out the packages only one command or session needs.
  */
@@ -43,7 +44,7 @@ const SCOPES: readonly Scope[] = [
       ai: [],
       '@ai-sdk/anthropic': ['oauth/opencode-console.ts'],
       '@ai-sdk/google': ['oauth/opencode-console.ts'],
-      '@ai-sdk/openai': ['oauth/chatgpt.ts', 'oauth/copilot.ts', 'oauth/opencode-console.ts'],
+      '@ai-sdk/openai': ['experimental/video.ts', 'oauth/chatgpt.ts', 'oauth/copilot.ts', 'oauth/opencode-console.ts'],
       '@ai-sdk/openai-compatible': ['oauth/copilot.ts', 'oauth/opencode-console.ts'],
       '@ai-sdk/xai': ['oauth/grok.ts'],
     },
@@ -207,6 +208,8 @@ const STARTUP: readonly { readonly dir: string; readonly entry: string; readonly
   { dir: 'e2e', entry: 'runner.ts', lazy: ['@modelcontextprotocol/server', '@clack/prompts', 'zod', 'commander', '@swc/anyfiles-image'] },
   { dir: 'e2e', entry: 'run/worker/entry.ts', lazy: ['@modelcontextprotocol/server', '@clack/prompts', 'zod', 'commander', '@swc/anyfiles-image'] },
   { dir: 'e2e', entry: 'run/worker/main.ts', lazy: ['@modelcontextprotocol/server', '@clack/prompts', 'zod', 'commander', '@swc/anyfiles-image'] },
+  // The local comparator needs neither optional model peer.
+  { dir: 'e2e', entry: 'experimental/video.ts', lazy: ['ai', '@ai-sdk/openai'] },
   // Every test file imports this entry.
   { dir: 'e2e', entry: 'index.ts', lazy: ['@swc/anyfiles-image', '@vitest/expect'] },
   // A config imports these in every process, and only a worker that runs an ACP step or leases a Limrun or Argent Cloud device calls them.

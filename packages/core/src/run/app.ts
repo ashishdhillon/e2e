@@ -4,7 +4,9 @@
  * test's `app` fixture hold.
  */
 
+import { lstatSync } from 'node:fs';
 import path from 'node:path';
+import { isFileApp } from '../config/app.ts';
 import { addMembers } from './context.ts';
 import { asEngineError, classifyError, ConfigurationError, E2EError, errorMessage, InfrastructureError, isE2EError, TestError } from '../internal/errors.ts';
 import { isPlainObject, rejectUnknownOptions } from '../internal/options.ts';
@@ -120,6 +122,28 @@ function failedOpen(target: Pick<ResolvedTarget, 'app'>, url: string, cause: unk
   const scrubbed = redactUrlsInText(errorMessage(cause));
   const safe = scrubbed.trim() === '' || hasResidualSensitiveUrl(scrubbed) ? fallback : scrubbed;
   return new E2EError(category, code, safe, { retryable });
+}
+
+// Keep eligibility on the exact result, outside reports and caller-editable path objects.
+const reviewableRecordings = new WeakMap<readonly RecordedVideo[], { file: string; stamp: string }>();
+
+/** A replaced or changed artifact is no longer the recording the user approved. */
+function recordingStamp(file: string): string | undefined {
+  try {
+    const stat = lstatSync(file, { bigint: true });
+    return stat.isFile() ? [stat.dev, stat.ino, stat.size, stat.ctimeNs].join('/') : undefined;
+  } catch {
+    // Normal recording does not depend on the optional comparison feature.
+    return undefined;
+  }
+}
+
+/** Resolves a single approved span in this process, never a URL, copied result or substituted path. */
+export function recordingForComparison(videos: readonly RecordedVideo[]): string | undefined {
+  const saved = reviewableRecordings.get(videos);
+  const video = videos?.[0];
+  if (!saved || videos.length !== 1 || !video || !('path' in video) || video.path !== saved.file) return undefined;
+  return recordingStamp(saved.file) === saved.stamp ? saved.file : undefined;
 }
 
 /** What the app lifecycle of a session is built from. */
@@ -255,6 +279,15 @@ export function appLifecycle(environment: LifecycleEnvironment, engine: LocatorE
         for (const id of ids) environment.steps.attachArtifact(id);
         // Save the recording before surfacing a pending engine error.
         engine.session.throwPending();
+        if (
+          videos.length === 1 && 'path' in videos[0] &&
+          target.app.base !== undefined && !isFileApp(target.app) &&
+          !sessionLedger(environment.session, config.allSecrets).hasAppSecrets
+        ) {
+          const file = videos[0].path;
+          const stamp = recordingStamp(file);
+          if (stamp !== undefined) reviewableRecordings.set(videos, { file, stamp });
+        }
         return videos;
       }),
     readStorage: () =>

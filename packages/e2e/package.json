@@ -44,6 +44,10 @@
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
+    "./experimental/video": {
+      "types": "./dist/experimental/video.d.ts",
+      "default": "./dist/experimental/video.js"
+    },
     "./agent": {
       "types": "./dist/agent/public.d.ts",
       "default": "./dist/agent/public.js"

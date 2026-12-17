@@ -583,6 +583,76 @@ if ('path' in video) console.log(video.path);
 | `INVALID_ARGUMENT` | No recording is running. |
 | `ACTION_FAILED` | Nothing was shown while recording. |
 
+#### compareVideos (experimental)
+
+Import `compareVideos` from `e2e/experimental/video`. Pass `reference` and
+`candidate`. Give each the original `videos` array from
+`screen.stopRecording()` in this process and a nonnegative integer `startMs`.
+Set `durationMs` to 200 through 10000 in 40 ms steps. Both windows need
+continuous coverage. The caller aligns the action. The helper cannot tell a
+recording stall from an app freeze. It does not manage baselines or update
+snapshots.
+
+Each recording must be one unchanged local WebM from an HTTP or HTTPS app with
+no known app secrets. Use equal dimensions up to 1280 by 720, with at most 500
+frames and 32 MiB per recording. Install `ffprobe` and `ffmpeg` on `PATH`.
+`E2E_FFMPEG_PATH` selects a different `ffmpeg`. Native review needs `libx264`.
+
+For local comparison, build the Rust helper from the e2e repository root and
+pass its absolute path as `pixels.binary`. The npm package includes no binary.
+
+```bash
+cargo build --release --locked -p e2e-video-pixels
+```
+
+```ts
+const pixels = { binary: '/absolute/path/to/target/release/e2e-video-pixels' };
+const result = await compareVideos({ reference, candidate, durationMs: 2800, pixels });
+```
+
+`source: 'pixels'` returns `outcome: 'same'` or `'different'`. A `'different'`
+result includes `fromMs` and `toMs` for the first sustained change relative to
+the selected window. At 25 fps, the helper compares 200 by 120 frames and
+allows 80 ms of timing variation. It flags five or more consecutive frames
+where at least 4.5% of pixels differ by at least 60 in any RGB channel.
+
+For native review, use `ai` and `@ai-sdk/openai` with video support. Supply
+`native.provider`, `native.model`, `native.prompt` and
+`native.allowUnredactedUpload: true`. When the SDK reports support for video
+input and `video_read`, the helper prefers native review. Without that support,
+it uses `pixels` only if you supplied it. Once native review starts, an error
+never switches to pixels.
+
+`source: 'native'` includes `framesRead`, `evidence` and an `outcome` of `ok`,
+`defect` or `uncertain`. Only `defect` gives a time range. The other outcomes
+have null times. The helper throws on missing video evidence or unconfirmed
+upload deletion. Allow time in your test for the provider and cleanup. Read
+[what leaves your machine](/reference/security#outbound-connections) before
+enabling uploads.
+
+<Warning>
+Experimental `compareVideos` can send unmasked video. Use synthetic data only.
+A recording can show sensitive information the runner does not know about.
+</Warning>
+
+```ts
+import { openai } from '@ai-sdk/openai';
+import { compareVideos } from 'e2e/experimental/video';
+
+const result = await compareVideos({
+  reference,
+  candidate,
+  durationMs: 2800,
+  native: {
+    provider: openai,
+    model: 'gpt-6.3-astra',
+    prompt: 'Does the checkout panel stay visible as it moves?',
+    allowUnredactedUpload: true,
+  },
+  pixels: { binary: '/absolute/path/to/target/release/e2e-video-pixels' },
+});
+```
+
 ### Screen actions
 
 | Method | Returns |

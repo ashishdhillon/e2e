@@ -180,6 +180,48 @@ e2e masks secure fields in every screenshot, even after filling a secret. If
 the engine can't guarantee every secure field is masked, the assertion fails
 instead of saving an unmasked image.
 
+## Compare motion (experimental)
+
+A screenshot can miss a panel that disappears during a transition. Record the
+same action on two versions of your app with
+[screen.startRecording](/reference/screen#screen-startrecording).
+Set `video: 'off'` on the test. Keep the arrays that `screen.stopRecording()` returns. Give
+each recording its own start time in milliseconds to align the actions. The
+example uses two synthetic pages with a three-second animation.
+
+```ts
+import { expect, test } from 'e2e';
+import { compareVideos } from 'e2e/experimental/video';
+
+test('compare the checkout animation', { video: 'off' }, async ({ screen }) => {
+  async function record(route: string) {
+    await screen.navigate(route);
+    await screen.startRecording();
+    await screen.getByRole('button', 'Check out').tap();
+    await expect(screen.getByRole('status')).toHaveText('Complete');
+    return { videos: await screen.stopRecording(), startMs: 120 };
+  }
+
+  const reference = await record('/reference');
+  const candidate = await record('/candidate');
+  const result = await test.step('Compare motion', () =>
+    compareVideos({
+      reference,
+      candidate,
+      durationMs: 2800,
+      pixels: { binary: '/absolute/path/to/e2e-video-pixels' },
+    }),
+  );
+  if (result.outcome === 'different') {
+    console.log(result.fromMs, result.toMs);
+  }
+});
+```
+
+Use the result for review alongside your usual assertions. A `same` pixel
+result can miss small or brief changes. See [comparison options and
+limits](/reference/screen#comparevideos-experimental).
+
 ## Next
 
 <CardGroup cols={2}>

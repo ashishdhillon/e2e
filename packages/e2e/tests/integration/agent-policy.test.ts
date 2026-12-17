@@ -8,6 +8,7 @@ import { z } from 'zod';
 import { defineTool } from '@e2e-dev/core/lib/agent/tool';
 import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { OBSERVED_NAME_LIMIT, OBSERVED_TEXT_LIMIT, type SemanticNode } from '@e2e-dev/core/lib/engine/contract';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
@@ -623,4 +624,40 @@ describe('tool output sent to the model', () => {
       expect(rendered).toBe('2000 rows');
     } finally { project.cleanup(); }
   });
+});
+
+it.each(['app secret', 'file app'])('denies native video review before upload for a session with an %s', async reason => {
+  const fake = createFakeEngine({ video: true });
+  const project = createProject({
+    'index.html': '<h1>Private material</h1>',
+    'tests/video.e2e.ts': `import { test } from 'e2e';
+import { compareVideos } from 'e2e/experimental/video';
+import { createOpenAI } from '@ai-sdk/openai';
+import assert from 'node:assert/strict';
+
+test('private recording', { video: 'off' }, async ({ app, screen }) => {
+  await app.open();
+  await screen.startRecording();
+  const videos = await screen.stopRecording();
+  assert.equal(videos.length, 1);
+  assert.ok(videos[0].path.endsWith('.webm'));
+  const side = { videos, startMs: 0 };
+  let calls = 0;
+  const provider = createOpenAI({ apiKey: 'offline-only', fetch: async () => { calls++; throw new Error('unexpected upload'); } });
+  const native = { model: 'gpt-6.3-astra', prompt: 'Check movement.', provider, allowUnredactedUpload: true };
+  await assert.rejects(compareVideos({ reference: side, candidate: side, durationMs: 200, native }), /original single local WebM/);
+  assert.equal(calls, 0);
+});`,
+  });
+  try {
+    const app = reason === 'file app' ? { url: pathToFileURL(path.join(project.dir, 'index.html')).href } : FAKE_APP;
+    const outcome = await runExisting(project, { config: {
+      targets: [{ name: 'fake', engine: fake.engine, app }],
+      ...(reason === 'app secret' ? { secrets: { token: 'only-in-this-fixture' } } : {}),
+    } });
+    const attempt = resultByTitle(outcome, 'private recording').attempts[0]!;
+    expect(attempt.status, JSON.stringify(attempt.error)).toBe('passed');
+  } finally {
+    project.cleanup();
+  }
 });

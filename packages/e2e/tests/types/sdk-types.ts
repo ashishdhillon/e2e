@@ -5,6 +5,7 @@
  */
 
 import { z } from 'zod';
+import { compareVideos, type VideoComparison } from '../../src/experimental/video.ts';
 import { ctrf, json, junit, line, list as listReporter, markdown } from '../../src/reporters.ts';
 import {
   credentials,
@@ -199,7 +200,20 @@ declare function startExtending<const Extension extends EngineExtension>(extend:
 
 void (async () => {
   await screen.startRecording({ name: 'dialog' });
-  const [video] = await screen.stopRecording();
+  const videos = await screen.stopRecording();
+  const [video] = videos;
+  const reference = { videos, startMs: 0 };
+  const pair = { reference, candidate: reference, durationMs: 800 };
+  const compared: VideoComparison = await compareVideos({ ...pair, pixels: { binary: '/bin/e2e-video-pixels' } });
+  if (compared.source === 'native') compared.evidence satisfies string;
+  else {
+    // @ts-expect-error pixels measure differences, they cannot explain them
+    void compared.evidence;
+  }
+  // @ts-expect-error no implicit model or pixel executable
+  void compareVideos(pair);
+  // @ts-expect-error uploading requires affirmative consent
+  void compareVideos({ ...pair, native: { prompt: 'Check rotation', model: 'gpt-6.3-astra', provider: (await import('@ai-sdk/openai')).openai } });
   // A recording returns at least one video, so the first needs no undefined check.
   if ('path' in video) video.path satisfies string;
   else video.url satisfies string;

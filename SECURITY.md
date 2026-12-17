@@ -183,6 +183,12 @@ full list, integrations and reporters included, is under
 - the model endpoint owned by the AI SDK instance in your config (agent steps
   only; deterministic suites make no model calls, and cached steps replay
   without one)
+- The provider you pass to `compareVideos` from `e2e/experimental/video`, only
+  with `allowUnredactedUpload: true` and native video support. The prompt and
+  both unmasked windows leave the machine. The helper refuses file apps, hosted
+  links, edited recordings and sessions with known app secrets. It requests
+  deletion after review and throws on unconfirmed deletion. Use only synthetic
+  footage. Pixel comparison sends no video.
 - `readyUrl` probes against the app the runner starts
 - Playwright browser downloads, once, when Chromium is missing
 - GitHub Releases for [ffmpeg-static](https://github.com/eugeneware/ffmpeg-static/releases)

@@ -15,6 +15,7 @@ runner: &runner
   - '.github/scripts/agent-device.cjs'
   - 'packages/e2e/**'
   - 'packages/core/**'
+  - 'crates/e2e-video-pixels/**'
   - 'packages/dom/package.json'
   - 'packages/dom/src/testing.ts'
   - '!packages/*/tests/**'
