@@ -12,6 +12,7 @@ import { createAgentDeviceClient, ensureDaemon } from 'agent-device';
 import { ConfigurationError, defineEngine, raceAbort, type Engine, type EngineExtensionOf } from '@e2e-dev/core/engine';
 import { obj } from './objects.ts';
 import { mobileApp, validateApp } from './app.ts';
+import { attachTarget, prepareAttached } from './attach.ts';
 import type { MobileResource } from './bindings.ts';
 import type { MobileContext } from './fixtures.ts';
 import { mobileDoctor } from './doctor.ts';
@@ -77,8 +78,8 @@ export function buildEngine<Platform extends MobilePlatform>(runtime: MobileRunt
       // With no devices requested, there is no daemon to start.
       if (options.demand <= 0) return runtime.pool.prepareLocal(info);
       // An open session the target attaches to is the user's, and so is the daemon that holds it.
-      const attached = await runtime.pool.attachTarget(info.signal, info);
-      if (attached !== undefined) return runtime.pool.prepareAttached(attached, info);
+      const attached = await attachTarget(runtime, info.signal, info);
+      if (attached !== undefined) return prepareAttached(runtime, attached, info);
       await runtime.ensureDaemon(options.signal);
       return runtime.pool.prepareLocal(info);
     },

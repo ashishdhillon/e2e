@@ -9,6 +9,7 @@
 
 import { AppError } from 'agent-device';
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
+import { attachTarget } from '../../src/attach.ts';
 import type { MobileResource } from '../../src/bindings.ts';
 import { mobile } from '../../src/engine.ts';
 import { surfaceOf } from '../../src/handle.ts';
@@ -106,7 +107,7 @@ describe('naming the session', () => {
   it('ignores AGENT_DEVICE_SESSION and `session` on a device provider\'s target, as it ignores E2E_DEVICE', async () => {
     vi.stubEnv('AGENT_DEVICE_SESSION', 'mine');
     const h = harness({ device: farm, session: 'mine' });
-    expect(await h.runtime.pool.attachTarget(new AbortController().signal)).toBeUndefined();
+    expect(await attachTarget(h.runtime, new AbortController().signal)).toBeUndefined();
     expect(h.fake.methods()).not.toContain('sessions.list');
   });
 

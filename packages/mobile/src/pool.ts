@@ -20,7 +20,6 @@
 
 import { createHash, randomUUID } from 'node:crypto';
 import { hostname } from 'node:os';
-import path from 'node:path';
 import { ConfigurationError, EngineError, rejectUnknownOptions, TestError, type EngineDisposeOptions, type EngineProvisionResult } from '@e2e-dev/core/engine';
 import { obj } from './objects.ts';
 import {
@@ -33,105 +32,15 @@ import {
   type PoolPrepareInfo,
   type SlotBinding,
 } from './bindings.ts';
-import { deviceHolder, isDaemonNotRunning, isShortLivedClaim, runCommand } from './errors.ts';
+import { deviceHolder, isShortLivedClaim, runCommand } from './errors.ts';
 import type { AgentDeviceClient, MobileOptions, MobilePlatform, ClientFactory } from './options.ts';
 import { asDeviceProvider, type DeviceProvider, type RecordingDeviceProvider } from './provider.ts';
 import { bootRequest, rollback, unclosedSessions, warmSession, WarmedSessions } from './warm.ts';
 
 /** The environment variable `e2e run --device` sets: the one local device a run drives. */
 const DEVICE_VARIABLE = 'E2E_DEVICE';
-/** agent-device's own variable for the session its commands run in: a run inside one attaches to it. */
-const SESSION_VARIABLE = 'AGENT_DEVICE_SESSION';
 /** How the held-device errors point at attaching, for a device a session the user opened holds. */
 const ATTACH_HINT = 'run inside a holding session with `AGENT_DEVICE_SESSION=<name>`';
-/** Where the claims on attached sessions live: one set per process, whichever copy of this package reads it. */
-const ATTACHED_CLAIMS = Symbol.for('e2e.mobile.attachedSessions');
-
-/** The attached sessions targets and workers in this process drive, by daemon scope and address. */
-function attachedClaims(): Set<string> {
-  const store = globalThis as { [ATTACHED_CLAIMS]?: Set<string> };
-  return (store[ATTACHED_CLAIMS] ??= new Set());
-}
-
-/** Which daemon a session address belongs to, canonicalized from agent-device's env vars. */
-function daemonScope(): string {
-  const url = nonBlank(process.env['AGENT_DEVICE_DAEMON_BASE_URL']);
-  if (url !== undefined) return url.replace(/\/+$/, '');
-  const stateDir = nonBlank(process.env['AGENT_DEVICE_STATE_DIR']);
-  return stateDir === undefined ? 'local' : path.resolve(stateDir);
-}
-
-/** An open agent-device session, resolved to the address `--session` must carry. */
-interface OpenSession {
-  readonly name: string;
-  readonly address: string;
-  readonly platform: string;
-  readonly deviceId: string;
-  readonly deviceName: string;
-  readonly kind: string | undefined;
-}
-
-/** An open session resolved and checked for a target to attach to. */
-export interface AttachedSession extends OpenSession {
-  /** What the user named it by. */
-  readonly requested: string;
-}
-
-/** What else of the run an attached session is checked against. */
-interface AttachContext {
-  /** The device a launch names for itself. */
-  readonly device?: string | undefined;
-  /** Devices other targets of the run hold. */
-  readonly reservedDevices?: ReadonlySet<string> | undefined;
-  readonly targetName?: string | undefined;
-}
-
-/** The sessions the daemon `client` reaches has open, each with its device. */
-async function listSessions(client: AgentDeviceClient, signal: AbortSignal): Promise<OpenSession[]> {
-  const listed: unknown = await runCommand('session list', () => client.sessions.list(), signal);
-  if (!Array.isArray(listed)) return [];
-  return listed.flatMap((entry: unknown): OpenSession[] => {
-    if (typeof entry !== 'object' || entry === null) return [];
-    const { name, address, device } = entry as { name?: unknown; address?: unknown; device?: unknown };
-    if (typeof name !== 'string' || typeof device !== 'object' || device === null) return [];
-    const { id, name: deviceName, platform, kind } = device as { id?: unknown; name?: unknown; platform?: unknown; kind?: unknown };
-    if (typeof id !== 'string' || typeof platform !== 'string') return [];
-    return [{
-      name,
-      address: typeof address === 'string' && address !== '' ? address : name,
-      platform,
-      deviceId: id,
-      deviceName: typeof deviceName === 'string' && deviceName !== '' ? deviceName : id,
-      kind: typeof kind === 'string' ? kind : undefined,
-    }];
-  });
-}
-
-/** `"<address>" (<device>)`: how an error lists an open session. */
-function listedSession(session: OpenSession): string {
-  return `"${session.address}" (${session.deviceName})`;
-}
-
-/** The open session `requested` addresses exactly, else the one of that name; `undefined` for none, `ENGINE_FAILURE` for several of that name. */
-function matchSession(requested: string, open: readonly OpenSession[]): OpenSession | undefined {
-  const byAddress = open.find((entry) => entry.address === requested);
-  if (byAddress !== undefined) return byAddress;
-  const byName = open.filter((entry) => entry.name === requested);
-  if (byName.length > 1) {
-    throw new EngineError(
-      'ENGINE_FAILURE',
-      `${byName.length} open agent-device sessions are named "${requested}" (${byName.map(listedSession).join(', ')}); pass one by its address`,
-      { retryable: false },
-    );
-  }
-  return byName[0];
-}
-
-/** A value from the environment, trimmed; `undefined` when unset or blank. */
-function nonBlank(value: string | undefined): string | undefined {
-  const trimmed = value?.trim();
-  return trimmed === undefined || trimmed === '' ? undefined : trimmed;
-}
 
 /** A device as agent-device's inventory lists it, with the agent-device session that holds it, when one does. */
 interface ListedDevice {
@@ -425,136 +334,6 @@ export class DevicePool {
     this.local = local ? this.localSource(device) : undefined;
   }
 
-  /**
-   * The open agent-device session the target attaches to, resolved and
-   * checked, or `undefined` when the run opens sessions of its own. A
-   * non-blank `AGENT_DEVICE_SESSION` names one explicitly and fails closed
-   * when it is not open. Without it, the `session` option attaches only when
-   * an open session of that name on the target's platform exists; when none
-   * does, or no daemon is running, the option stays the prefix of the run's
-   * own sessions. Read-only: nothing here starts a daemon.
-   */
-  async attachTarget(signal: AbortSignal, context: AttachContext = {}): Promise<AttachedSession | undefined> {
-    if (this.local === undefined) return undefined;
-    const explicit = nonBlank(process.env[SESSION_VARIABLE]);
-    const requested = explicit ?? nonBlank(this.options.session);
-    if (requested === undefined) return undefined;
-    let open: OpenSession[];
-    try {
-      const listing = requested === 'e2e-inventory' ? 'e2e-session-list' : 'e2e-inventory';
-      open = await listSessions(this.createClient(listing), signal);
-    } catch (cause) {
-      if (explicit === undefined && !signal.aborted && isDaemonNotRunning(cause)) return undefined;
-      throw cause;
-    }
-    const matched = matchSession(requested, open);
-    if (matched === undefined) {
-      if (explicit === undefined) return undefined;
-      const { platform } = this.options;
-      const candidates = open.filter((entry) => entry.platform === platform && !isOwnedShape(entry.address));
-      const listed = candidates.length === 0 ? `no ${platform} session is open` : `open ${platform} sessions: ${candidates.map(listedSession).join(', ')}`;
-      throw new EngineError(
-        'ENGINE_FAILURE',
-        `agent-device session "${requested}" (AGENT_DEVICE_SESSION) is not open (${listed}); open it first (\`npx agent-device open <app> --session ${requested}\`), or unset AGENT_DEVICE_SESSION`,
-        { retryable: false },
-      );
-    }
-    // Under the `session` option, a same-named session on the other platform is not ours: keep using `session` as a prefix.
-    if (explicit === undefined && matched.platform !== this.options.platform) return undefined;
-    return this.checkAttached(requested, matched, context);
-  }
-
-  /**
-   * The open session `matched` checked before anything boots: not one an e2e
-   * run opened for itself, on the target's platform, on the device
-   * `E2E_DEVICE` or a launch names (when either does), and not on a device
-   * another target of the run holds.
-   */
-  private checkAttached(requested: string, matched: OpenSession, context: AttachContext): AttachedSession {
-    const { platform } = this.options;
-    if ([matched.address, matched.name].some(isOwnedShape)) {
-      throw new ConfigurationError('INVALID_CONFIG', `cannot attach to "${matched.address}" because it is a session an e2e run opened for itself; name a session you opened`);
-    }
-    if (matched.platform !== platform) {
-      const target = context.targetName === undefined ? `this ${platform} target` : `target "${context.targetName}" (${platform})`;
-      throw new ConfigurationError(
-        'INVALID_CONFIG',
-        `agent-device session "${requested}" runs on ${matched.deviceName}, an ${matched.platform} device, but ${target} drives ${platform}; pick an ${matched.platform} target with --target, or attach an ${platform} session`,
-      );
-    }
-    const pinned = context.device ?? nonBlank(process.env[DEVICE_VARIABLE]);
-    if (pinned !== undefined && pinned.toLowerCase() !== matched.deviceId.toLowerCase() && pinned.toLowerCase() !== matched.deviceName.toLowerCase()) {
-      const source = context.device === undefined ? 'E2E_DEVICE (e2e run --device) names' : 'the launch names';
-      throw new ConfigurationError(
-        'INVALID_CONFIG',
-        `agent-device session "${requested}" runs on ${matched.deviceName} (${matched.deviceId}), but ${source} device "${pinned}"; drop one of the two`,
-      );
-    }
-    if (context.reservedDevices?.has(reservationId(platform, matched.deviceId))) {
-      throw new ConfigurationError(
-        'UNSUPPORTED_CAPABILITY',
-        `agent-device session "${requested}" runs on ${matched.deviceName}, which already runs another target in this run; run one target with --target`,
-      );
-    }
-    return { ...matched, requested };
-  }
-
-  /** Whether an attached session at `address` is already claimed in this process. */
-  isClaimed(address: string): boolean {
-    return attachedClaims().has(`${daemonScope()}\0${address}`);
-  }
-
-  /**
-   * Claims an attached session for one target or worker in this process;
-   * `UNSUPPORTED_CAPABILITY` when another already drives it. The claim lives
-   * on `globalThis`, so every copy of this package loaded in the process
-   * shares it. The returned release only drops the claim: the session stays
-   * open.
-   */
-  claimAttached(address: string, label = address): () => void {
-    const claims = attachedClaims();
-    const key = `${daemonScope()}\0${address}`;
-    if (claims.has(key)) {
-      throw new ConfigurationError(
-        'UNSUPPORTED_CAPABILITY',
-        `agent-device session "${label}" is already driven by another active mobile target or session in this process`,
-      );
-    }
-    claims.add(key);
-    let held = true;
-    return () => {
-      if (held) claims.delete(key);
-      held = false;
-    };
-  }
-
-  /**
-   * The resource of the one worker that drives an attached session: its
-   * device by id and name, the session by the address it resolved to, and
-   * `attached`, so no surface boots under it or closes it.
-   */
-  attachedResource(found: AttachedSession, info: { readonly runId: string; readonly targetName?: string | undefined; readonly device?: string | undefined }): MobileResource {
-    const binding = obj({ deviceId: found.deviceId, device: info.device ?? found.deviceName, session: found.address, attached: true as const });
-    return { binding, session: found.address, runId: info.runId, targetName: info.targetName ?? 'unprepared' };
-  }
-
-  /**
-   * One worker on an attached session's device, whatever the run asked for.
-   * Nothing boots, no runner is prepared, and nothing in the session changes:
-   * it is the user's before the run and after. `dispose` only drops the
-   * in-process claim, so the run's end leaves the session open.
-   */
-  prepareAttached(found: AttachedSession, info: PoolPrepareInfo): EngineProvisionResult<MobileResource> {
-    info.log(`running inside agent-device session "${found.requested}" on ${found.deviceName}: one worker${info.slots > 1 ? ` (${info.slots} asked)` : ''}, and the session stays open when the run ends`);
-    const release = this.claimAttached(found.address, found.requested);
-    return {
-      resources: [this.attachedResource(found, info)],
-      reservedResources: [...this.reservations([found.deviceId])],
-      limit: 1,
-      dispose: async () => release(),
-    };
-  }
-
   /** Whether the pool drives devices on this machine's own daemon, rather than a provider's leases. */
   get drivesLocalDevices(): boolean {
     return this.local !== undefined;
@@ -637,7 +416,8 @@ export class DevicePool {
   }
 
   private get prefix(): string {
-    return nonBlank(this.options.session) ?? 'e2e';
+    const trimmed = this.options.session?.trim();
+    return trimmed === undefined || trimmed === '' ? 'e2e' : trimmed;
   }
 
   /**
@@ -936,7 +716,7 @@ function sessionOwner(session: string, prefix: string): SessionOwner | undefined
 const ANY_OWNED = /^.+-h[0-9a-f]{6}-p[1-9]\d*(?:-[A-Za-z0-9._]+-t[0-9a-f]{8}-\d+(?:-ctx-[0-9a-f]{8})?|-(?:boot|ctx)-[0-9a-f]{8})$/;
 
 /** Whether `session` is named the way an e2e run names its own sessions, under any prefix. */
-function isOwnedShape(session: string): boolean {
+export function isOwnedShape(session: string): boolean {
   return ANY_OWNED.test(session);
 }
 

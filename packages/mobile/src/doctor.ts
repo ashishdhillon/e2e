@@ -13,7 +13,8 @@ import { runCommand } from './errors.ts';
 import type { AgentDeviceClient, MobileOptions } from './options.ts';
 import { deviceSelection, type SlotBinding } from './bindings.ts';
 import { parsePlistDict } from './plist.ts';
-import { bindConfiguredDevices, isDeviceList, listDevices, type AttachedSession } from './pool.ts';
+import { attachTarget, type AttachedSession } from './attach.ts';
+import { bindConfiguredDevices, isDeviceList, listDevices } from './pool.ts';
 import type { MobileRuntime } from './worker.ts';
 import type { DeviceProvider } from './provider.ts';
 
@@ -47,13 +48,13 @@ export interface DoctorInfo {
  * on its device, and the daemon that holds it is left alone.
  */
 export async function mobileDoctor(runtime: MobileRuntime, info: DoctorInfo): Promise<readonly EngineDoctorCheck[]> {
-  const { options, createClient, pool } = runtime;
+  const { options, createClient } = runtime;
   const { device } = options;
   const devices = device === undefined ? [undefined] : typeof device === 'string' ? [device] : isDeviceList(device) ? device : undefined;
   if (devices === undefined) return [{ id: 'device', status: 'skip', message: `devices and the build come from the "${(device as DeviceProvider).name}" provider` }];
   let found: AttachedSession | undefined;
   try {
-    found = await pool.attachTarget(info.signal);
+    found = await attachTarget(runtime, info.signal);
   } catch (cause) {
     if (info.signal.aborted) throw cause;
     const build = await buildCheck(options, info, async () => 'unknown');

@@ -6,6 +6,7 @@
 import { randomUUID } from 'node:crypto';
 import { EngineError, raceAbort, revocableHandle, type EngineDisposeOptions, type EngineLaunchOptions, type EngineStartOptions, type EngineRuntime } from '@e2e-dev/core/engine';
 import { mobileApp, type MobileAppDeclaration } from './app.ts';
+import { attachedResource, attachTarget, claimAttached, isClaimed } from './attach.ts';
 import { deviceKey, reservationId, type MobileResource } from './bindings.ts';
 import type { MobileExtension } from './engine.ts';
 import { deviceHolder } from './errors.ts';
@@ -95,11 +96,11 @@ export async function startWorker(runtime: MobileRuntime, options: EngineStartOp
   if (resource === undefined) {
     if (runtime.pool.drivesLocalDevices) {
       const reservedDevices = runtime.pool.reservations(await getReservedResources?.(signal));
-      const attached = await runtime.pool.attachTarget(signal, { reservedDevices });
+      const attached = await attachTarget(runtime, signal, { reservedDevices });
       if (attached !== undefined) {
         notice(`running inside agent-device session "${attached.requested}" on ${attached.deviceName}, which stays open when this worker ends`);
-        releaseClaim = runtime.pool.claimAttached(attached.address, attached.requested);
-        resource = runtime.pool.attachedResource(attached, { runId: randomUUID() });
+        releaseClaim = claimAttached(attached.address, attached.requested);
+        resource = attachedResource(attached, { runId: randomUUID() });
       } else {
         await runtime.ensureDaemon(signal);
       }
@@ -107,7 +108,7 @@ export async function startWorker(runtime: MobileRuntime, options: EngineStartOp
     if (resource === undefined) return startUnprepared(runtime, app, projectRoot, signal, notice, getReservedResources);
   } else if (resource.binding.attached === true) {
     // Forked worker processes do not inherit the runner process's claim set, so claim here if needed.
-    if (!runtime.pool.isClaimed(resource.session)) releaseClaim = runtime.pool.claimAttached(resource.session, resource.session);
+    if (!isClaimed(resource.session)) releaseClaim = claimAttached(resource.session, resource.session);
   } else if (isLocal(resource.binding)) {
     // A provider's lease brings its own daemon; an attached session's daemon is the user's.
     await runtime.ensureDaemon(signal);
