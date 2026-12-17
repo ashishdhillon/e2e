@@ -1,7 +1,8 @@
 /** A `check()` or `uncheck()` whose change closes its own popup tab, through the public `launch(web())` API. */
 import { execFileSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import { createServer } from 'node:http';
+import path from 'node:path';
 import { firefox, webkit } from 'playwright-core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { launch, prepare, type PreparedEngine } from '@e2e-dev/core';
@@ -245,12 +246,15 @@ describe('a browser that goes away while a check waits for its box', () => {
 });
 
 describe.each(BROWSERS.filter(({ name }) => name !== 'chromium'))('a $name browser that goes away while a check waits for its box', ({ name, installed }) => {
-  // The directory Playwright installed the browser's build in, such as `webkit-2191`, which its processes run from.
-  const build = (name === 'firefox' ? firefox : webkit).executablePath().split('/ms-playwright/')[1]?.split('/')[0];
+  // The directory the browser's processes run from, wherever Playwright installed the browser. WebKit's launch script
+  // runs it from the directory with links resolved.
+  const directory = path.dirname((name === 'firefox' ? firefox : webkit).executablePath());
+  const homes = existsSync(directory) ? [directory, realpathSync(directory)] : [directory];
+  let killed = 0;
   const server = createServer((request, response) => {
-    // The box's click asks for the browser to go, as a crash takes it: the processes of the build under this test's
+    // The box's click asks for the browser to go, as a crash takes it: the processes of the browser under this test's
     // own process are killed.
-    if (request.url === '/gone' && build !== undefined) {
+    if (request.url === '/gone') {
       const rows = execFileSync('ps', ['-axo', 'pid=,ppid=,command=']).toString().split('\n').map((row) => /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(row)).filter((row) => row !== null);
       const ours = new Set([process.pid]);
       for (let grown = true; grown;) {
@@ -263,7 +267,10 @@ describe.each(BROWSERS.filter(({ name }) => name !== 'chromium'))('a $name brows
         }
       }
       for (const [, pid, , command] of rows) {
-        if (ours.has(Number(pid)) && command?.includes(build) === true) process.kill(Number(pid), 'SIGKILL');
+        if (ours.has(Number(pid)) && homes.some((home) => command?.startsWith(home) === true)) {
+          process.kill(Number(pid), 'SIGKILL');
+          killed += 1;
+        }
       }
     }
     response.writeHead(200, { 'content-type': 'text/html' });
@@ -284,7 +291,8 @@ describe.each(BROWSERS.filter(({ name }) => name !== 'chromium'))('a $name brows
     await new Promise<void>((resolve) => server.close(() => resolve()));
   });
 
-  it.skipIf(!installed)('fails a check with the error of the lost browser, not as a box that did not change', async () => {
+  // The browser's processes are found with `ps`, which Windows does not have.
+  it.skipIf(!installed || process.platform === 'win32')('fails a check with the error of the lost browser, not as a box that did not change', async () => {
     await using session = await launch(prepared);
     await session.screen.navigate('/');
     // The browser can go while the click is sent or while the box is read next: either call fails as Playwright's.
@@ -292,5 +300,6 @@ describe.each(BROWSERS.filter(({ name }) => name !== 'chromium'))('a $name brows
       code: 'ENGINE_FAILURE',
       message: expect.stringContaining('Target page, context or browser has been closed'),
     });
+    expect(killed).toBeGreaterThan(0);
   }, 60_000);
 });
