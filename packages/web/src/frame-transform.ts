@@ -5,8 +5,8 @@
  * somewhere its boxes do not say until they are drawn the same way.
  */
 
-import { randomUUID } from 'node:crypto';
-import type { CDPSession, ElementHandle, Frame } from 'playwright-core';
+import type { ElementHandle } from 'playwright-core';
+import type { SemanticNode } from '@e2e-dev/core/engine';
 import type { FrameChild } from '@e2e-dev/dom';
 
 /** How much a frame is drawn enlarged or shrunk along each axis: never mirrored. */
@@ -22,12 +22,9 @@ interface Rect {
   readonly height: number;
 }
 
-interface Size {
+interface FrameRead {
   readonly width: number;
   readonly height: number;
-}
-
-interface FrameRead extends Size {
   /** The frame's scale when CSS alone says it, else null. */
   readonly scale: FrameScale | null;
 }
@@ -38,11 +35,9 @@ interface FrameRead extends Size {
  * transform only scale it up or down and move it in the plane; null when
  * one does anything else (turns, mirrors, skews, or moves along z, or
  * follows a motion path), which only the browser's drawing can place.
- * Keeps the frame on its window under `key` when given, for the protocol
- * to find. Sent to the page as source text: self-contained.
+ * Sent to the page as source text: self-contained.
  */
-function readFrame(frame: Element, key: string | null): FrameRead {
-  if (key !== null) Reflect.set(globalThis, key, frame);
+export function readFrame(frame: Element): FrameRead {
   // A computed value's components, split at the spaces outside parentheses: `calc(10% + 2px) 3px` is two.
   const components = (value: string): string[] => {
     const found: string[] = [];
@@ -105,98 +100,18 @@ function readFrame(frame: Element, key: string | null): FrameRead {
 }
 
 /** `drawn` against `laid`, as `readFrame` compares them. */
-function drawnRatio(drawn: number, laid: number): number {
+export function drawnRatio(drawn: number, laid: number): number {
   return laid > 0 && Math.abs(drawn - laid) >= 0.01 ? drawn / laid : 1;
 }
 
 /**
- * The protocol session that draws `frame`'s document, and the frame whose
- * viewport its coordinates start at: the page's main frame, or the
- * out-of-process frame that holds `frame`.
- */
-async function sessionOf(frame: Frame): Promise<{ session: CDPSession; root: Frame }> {
-  const context = frame.page().context();
-  for (let each = frame; ; ) {
-    const parent = each.parentFrame();
-    if (parent === null) return { session: await context.newCDPSession(frame.page()), root: each };
-    // Playwright opens a session on an out-of-process frame only and refuses one on a frame its parent's process
-    // draws, so a refusal means the parent's session draws this frame too.
-    const own = await context.newCDPSession(each).catch(() => undefined);
-    if (own !== undefined) return { session: own, root: each };
-    each = parent;
-  }
-}
-
-/**
- * How the browser draws the iframe `element`, in `session`'s coordinates,
- * against its laid-out border box: null when it is not drawn as one upright
- * rectangle. The protocol knows no Playwright handle, so the element is kept
- * on its window and read back in the document `session` draws it in.
- */
-async function drawnSize(session: CDPSession, element: ElementHandle): Promise<{ drawn: Size; laid: Size } | null> {
-  const key = `e2e.frame.${randomUUID()}`;
-  const laid = await element.evaluate(readFrame, key);
-  try {
-    // Every document `session` draws has its main world among these, and only the element's document keeps it under `key`.
-    const contexts: number[] = [];
-    const created = ({ context }: { context: { id: number; auxData?: Record<string, unknown> } }): void => {
-      if (context.auxData?.['isDefault'] === true) contexts.push(context.id);
-    };
-    // The session lists the contexts it has only when `Runtime` is turned on, so it is turned off again for the next read
-    // to list them afresh, including those a navigation made since.
-    session.on('Runtime.executionContextCreated', created);
-    await session.send('Runtime.enable');
-    session.off('Runtime.executionContextCreated', created);
-    await session.send('Runtime.disable');
-    const found = await Promise.all(contexts.map(async (contextId) => {
-      // A context whose document went away since it was listed holds nothing.
-      const evaluated = await session.send('Runtime.evaluate', { expression: `globalThis[${JSON.stringify(key)}]`, contextId }).catch(() => undefined);
-      return evaluated?.result.subtype === 'node' ? evaluated.result.objectId : undefined;
-    }));
-    const objectId = found.find((each) => each !== undefined);
-    if (objectId === undefined) return null;
-    // An element the browser draws no box for has no quads to give, and is placed nowhere like a frame not drawn upright.
-    const quads = await session.send('DOM.getContentQuads', { objectId }).then((answer) => answer.quads, () => []);
-    if (quads.length !== 1) return null;
-    // The corners start at the element's own top left and go clockwise as laid out, so a turn or a mirror moves them.
-    const [x1 = Number.NaN, y1 = Number.NaN, x2 = Number.NaN, y2 = Number.NaN, x3 = Number.NaN, y3 = Number.NaN, x4 = Number.NaN, y4 = Number.NaN] = quads[0] ?? [];
-    const near = (value: number): boolean => Math.abs(value) < 0.01;
-    const upright = near(y2 - y1) && near(x4 - x1) && near(x3 - x2 - x4 + x1) && near(y3 - y2 - y4 + y1) && x2 > x1 && y4 > y1;
-    return upright ? { drawn: { width: x2 - x1, height: y4 - y1 }, laid } : null;
-  } finally {
-    await element.evaluate((_, name) => Reflect.deleteProperty(globalThis, name), key);
-  }
-}
-
-/**
  * How much the iframe `element` is drawn enlarged or shrunk along each axis
- * in its document's viewport; null when it is drawn turned, mirrored,
- * skewed, or tilted, so no scale of its boxes says where its document shows.
- * CSS says it for a frame that only plain scales and moves place. For any
- * other, Chromium is asked where it draws the frame's corners; Firefox and
- * WebKit tell a page no such thing, so there it is null.
+ * in its document's viewport, when CSS alone says it: null for a frame drawn
+ * any other way. Firefox and WebKit tell a page nothing of how they draw a
+ * frame, so a frame only their drawing places is placed nowhere.
  */
 export async function frameScale(element: ElementHandle): Promise<FrameScale | null> {
-  const { scale } = await element.evaluate(readFrame, null);
-  if (scale !== null) return scale;
-  const frame = await element.ownerFrame();
-  if (frame === null || frame.page().context().browser()?.browserType().name() !== 'chromium') return null;
-  const { session, root } = await sessionOf(frame);
-  try {
-    const own = await drawnSize(session, element);
-    if (own === null) return null;
-    // The session's coordinates start at its root frame: a document drawn inside it is drawn at its own frame's scale.
-    let around: FrameScale = { x: 1, y: 1 };
-    if (frame !== root) {
-      const owner = await frame.frameElement();
-      const outer = await drawnSize(session, owner).finally(() => owner.dispose());
-      if (outer === null) return null;
-      around = { x: outer.drawn.width / outer.laid.width, y: outer.drawn.height / outer.laid.height };
-    }
-    return { x: drawnRatio(own.drawn.width / around.x, own.laid.width), y: drawnRatio(own.drawn.height / around.y, own.laid.height) };
-  } finally {
-    await session.detach();
-  }
+  return (await element.evaluate(readFrame)).scale;
 }
 
 /** `rect` as a frame drawn at `scale` shows it, from the frame's content box. */
@@ -222,4 +137,10 @@ export function scaledChild(child: FrameChild, scale: FrameScale): FrameChild {
     };
   };
   return { tree: place(child.tree), inset: scaleRect(child.inset, scale) };
+}
+
+/** The tree with no boxes: a document drawn where no box placed through its frame's layout, or a scale of it, says. */
+export function withoutBoxes(node: SemanticNode): SemanticNode {
+  const { rect: _rect, origin: _origin, children, ...rest } = node;
+  return { ...rest, ...(children === undefined ? {} : { children: children.map(withoutBoxes) }) };
 }

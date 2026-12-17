@@ -22,14 +22,8 @@ import { CaptureScope } from './capture-scope.ts';
 import { checkReaderPage, readDocument } from './document-reader.ts';
 import { ElementList } from './element-list.ts';
 import { hasReadableDocument } from './frame-document.ts';
-import { frameScale, scaledChild } from './frame-transform.ts';
+import { frameScale, scaledChild, withoutBoxes } from './frame-transform.ts';
 import type { ListedTarget } from './refs.ts';
-
-/** The tree with no boxes: a document drawn where no box placed through its frame's layout, or a scale of it, says. */
-function withoutBoxes(node: SemanticNode): SemanticNode {
-  const { rect: _rect, origin: _origin, children, ...rest } = node;
-  return { ...rest, ...(children === undefined ? {} : { children: children.map(withoutBoxes) }) };
-}
 
 /**
  * The id of every observation's root: the main document's element under one

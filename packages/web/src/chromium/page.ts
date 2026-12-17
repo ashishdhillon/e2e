@@ -10,6 +10,7 @@ import type { Protocol } from 'devtools-protocol';
 import { callAborted, EngineError, raceAbort, sleep, TestError, withTimeout } from '@e2e-dev/core/engine';
 import { READER_INIT_SCRIPTS, REGISTRY_KEY, unreachableReason } from '@e2e-dev/dom';
 import type { ClockCall } from '../clock.ts';
+import { drawnRatio, readFrame, type FrameScale } from '../frame-transform.ts';
 import type { WebMedia } from '../media.ts';
 import { invalidState } from '../support.ts';
 import { ProtocolError, type Connection, type Session } from './cdp/connection.ts';
@@ -232,6 +233,9 @@ const FRAME_BOX = `function (x, y, hitTest, scrollAlign) {
   const { point, box, animated } = measured;
   return { ...point, hit: hitTest ? checkHit(point) : true, box, animated };
 }`;
+
+/** Page-side: `readFrame` on the iframe a handle names. */
+const READ_FRAME = `function () { return (${readFrame.toString()})(this); }`;
 
 /** One frame of the page, in its own document or an out-of-process one. */
 export interface CdpFrame {
@@ -1190,6 +1194,54 @@ export class CdpPage {
     }
     if (frame.frameId !== this.mainFrameId) return undefined;
     return { x: at.x - start.x, y: at.y - start.y, hit, boxes, animated, ancestorFrameIds };
+  }
+
+  /**
+   * How much the iframe holding `frameId` draws its document enlarged or
+   * shrunk along each axis in the viewport of the document around it; null
+   * when it draws it turned, mirrored, skewed, or tilted, so no scale of the
+   * document's boxes says where it shows. CSS says it for a frame that only
+   * plain scales and moves place. For any other, the session that draws the
+   * document around the frame is asked where it draws the frame's corners.
+   */
+  async frameScale(frameId: string): Promise<FrameScale | null> {
+    const frame = this.live(frameId);
+    if (frame.parentId === undefined) return { x: 1, y: 1 };
+    const parent = this.live(frame.parentId);
+    const objectGroup = newObjectGroup();
+    // The iframe holding `child` in `holder`'s document, as laid out, and as `holder`'s session draws it: null when that
+    // is not one upright rectangle.
+    const ownerOf = async (child: FrameState, holder: FrameState, drawn: boolean) => {
+      const { backendNodeId } = await holder.session.send('DOM.getFrameOwner', { frameId: child.frameId });
+      const owner = await this.resolveBackendNode(holder.frameId, backendNodeId, objectGroup);
+      const laid = await this.callOn<ReturnType<typeof readFrame>>(holder.frameId, owner, READ_FRAME);
+      if (!drawn && laid.scale !== null) return { laid, drawn: null };
+      // An element the browser draws no box for has no quads to give, and is placed nowhere like a frame not drawn upright.
+      const quads = await holder.session.send('DOM.getContentQuads', { backendNodeId }).then((answer) => answer.quads, () => []);
+      if (quads.length !== 1) return { laid, drawn: null };
+      // The corners start at the element's own top left and go clockwise as laid out, so a turn or a mirror moves them.
+      const [x1 = Number.NaN, y1 = Number.NaN, x2 = Number.NaN, y2 = Number.NaN, x3 = Number.NaN, y3 = Number.NaN, x4 = Number.NaN, y4 = Number.NaN] = quads[0] ?? [];
+      const near = (value: number): boolean => Math.abs(value) < 0.01;
+      const upright = near(y2 - y1) && near(x4 - x1) && near(x3 - x2 - x4 + x1) && near(y3 - y2 - y4 + y1) && x2 > x1 && y4 > y1;
+      return { laid, drawn: upright ? { width: x2 - x1, height: y4 - y1 } : null };
+    };
+    try {
+      const own = await ownerOf(frame, parent, false);
+      if (own.laid.scale !== null) return own.laid.scale;
+      if (own.drawn === null) return null;
+      // The session's coordinates start at its root frame: a document drawn inside it is drawn at its own frame's scale.
+      let around: FrameScale = { x: 1, y: 1 };
+      const grandparent = parent.parentId === undefined ? undefined : this.live(parent.parentId);
+      if (grandparent !== undefined && grandparent.session === parent.session) {
+        const outer = await ownerOf(parent, grandparent, true);
+        if (outer.drawn === null) return null;
+        around = { x: outer.drawn.width / outer.laid.width, y: outer.drawn.height / outer.laid.height };
+      }
+      return { x: drawnRatio(own.drawn.width / around.x, own.laid.width), y: drawnRatio(own.drawn.height / around.y, own.laid.height) };
+    } finally {
+      this.releaseGroup(parent.frameId, objectGroup);
+      if (parent.parentId !== undefined) this.releaseGroup(parent.parentId, objectGroup);
+    }
   }
 
   // --- navigation ---
