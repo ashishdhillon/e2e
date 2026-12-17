@@ -4,7 +4,7 @@ import { createServer } from 'node:http';
 import { firefox, webkit } from 'playwright-core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { launch, prepare, type PreparedEngine } from '@e2e-dev/core';
-import type { SemanticNode } from '@e2e-dev/core/engine';
+import type { LocatorExpression, SemanticNode } from '@e2e-dev/core/engine';
 import { web, type BrowserName } from '../../src/index.ts';
 import { closeRemoteChrome, launchRemoteChrome, type RemoteChrome } from '../helpers/cdp-host.ts';
 import { appAt, call, openHandle, startWorker } from '../helpers/harness.ts';
@@ -257,6 +257,23 @@ describe('an iframe a CSS transform draws', () => {
           '/turned': undefined,
           '/in-form': { x: 50, y: 50, width: 100, height: 40 },
         });
+      } finally {
+        await opened.close();
+        await worker.dispose({ signal: AbortSignal.timeout(30_000) });
+      }
+    }, 60_000);
+
+    it.skipIf(!installed)('locates an element the agent saw in a scaled frame at the box the agent saw', async () => {
+      const { worker } = await startWorker(web({ browser: name }), { app: appAt(url) });
+      const opened = await openHandle(worker);
+      try {
+        await opened.handle.navigate({ url: `${url}/scaled` }, call());
+        await expect.poll(async () => named((await opened.handle.observe({}, call())).root, 'Left')).toBeDefined();
+        const seen = named((await opened.handle.observe({}, call())).root, 'Left')!;
+        const left: LocatorExpression = { kind: 'query', query: { kind: 'role', value: { kind: 'string', value: 'button', exact: true }, name: { kind: 'string', value: 'Left', exact: true } } };
+        const [located] = await opened.handle.locate({ kind: 'custom', type: 'observedTarget', value: [seen.ref.id, ...seen.framePath!], source: left }, call());
+        expect(seen.rect).toEqual({ x: 50, y: 50, width: 200, height: 80 });
+        expect(located!.rect).toEqual(seen.rect);
       } finally {
         await opened.close();
         await worker.dispose({ signal: AbortSignal.timeout(30_000) });

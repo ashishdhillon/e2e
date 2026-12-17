@@ -85,7 +85,7 @@ import { installReaderScripts } from './document-scripts.ts';
 import { scrollToEdge } from './scroll-to.ts';
 import type { WebMedia } from './media.ts';
 import { applyClockCall, readClockNow, type ClockCall } from './clock.ts';
-import { locatedNode, prefersBase64Transfer, readSemanticsFunction, SECURE_FIELD_SELECTOR, type FrameInset, type LocatedFrame, type RawNodeData } from '@e2e-dev/dom';
+import { locatedNode, prefersBase64Transfer, readSemanticsFunction, SECURE_FIELD_SELECTOR, type LocatedFrame, type RawNodeData } from '@e2e-dev/dom';
 import { readSelector, takeReadsFunction } from './read-selector.ts';
 import { httpCredentials, installConfiguredHeaders, configuredHeadersFor } from './protected-app.ts';
 import { RefRegistry } from './refs.ts';
@@ -125,18 +125,6 @@ type FrameBox = NonNullable<LocatedFrame>['ancestors'][number];
 
 type RoutePredicate = (url: URL) => boolean;
 type RouteHandler = (route: Route) => Promise<void>;
-
-type FrameInsetOptions = {
-  testIdAttribute: string;
-  secureFieldSelector: string;
-  mode: { kind: 'frameInset' };
-};
-
-/** The two reads common to a live frame locator and a pinned frame element. */
-interface MeasurableFrame {
-  boundingBox(): ReturnType<Locator['boundingBox']>;
-  evaluate(read: (element: Element, options: FrameInsetOptions) => FrameInset, options: FrameInsetOptions): Promise<FrameInset>;
-}
 
 interface StoredRoute {
   readonly predicate: RoutePredicate;
@@ -840,7 +828,7 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
     tab: TabTarget,
     expression: LocatorExpression,
     currentOperation: EngineCall,
-    observed?: { target: ElementHandle<Element>; box: LocatedFrame; hidden: boolean },
+    observed?: { target: ElementHandle<Element>; box: LocatedFrame; scale?: FrameScale; hidden: boolean },
   ): Promise<readonly SemanticNode[]> {
     const { refs, page } = tab;
     const frame = observed ?? await this.frameOf(page, expression);
@@ -1122,7 +1110,7 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
   }
 
   /** Clip the inner viewport to each enclosing frame, including pinned probe frames. */
-  private async frameGeometry(elements: readonly MeasurableFrame[], hidden: boolean): Promise<{ box: LocatedFrame; hidden: boolean }> {
+  private async frameGeometry(elements: readonly (Locator | ElementHandle<Element>)[], hidden: boolean): Promise<{ box: LocatedFrame; scale?: FrameScale; hidden: boolean }> {
     if (elements.length === 0) return { box: undefined, hidden };
     try {
       // Each frame is placed from its box in its own document, carried into the top viewport by the frames above it:
@@ -1134,7 +1122,7 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
       for (const each of elements) {
         // A frame with no box shows nothing of the frames inside it.
         if ((await each.boundingBox()) === null) return { box: null, hidden };
-        const handle = await each.elementHandle();
+        const handle: ElementHandle<Element> = 'elementHandle' in each ? await each.elementHandle() : each;
         try {
           const own = await frameScale(handle);
           if (own === null) return { box: null, hidden };
@@ -1152,7 +1140,8 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
           origin = { x: border.x + inset.x, y: border.y + inset.y };
           boxes.push({ border, inset });
         } finally {
-          await handle.dispose();
+          // A pinned frame element belongs to the observation that holds it: only a handle taken here is let go.
+          if (handle !== each) await handle.dispose();
         }
       }
       const innermost = boxes.at(-1);
