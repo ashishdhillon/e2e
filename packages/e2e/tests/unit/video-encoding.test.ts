@@ -22,7 +22,7 @@ it.skipIf(!supported).each([120, 119])('omits out-of-window chapters and encodes
     const file = path.join(dir, 'recording.webm');
     const title = 'outside-the-window';
     execFileSync(ffmpeg, [
-      '-v', 'error', '-f', 'lavfi', '-i', `testsrc=size=200x${height}:rate=25:duration=1,format=yuv420p`,
+      '-v', 'error', '-f', 'lavfi', '-i', `testsrc=size=200x${height}:rate=25:duration=1,format=yuv420p,lutyuv=y=235:u=128:v=128`,
       '-f', 'ffmetadata', '-i', 'pipe:0', '-map', '0:v', '-map_chapters', '1',
       '-c:v', 'libvpx-vp9', '-speed', '8', '-threads', '1', file,
     ], { input: `;FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=620\nEND=800\ntitle=${title}\n` });
@@ -35,6 +35,13 @@ it.skipIf(!supported).each([120, 119])('omits out-of-window chapters and encodes
     const clip = await preparePair(side, side, 200, true);
     expect(clip.includes(title)).toBe(false);
     expect(inspect(clip)).toMatchObject({ streams: [{ width: 400, height: 120, nb_read_frames: '5' }], chapters: [] });
+    // Check the white source rows on both sides. Correct dimensions alone can hide a lost row.
+    const gray = execFileSync(ffmpeg, [
+      '-v', 'error', '-i', 'pipe:0', '-frames:v', '1', '-pix_fmt', 'gray', '-f', 'rawvideo', 'pipe:1',
+    ], { input: clip });
+    expect(gray).toHaveLength(400 * 120);
+    expect(gray.subarray(0, 400 * height).every(pixel => pixel > 220)).toBe(true);
+    if (height === 119) expect(gray.subarray(400 * height).every(pixel => pixel < 30)).toBe(true);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

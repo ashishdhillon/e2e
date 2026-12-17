@@ -97,9 +97,9 @@ export async function preparePair(reference: VideoWindow, candidate: VideoWindow
   const filter = [left, right].map((side, i) =>
     `[${i}:v]setpts=PTS-${side.start / 1000}/TB,fps=25:start_time=0:round=up,trim=end_frame=${count},setsar=1${native ? '' : ',scale=200:120:flags=area'}[v${i}]`,
   );
-  // Two equal widths sum to an even width. YUV 4:2:0 also needs an even height.
-  const stack = native ? 'hstack=shortest=1,pad=iw:ceil(ih/2)*2' : 'vstack=shortest=1';
-  filter.push(`[v0][v1]${stack}[pair]`);
+  // In 4:2:0, pad rounds an odd source height down and paints over the last row.
+  const padding = native && left.height % 2 === 1 ? ',format=yuv444p,pad=iw:ih+1' : '';
+  filter.push(`[v0][v1]${native ? 'hstack' : 'vstack'}=shortest=1${padding}[pair]`);
   // At 10 seconds, 24 Mbit/s plus a 12 Mbit buffer leaves room for the MP4 container under 36 MB.
   const format = native
     ? [
