@@ -391,7 +391,7 @@ function requestInit(api: string, method: string, url: URL, options: APIRequestO
       `request: header "${acceptEncodingName}" cannot be combined with "range"; fetch appends identity to accept-encoding on range requests`,
     );
   }
-  const body = requestBody(options, headers);
+  let body = requestBody(options, headers);
   if (body !== undefined && (method === 'GET' || method === 'HEAD')) {
     throw new TestError('INVALID_ARGUMENT', `request: a ${method} request takes no body`);
   }
@@ -408,6 +408,7 @@ function requestInit(api: string, method: string, url: URL, options: APIRequestO
     }
     if (init.duplex !== 'half') throw new TestError('INVALID_ARGUMENT', 'request: a streamed body requires duplex: "half"');
     if (init.keepalive) throw new TestError('INVALID_ARGUMENT', 'request: keepalive cannot be used with a streamed body');
+    body = guardedUpload(body);
   }
   // Node and Bun accept async iterables, which the DOM's BodyInit omits.
   if (body !== undefined) init.body = body as BodyInit;
@@ -459,6 +460,19 @@ function requestRedirect(redirect: unknown): RequestRedirect | undefined {
 
 type UploadStream = ReadableStream<Uint8Array | string> | AsyncIterable<Uint8Array | string>;
 type SentBody = string | FormData | Blob | Uint8Array<ArrayBuffer> | UploadStream;
+
+/**
+ * A server can respond while Fetch is still reading the upload. An iterator
+ * failure then rejects a response read, outside the request step. Keep its
+ * private text out of both errors and their cause chains.
+ */
+async function* guardedUpload(body: UploadStream) {
+  try {
+    yield* body;
+  } catch {
+    throw new Error('upload stream failed');
+  }
+}
 
 /** Detect a streaming source without opening the iterator or locking the stream. */
 function isUploadStream(body: unknown): body is UploadStream {

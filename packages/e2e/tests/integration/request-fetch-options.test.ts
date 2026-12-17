@@ -1,6 +1,7 @@
 /** What the server actually receives through the built request fixture. */
 
 import { createHash } from 'node:crypto';
+import { createServer as createHttpServer } from 'node:http';
 import { createServer, type AddressInfo } from 'node:net';
 import { afterEach, expect, it } from 'vitest';
 import { useServers } from '../helpers/recording-server.ts';
@@ -107,4 +108,35 @@ it('keeps an upload iterator error out of the report', async () => {
   async function* upload() { throw new Error('private-upload-diagnostic'); }
   await assert.rejects(request.post('${server.url}', { body: upload(), duplex: 'half' }), { code: 'ACTION_FAILED' });`);
   expect(JSON.stringify(report)).not.toContain('private-upload-diagnostic');
+});
+
+it('keeps a late upload failure out of the report after response headers arrive', async () => {
+  // Answer before the upload finishes so the failure reaches the response reader.
+  const server = createHttpServer((request, response) => {
+    request.once('data', () => response.write('partial'));
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/upload`;
+    const report = await runRequest(`
+  const resume = Promise.withResolvers<void>();
+  async function* upload() {
+    yield 'first';
+    await resume.promise;
+    throw new Error('private-' + 'late-upload-diagnostic');
+  }
+  const response = await request.post('${url}', { body: upload(), duplex: 'half' });
+  assert.equal(response.status, 200);
+  await assert.rejects(test.step('read the partial response', async () => {
+    const read = response.text();
+    resume.resolve();
+    return read;
+  }));`);
+    const recorded = JSON.stringify(report);
+    expect(recorded).toContain('read the partial response');
+    expect(recorded).not.toContain('private-late-upload-diagnostic');
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
 });
