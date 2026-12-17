@@ -204,9 +204,10 @@ function reportChange(node: Element, ms: number): Promise<boolean | null> {
     // A window already closing as the click landed closed first, as on a box
     // that closes it on mousedown: the click still lands and fires a change,
     // since the window closes only after the event, but not because of it. A
-    // click from script, as a hover handler's, fires a change of its own that
-    // says nothing of the engine's click: every change waits for the next
-    // trusted click.
+    // click from script, as a hover handler's or a label handler's that
+    // cancels the engine's click, fires a change of its own that says nothing
+    // of the engine's click: every change waits for the next trusted click on
+    // the box.
     let trusted = false;
     let landedOpen = false;
     const clicked = (event: Event): void => {
@@ -214,7 +215,7 @@ function reportChange(node: Element, ms: number): Promise<boolean | null> {
       landedOpen = !window.closed;
     };
     const done = (state: boolean | null): void => {
-      node.removeEventListener('click', clicked, true);
+      input.removeEventListener('click', clicked, true);
       scope.removeEventListener('change', arriving, true);
       scope.removeEventListener('change', changed);
       clearTimeout(timer);
@@ -235,7 +236,7 @@ function reportChange(node: Element, ms: number): Promise<boolean | null> {
       scope.removeEventListener('change', changed);
       scope.addEventListener('change', changed);
     };
-    node.addEventListener('click', clicked, true);
+    input.addEventListener('click', clicked, true);
     scope.addEventListener('change', arriving, true);
     const timer = setTimeout(() => done(null), ms);
   });
