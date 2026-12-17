@@ -58,6 +58,7 @@ function fixture({ output = [read(), images()], answer = defect, deleted = true,
       if (path === '/v1/files/' + fileId) return Response.json({ id: deleteId, object: 'file', deleted });
       const request = JSON.parse(String(init?.body));
       expect(request).toMatchObject({ model, store: false, tools: [{ type: 'video_read', execution: 'server' }] });
+      expect(request.text.format).toMatchObject({ type: 'json_schema', schema: { required: ['outcome', 'fromMs', 'toMs', 'evidence'] } });
       expect(request.input[0].content[0]).toEqual({ type: 'input_video_reference', execution: 'server', file_id: fileId });
       expect(request.input[0].content[1].text).toContain('Watch the panel');
       return Response.json({
@@ -164,25 +165,28 @@ it('reports a failed upload without asking the model', async () => {
 
 it.each([{ deleted: false }, { deleteId: 'another-file' }, { fail: '/v1/files/' + fileId }])('requires deletion confirmation for this upload (%j)', async options => {
   const { native, requests } = fixture(options);
-  await expect(compareVideos({ ...pair, pixels, native })).rejects.toThrow('deletion was not confirmed');
+  await expect(compareVideos({ ...pair, pixels, native })).rejects.toThrow(/^Video upload deletion was not confirmed\. Check the provider file store\.$/);
   expect(requests).toEqual(sequence);
   expect(comparePixels).not.toHaveBeenCalled();
 });
 
 it('reports both failures if the provider rejects review and does not confirm deletion', async () => {
   const { native, requests } = fixture({ fail: '/v1/responses', deleted: false });
-  await expect(compareVideos({ ...pair, native })).rejects.toThrow(/Native video comparison failed.*deletion was not confirmed/);
+  await expect(compareVideos({ ...pair, native })).rejects.toThrow(/incomplete evidence\. Video upload deletion was not confirmed/);
   expect(requests).toEqual(sequence);
 });
 
 it('does not contact the provider without support for cleanup or when it selects another model', async () => {
   const { native, requests } = fixture();
-  const files = native.provider.files();
-  for (const invalid of [null, {}, { ...files, specificationVersion: 'v3' }, { ...files, provider: null },
-    { ...files, uploadFile: null }, { ...files, deleteFile: null }]) {
+  const files = { specificationVersion: 'v4', provider: 'test', uploadFile: vi.fn(), deleteFile: vi.fn() };
+  for (const invalid of [
+    null, 'unavailable', {}, { ...files, specificationVersion: 'v3' }, { ...files, provider: null },
+    { ...files, uploadFile: null }, { ...files, deleteFile: null },
+  ]) {
     const provider = { files: () => invalid, responses: native.provider.responses };
     await expect(compareVideos({ ...pair, native: { ...native, provider } })).rejects.toThrow('deletion');
   }
+  expect(files.uploadFile).not.toHaveBeenCalled();
   const wrongModel = { files: native.provider.files, responses: () => native.provider.responses('gpt-6.2-sol') };
   await expect(compareVideos({ ...pair, native: { ...native, provider: wrongModel } })).rejects.toThrow('different video model');
   expect(requests).toEqual([]);

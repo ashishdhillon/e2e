@@ -53,6 +53,7 @@ it.each([
   ['late start', [40, 80, 120, 160, 200]],
   ['truncated end', [0, 40, 80, 120]],
   ['gap', [0, 121, 160, 200]],
+  ['gap before the final frame', [0, 40, 165, 210]],
   ['backwards frame', [0, 40, 35, 120, 160, 200]],
   ['duplicate frame', [0, 40, 40, 120, 160, 200]],
 ] as const)('rejects a %s before resampling', async (_, times) => {
