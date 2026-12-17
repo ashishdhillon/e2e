@@ -69,7 +69,7 @@ import { BackgroundHandlers, invalidState } from '../support.ts';
 import { closedScreen, TabSet, type TabOrigin } from '../tab-set.ts';
 import { NO_PAGE_OPEN, type OpenPage } from '../tab-target.ts';
 import type { WebSettings } from '../worker.ts';
-import { dispatchTypeText, performAtPoint, performOnNode, pressKey, WEB_ACTIONS, WEB_POINTER_ACTIONS } from './actions.ts';
+import { closedByChange, dispatchTypeText, performAtPoint, performOnNode, pressKey, WEB_ACTIONS, WEB_POINTER_ACTIONS } from './actions.ts';
 import { CdpPageLogTracker, installCdpAppLog } from './app-log.ts';
 import { createChromiumBrowser } from './browser.ts';
 import { captureScreenshot } from './capture.ts';
@@ -1723,8 +1723,10 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
           remote: this.worker.settings.connect !== undefined || this.worker.settings.provider !== undefined,
         });
       } catch (cause) {
-        // The input went out and its own tab closed: closing was what it did.
-        if (cause instanceof EngineError && cause.code === 'ACTION_MAY_HAVE_COMMITTED' && tab.closed()) return;
+        // The input went out and its own tab closed: closing was what it did. A check or uncheck counts only when its
+        // box reported the wanted state, since a click that went out can have changed nothing.
+        const sent = action.kind === 'check' || action.kind === 'uncheck' ? closedByChange(cause) : cause instanceof EngineError && cause.code === 'ACTION_MAY_HAVE_COMMITTED';
+        if (sent && tab.closed()) return;
         throw cause;
       }
     }));

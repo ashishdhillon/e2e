@@ -19,7 +19,7 @@ import { CLOCK_INIT_SCRIPT, clockControl } from './in-page/clock.ts';
 import { nodeOp, type NodeOps, type Readiness, type ScrollAlign } from './in-page/node-ops.ts';
 
 /** The isolated world the engine's own reads run in, apart from the app's globals. */
-const WORLD_NAME = '__e2e_web__';
+export const WORLD_NAME = '__e2e_web__';
 
 /** The lifecycle point a navigation waits for, as `screen.navigate({ waitUntil })` names it. */
 export type WaitUntil = 'commit' | 'domcontentloaded' | 'load' | 'networkidle';

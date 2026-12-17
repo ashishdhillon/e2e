@@ -36,9 +36,9 @@ import {
 import { actionableTarget, confirmUnderPointer, op, requireEditableFocus, waitReady, whole, type ActionableTarget, type Box, type NodeTarget } from './actionability.ts';
 import type { MouseButton } from './cdp/input.ts';
 import { classifyCdpActionError, classifyCdpInputError, isPreMutationDetached, isStaleProtocolError, lostFocus, notActionable, stale } from './errors.ts';
-import { nextFrame, type NodeOps } from './in-page/node-ops.ts';
+import { nextFrame, reportChecked, type NodeOps } from './in-page/node-ops.ts';
 import { locate } from './locate.ts';
-import { newObjectGroup, type CdpPage } from './page.ts';
+import { newObjectGroup, WORLD_NAME, type CdpPage } from './page.ts';
 import { ROOT_NODE_ID, type CdpRefRegistry, type RefHome } from './read.ts';
 
 /** The locator actions this engine performs: the base kinds and the later ones it lists, with held modifiers on a tap. */
@@ -335,14 +335,84 @@ async function fill(step: Step, value: string): Promise<void> {
   else await budget.send(() => page.keyboard.insertText(value));
 }
 
+/** The binding every check reports through, with the id of its own watch: a binding stays in its world once added. */
+const CHECKED_BINDING = '__e2e_checked';
+
+/** How many checks this process watched: each reports with an id of its own. */
+let watches = 0;
+
+/**
+ * Watches the native box `control` for a change to `want` until `stop`: the
+ * page reports it through a binding only the engine's isolated world has. A
+ * report sent before the change closes the tab arrives before the browser
+ * detaches the tab's session. `undo(seen)` drops the first `seen` reports,
+ * `seen()` as a read that finds the box back in its old state went out: a
+ * report that arrives later still counts.
+ */
+async function watchChecked(control: Step, want: boolean): Promise<{ readonly seen: () => number; readonly reported: () => boolean; readonly undo: (seen: number) => void; readonly stop: () => void }> {
+  const { page, frameId } = control;
+  const frame = page.frame(frameId);
+  if (frame === undefined) throw stale('the frame the element is in went away');
+  const { session } = frame;
+  const id = String(++watches);
+  let reports = 0;
+  let dropped = 0;
+  const stop = session.on('Runtime.bindingCalled', (event) => {
+    if (event.name === CHECKED_BINDING && event.payload === id) reports += 1;
+  });
+  const objectGroup = newObjectGroup();
+  try {
+    await session.send('Runtime.addBinding', { name: CHECKED_BINDING, executionContextName: WORLD_NAME });
+    const executionContextId = await page.ensureIsolatedWorld(frameId);
+    const backendNodeId = await page.backendNodeOf(frameId, await page.resolveRegistryId(frameId, control.registryId, objectGroup));
+    const { object } = await session.send('DOM.resolveNode', { backendNodeId, executionContextId, objectGroup });
+    if (object.objectId === undefined) throw stale(`node ${control.registryId} is no longer in the page`);
+    await page.callFunction(frameId, reportChecked.toString(), [{ objectId: object.objectId }, { value: CHECKED_BINDING }, { value: id }, { value: want }, { value: Math.max(1, control.deadline.remaining()) }], { world: 'isolated' });
+  } catch (cause) {
+    stop();
+    throw cause;
+  } finally {
+    page.releaseGroup(frameId, objectGroup);
+  }
+  return {
+    seen: () => reports,
+    reported: () => reports > dropped,
+    undo: (seen) => {
+      dropped = seen;
+    },
+    stop,
+  };
+}
+
+/**
+ * The failures of a check or uncheck whose box reported the wanted state,
+ * after which its tab closed before the state was read.
+ */
+const changedThenClosed = new WeakSet<Error>();
+
+/** Whether `cause` is a check or uncheck that did its work and closed its tab: the surface takes it as done when the tab closed as a tab does. */
+export function closedByChange(cause: unknown): boolean {
+  return cause instanceof Error && changedThenClosed.has(cause);
+}
+
 /**
  * Sets a checkbox, switch, or radio with one click, then polls its state
  * until the deadline, so a control that commits after an await passes and
  * one that never changes fails. A control gone by the first read took the
  * click (an app that swaps a picked radio for its selected view); one that
- * goes later, still in its old state, fails.
+ * goes later, still in its old state, fails. A tab that closes once the
+ * click went out, as a popup whose Done checkbox closes it does, cannot be
+ * read: the click counts as done only when the page reported the box
+ * changing to the wanted state (`reportChecked`), which the surface takes as
+ * done when the tab closed as a tab does. A box that cancelled the click,
+ * closed its tab on mousedown, or whose `change` handler set it back, those
+ * on the document and the window included, and a tab that closes after a
+ * read found the control unchanged, fail the action. A box set back in a
+ * later task and then closed passes unless a read came between the two:
+ * the page has no way to report its state as it closes.
  */
 async function setChecked(step: Step, want: boolean): Promise<void> {
+  const { page, budget } = step;
   const verb = want ? 'check' : 'uncheck';
   const control = await followLabel(step);
   const initial = await op(control, 'checkState', want);
@@ -350,26 +420,55 @@ async function setChecked(step: Step, want: boolean): Promise<void> {
   if (initial.kind === 'already') return;
   if (initial.kind === 'radio') throw notActionable('uncheck cannot clear a radio button; select another radio in its group');
   if (control !== step) await waitReady(control, 'checkControlEnabled');
-  await clickNode(step, await actionableTarget(step, true), {});
   const unchanged = (detail = ''): EngineError => notActionable(`${verb} clicked the control but its checked state did not change${detail}`);
-  let first = true;
-  await pollCondition({
-    deadline: step.deadline,
-    signal: step.call.signal,
-    negated: false,
-    evaluate: async () => {
-      const firstRead = first;
-      first = false;
-      try {
-        return (await op(control, 'readChecked')) === want;
-      } catch (cause) {
-        if (!isStaleProtocolError(cause) && !isDetached(cause)) throw cause;
-        if (firstRead) return true;
-        throw unchanged(' before the control was replaced');
-      }
-    },
-    onTimeout: () => unchanged(),
-  });
+  const watch = await watchChecked(control, want);
+  // A tab that closed is done only if its box reported the wanted state: a click that went out can have changed
+  // nothing, as one a handler cancels.
+  const closedFailure = (cause: unknown): EngineError => {
+    if (!watch.reported()) return unchanged(' before its tab closed');
+    const done = new EngineError('ACTION_MAY_HAVE_COMMITTED', `${verb} changed the control, and its tab closed before its state was read`, { retryable: false, cause });
+    changedThenClosed.add(done);
+    return done;
+  };
+  try {
+    try {
+      await clickNode(step, await actionableTarget(step, true), {});
+    } catch (cause) {
+      // A tab that closed before the click went out, as while its box was still disabled, says nothing of a change:
+      // the click's own failure says why it never went out.
+      if (page.isClosed() && budget.sent) throw closedFailure(cause);
+      throw cause;
+    }
+    let first = true;
+    await pollCondition({
+      deadline: step.deadline,
+      signal: step.call.signal,
+      negated: false,
+      evaluate: async () => {
+        const firstRead = first;
+        first = false;
+        const seen = watch.seen();
+        let state: boolean | null;
+        try {
+          state = await op(control, 'readChecked');
+        } catch (cause) {
+          if (page.isClosed()) throw closedFailure(cause);
+          if (!isStaleProtocolError(cause) && !isDetached(cause)) throw cause;
+          if (firstRead) return true;
+          throw unchanged(' before the control was replaced');
+        }
+        // A report that arrived before this read went out is older than its answer: an app can take the change back
+        // after its box reported it. One that arrives while the read is on its way may be newer, and still counts:
+        // the connection hands the listener a report that came off the wire just after the read's answer before the
+        // read goes on, so the order of the two is lost here.
+        if (state !== want) watch.undo(seen);
+        return state === want;
+      },
+      onTimeout: () => unchanged(),
+    });
+  } finally {
+    watch.stop();
+  }
 }
 
 /** Whether a node op refused a node that left its document. */

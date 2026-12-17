@@ -214,7 +214,14 @@ export async function actionableTarget(target: NodeTarget, enabled: boolean | 's
     signal: target.call.signal,
     negated: false,
     evaluate: async () => {
-      const answer = await probe();
+      let answer: ActionableTarget | string;
+      try {
+        answer = await probe();
+      } catch (cause) {
+        // A tab that closed while the element waited says why the action never went out.
+        if (target.page.isClosed()) throw new EngineError('INVALID_STATE', `the tab closed while the element waited to take the action: ${reason}`, { retryable: false, cause });
+        throw cause;
+      }
       if (typeof answer === 'string') {
         reason = answer;
         return false;

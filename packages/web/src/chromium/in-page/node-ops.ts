@@ -1167,6 +1167,71 @@ export function nextFrame(): Promise<void> {
 }
 
 
+/**
+ * Calls `binding` with `id` each time the native box `node` stands for
+ * takes a change that leaves it `want`, until `ms` passes. Runs in the engine's
+ * isolated world, the one world the binding is in, so the page can neither
+ * call it nor see it. The change is read as it bubbles to its last stop,
+ * the window or the shadow root it stops at, after the app's own change
+ * handlers, including ones its click handlers added, which can take the
+ * change back and close the window in one go. A handler that closes the
+ * window still lets this run, since a window closes only after the event,
+ * and the report reaches the engine before the page's target goes away. A
+ * box that cancels its click fires no change, and an app that stops the
+ * change on the way leaves no report. The box watched is the one
+ * Playwright's follow-label retargeting checks, such as the box a label
+ * holds a switch for, where the event fires. A control that is no native
+ * input fires no change the engine reads: it holds no listener and never
+ * reports. Sent as source text: self-contained.
+ */
+export function reportChecked(node: Node, binding: string, id: string, want: boolean, ms: number): void {
+  if (!(node instanceof Element)) return;
+  const editable = (element: Element): boolean => element instanceof HTMLElement && element.isContentEditable;
+  let control = node;
+  if (!control.matches('input, textarea, select') && !editable(control)) {
+    control = control.closest('button, [role=button], [role=checkbox], [role=radio]') ?? control;
+  }
+  if (!control.matches('a, input, textarea, button, select, option, optgroup, [role=link], [role=button], [role=checkbox], [role=radio]') && !editable(control)) {
+    control = control.closest('label')?.control ?? control;
+  }
+  if (!(control instanceof HTMLInputElement)) return;
+  const input = control;
+  const report: unknown = Reflect.get(globalThis, binding);
+  if (typeof report !== 'function') throw new Error(`this world has no ${binding} binding to report through`);
+  const root = input.getRootNode();
+  const last = root instanceof ShadowRoot ? root : window;
+  // A window already closing as the click landed closed first, as on a box
+  // that closes it on mousedown: the click still lands and fires a change,
+  // since the window closes only after the event, but not because of it.
+  let landedOpen = false;
+  const clicked = (): void => {
+    landedOpen = !window.closed;
+  };
+  // Only the browser's own change counts: one a click handler dispatches itself reads the box before a click it
+  // then cancels is rolled back.
+  const changed = (event: Event): void => {
+    if (landedOpen && event.isTrusted && event.target === input && input.checked === want) report(id);
+  };
+  // The DOM copies a target's listener list at the start of each phase on it, so a bubble listener added as the
+  // change arrives runs after every listener added before then, such as one a click handler adds to undo the box
+  // and close the window. It is removed first: adding a listener already there keeps its place, which a change that
+  // a second click sets off inside the first would leave ahead of a listener that click's handler adds. One a
+  // change handler adds during this same event still runs after it.
+  const arriving = (event: Event): void => {
+    if (!event.isTrusted || event.target !== input) return;
+    last.removeEventListener('change', changed);
+    last.addEventListener('change', changed);
+  };
+  input.addEventListener('click', clicked, true);
+  last.addEventListener('change', arriving, true);
+  setTimeout(() => {
+    input.removeEventListener('click', clicked, true);
+    last.removeEventListener('change', arriving, true);
+    last.removeEventListener('change', changed);
+  }, ms);
+}
+
+
 type QueryRoot = Document | Element | ShadowRoot;
 
 /**
