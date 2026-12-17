@@ -1245,7 +1245,9 @@ Reverting the control and closing the tab can still pass if the revert runs in
 a later task, or in a `change` listener added while that `change` event is
 running, such as from `onchange` or an ancestor's `change` handler. A `change`
 listener added earlier, including from a `click` handler, is caught and fails
-with `ACTION_FAILED`.
+with `ACTION_FAILED`. On Chromium, if the tab closes while `check()` or
+`uncheck()` is still waiting for the control before acting, it fails with
+`APP_NOT_OPEN` and reports that the tab closed while the element waited.
 
 #### `uncheck`
 
