@@ -212,8 +212,8 @@ it('rejects invalid local options before probing or decoding the recordings', as
   expect(comparePixels).not.toHaveBeenCalled();
 });
 
-it('leaves a local-only request local', async () => {
-  await expect(compareVideos({ ...pair, pixels })).resolves.toEqual({ source: 'pixels', outcome: 'same' });
+it.each([pixels, { ...pixels, mode: 'frames' as const }])('keeps full-frame requests local (%j)', async local => {
+  await expect(compareVideos({ ...pair, pixels: local })).resolves.toEqual({ source: 'pixels', outcome: 'same' });
   expect(preparePair).toHaveBeenCalledExactlyOnceWith(side, side, 200, false);
 });
 
