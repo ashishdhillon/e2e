@@ -817,8 +817,8 @@ export class ReplayTarget implements ExecutorTarget {
     const observed = this.#observed;
     const candidate = describeTarget(node);
     if (observed === undefined || candidate === undefined) return false;
-    // The live lookup and the held tier already govern test IDs. Keep other
-    // identity fields the running app showed, including a new placeholder.
+    // Keep other identity fields the app showed, including a new placeholder.
+    // The live lookup retains its fallback for a test ID absent from the recording.
     if (!fieldsEqual(observed, candidate, ['role', 'name', 'placeholder', 'inputPurpose'])) return false;
     if (observed.name === undefined && observed.testId === undefined && !fieldsEqual(observed, candidate, ['text'])) return false;
     this.#observed = candidate;

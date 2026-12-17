@@ -151,12 +151,11 @@ model calls:
    end appears meanwhile, or leaves while the recorded point has to pick
    between them. Once replay matches a control by test ID, it keeps that ID
    while waiting or retrying the action. A same-named replacement without
-   that ID can't take its place. Retries also check what the control showed
-   when replay last saw it, including a placeholder absent from the
-   recording. A retry can stop when an unnamed control remounts with a new
-   test ID. A drag with an ambiguous drop point stops even while a source
-   already on screen is still loading (hidden, without
-   a box, or out of view). A source not on screen yet still waits.
+   that ID can't take its place. Retries also check the control's observed
+   role, name, placeholder, and input purpose, including details absent
+   from the recording. A drag with an ambiguous drop point stops even while
+   a source already on screen is still loading (hidden, without a box, or
+   out of view). A source not on screen yet still waits.
 3. **Check the end state** (final route plus the controls that appeared,
    disappeared, or changed state).
 4. **Finish with zero model calls**, or hand off to the live agent with a
