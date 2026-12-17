@@ -41,6 +41,7 @@ function fixture({ output = [read(), images()], answer = defect, deleted = true,
   deleteId?: string;
 } = {}) {
   const requests: string[] = [];
+  const filenames: string[] = [];
   const provider = createOpenAI({
     name: 'offline-openai', apiKey: 'offline-only', baseURL: 'https://video.invalid/v1',
     fetch: async (url, init) => {
@@ -51,7 +52,7 @@ function fixture({ output = [read(), images()], answer = defect, deleted = true,
         const form = init?.body as FormData;
         expect(form.get('expires_after[seconds]')).toBe('3600');
         expect(form.get('purpose')).toBe('user_data');
-        expect((form.get('file') as File).name).toBe('comparison.mp4');
+        filenames.push((form.get('file') as File).name);
         expect((form.get('file') as File).type).toBe('video/mp4');
         return Response.json({ id: fileId, object: 'file', bytes: 12, purpose: 'user_data' });
       }
@@ -72,7 +73,7 @@ function fixture({ output = [read(), images()], answer = defect, deleted = true,
     },
   });
   const native = { provider, model, prompt: 'Watch the panel', allowUnredactedUpload: true } as const;
-  return { native, requests };
+  return { native, requests, filenames };
 }
 
 const sequence = ['POST /v1/files', 'POST /v1/responses', 'DELETE /v1/files/' + fileId];
@@ -163,10 +164,18 @@ it('reports a failed upload without asking the model', async () => {
   expect(comparePixels).not.toHaveBeenCalled();
 });
 
-it.each([{ deleted: false }, { deleteId: 'another-file' }, { fail: '/v1/files/' + fileId }])('requires deletion confirmation for this upload (%j)', async options => {
-  const { native, requests } = fixture(options);
-  await expect(compareVideos({ ...pair, pixels, native })).rejects.toThrow(/^Video upload deletion was not confirmed\. Check the provider file store\.$/);
-  expect(requests).toEqual(sequence);
+it('identifies each concurrent upload by its own filename when deletion is unconfirmed', async () => {
+  const runs = [fixture({ deleted: false }), fixture({ deleteId: 'another-file' }), fixture({ fail: '/v1/files/' + fileId })];
+  const results = await Promise.allSettled(runs.map(({ native }) => compareVideos({ ...pair, pixels, native })));
+  expect(new Set(runs.flatMap(run => run.filenames)).size).toBe(runs.length);
+  for (const [index, { requests, filenames }] of runs.entries()) {
+    expect(requests).toEqual(sequence);
+    expect(filenames).toEqual([expect.stringMatching(/^comparison-[0-9a-f-]{36}\.mp4$/)]);
+    expect(results[index]).toEqual({
+      status: 'rejected',
+      reason: new Error(`Video upload deletion was not confirmed. Check the provider file store for ${filenames[0]}.`),
+    });
+  }
   expect(comparePixels).not.toHaveBeenCalled();
 });
 

@@ -638,7 +638,10 @@ never switches to pixels.
 `source: 'native'` includes `framesRead`, `evidence` and an `outcome` of `ok`,
 `defect` or `uncertain`. Only `defect` gives a time range. The other outcomes
 have null times. The helper throws on missing video evidence or unconfirmed
-upload deletion. Allow time in your test for media preparation and cleanup.
+upload deletion. If the provider does not confirm deletion, the error includes
+the MP4 filename. Look for that filename in the provider's file store.
+
+Allow time in your test for media preparation and cleanup.
 The helper sets separate timeouts of 15 seconds for upload, 60 seconds for
 native review, and 15 seconds for deletion. Read
 [what leaves your machine](/reference/security#outbound-connections) before

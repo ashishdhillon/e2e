@@ -1,4 +1,5 @@
 /** Experimental, opt-in comparison of two manually recorded actions. */
+import { randomUUID } from 'node:crypto';
 import { isAbsolute } from 'node:path';
 import { asSdkLanguageModel, loadAiSdkIfInstalled, type AiSdk } from '@e2e-dev/core/lib/agent/ai-sdk';
 import type { ModelInstance } from '@e2e-dev/core/lib/types';
@@ -93,8 +94,10 @@ async function review(
   const client = asSdkLanguageModel(provider.responses(model));
   if (client.modelId !== model) throw new Error('The provider selected a different video model.');
   const video = await preparePair(reference, candidate, durationMs, true);
+  // A local name identifies an orphaned upload without exposing provider-supplied data.
+  const filename = `comparison-${randomUUID()}.mp4`;
   const uploaded = await uploadFile({
-    api: files, data: video, filename: 'comparison.mp4', mediaType: 'video/mp4',
+    api: files, data: video, filename, mediaType: 'video/mp4',
     providerOptions: { openai: { purpose: 'user_data', expiresAfter: 3600 } },
     abortSignal: AbortSignal.timeout(15_000),
   }).catch(() => { throw new Error('Video upload failed.'); });
@@ -133,7 +136,7 @@ async function review(
     // Report the cleanup failure without including a provider message.
   }
   const failure = 'Native video comparison failed or returned incomplete evidence.';
-  if (!removed) throw new Error(`${result ? '' : failure + ' '}Video upload deletion was not confirmed. Check the provider file store.`);
+  if (!removed) throw new Error(`${result ? '' : failure + ' '}Video upload deletion was not confirmed. Check the provider file store for ${filename}.`);
   if (!result) throw new Error(failure);
   return result;
 }
