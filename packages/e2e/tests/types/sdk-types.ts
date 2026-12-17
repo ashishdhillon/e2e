@@ -3156,7 +3156,17 @@ test('request', async ({ request }) => {
   await request.get('/api/orders', { params: new URLSearchParams([['id', '1'], ['id', '2']]) });
   await request.get('/api/orders', { params: 'page=2&open=true' });
   await request.fetch('/api/orders', { headers: new Map([['x-n', 'm']]) });
-  await request.get('/api/orders', { headers: { 'x-n': 1, flag: false, empty: null, missing: undefined } });
+  await request.get('/api/orders', { headers: { 'x-n': 1, flag: false, count: 2n } });
+  const optionalHeaders: { 'x-a'?: string } = {};
+  await request.get('/api/orders', { headers: optionalHeaders });
+  const fetchHeaders: HeadersInit = {};
+  await request.get('/api/orders', { headers: fetchHeaders });
+  // @ts-expect-error header values reject undefined so unset env vars do not send "undefined"
+  await request.get('/api/orders', { headers: { authorization: undefined } });
+  // @ts-expect-error header values reject null so missing values do not send "null"
+  await request.get('/api/orders', { headers: { 'x-empty': null } });
+  // @ts-expect-error tuple header entries also reject null and undefined
+  await request.get('/api/orders', { headers: [['x-empty', null], ['x-missing', undefined]] });
   await request.get('/api/orders', { headers: [['x-n', 1], ['flag', false]] });
   await request.get('/api/orders', { headers: new Headers({ accept: 'application/json' }) });
   await request.get('/api/orders', { headers: [['accept', 'text/a'], ['accept', 'text/b']] });

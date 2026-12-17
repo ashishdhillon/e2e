@@ -581,8 +581,8 @@ test('header inputs', async ({ request }) => {
   };
   expect(await sent(new Map([['x-n', 'm']]))).toEqual(['m']);
   expect(await sent({ 'x-n': 1 })).toEqual(['1']);
-  expect(await sent({ 'x-n': undefined })).toEqual(['undefined']);
-  expect(await sent([['x-n', false], ['X-N', null]])).toEqual(['false, null']);
+  expect(await sent({ 'x-n': undefined } as never)).toEqual(['undefined']);
+  expect(await sent([['x-n', false], ['X-N', null]] as never)).toEqual(['false, null']);
   let reads = 0;
   const headers = {
     *[Symbol.iterator]() {

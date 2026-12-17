@@ -962,13 +962,13 @@ export interface APIRequest {
   head(url: string, options?: APIRequestOptions): Promise<Response>;
 }
 
-type RequestHeaderValue = string | number | boolean | bigint | null | undefined;
+type RequestHeaderValue = string | number | boolean | bigint;
 
 /** What one `request` call sends beside its URL. */
 export interface APIRequestOptions {
   /**
    * Request headers as a plain object, a `Headers` instance, or an iterable of `[name, value]` pairs.
-   * Values become strings, including `null` and `undefined`. Omit a key to leave it out.
+   * Non-string values become strings at runtime, including `null` and `undefined` from JavaScript. Omit a key to leave it out.
    * Header names are case-insensitive. Fetch joins repeated values in order with `, `
    * or with `; ` for `cookie`.
    */
