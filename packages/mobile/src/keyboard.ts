@@ -2,12 +2,12 @@
 
 import type { CaptureSnapshotResult } from 'agent-device';
 import { KEY_NAMES, parseKey, type SemanticNode, type ViewportSize } from '@e2e-dev/core/engine';
-import { keyboardOnScreen, SCREEN_KINDS, type ProjectedSnapshot } from './nodes.ts';
-import type { AgentDeviceClient } from './options.ts';
+import { keyboardOnScreen, SCREEN_KINDS, scrollBoxOf, type ProjectedSnapshot } from './nodes.ts';
+import type { AgentDeviceClient, MobilePlatform } from './options.ts';
 import { contains, unsupported, type Point, type Rect } from './support.ts';
 
 /**
- * Roles no drag starts on, whether or not their children are listed: the
+ * Roles to avoid even when their children are listed: the
  * ones a touch presses, toggles, or focuses, and the bars, where a drag
  * never reaches the content.
  */
@@ -46,9 +46,8 @@ const STATIC_ROLES: ReadonlySet<string> = new Set(['text', 'image', 'heading', '
 const CONTROL_CLEARANCE = 8;
 
 /**
- * The share of the screen a leaf covers past which it is content merged into
- * one element (a flattened tree), not a control: the tree shows nothing
- * inside it to steer clear of.
+ * Beyond this share of the screen, an untyped leaf represents merged content
+ * and a navigation bar or toolbar represents its enclosing view.
  */
 const MERGED_SHARE = 0.5;
 
@@ -69,18 +68,34 @@ const GRID_STEPS = 40;
  * its own `onPress` reads as plain text and is one this misses; a control
  * inside a flattened tree, which shows as one leaf over most of the screen,
  * is the other.
- * Undefined when no point qualifies: a drag there would press a control or
- * do nothing.
+ * A downward scroll can also start in the padding of a list row. A short
+ * horizontal drag there could select the row or reveal its swipe actions.
  */
-export function keyboardDragStart(projected: ProjectedSnapshot, viewport: ViewportSize, keyboardTop: number): Point | undefined {
+export function keyboardDragStart(
+  projected: ProjectedSnapshot,
+  viewport: ViewportSize,
+  keyboardTop: number,
+  platform: MobilePlatform,
+): { point: Point; onRow: boolean; inScrollView: boolean } | undefined {
   const controls: Rect[] = [];
+  const rows: Rect[] = [];
   const scrollViews: Rect[] = [];
   const merged = viewport.width * viewport.height * MERGED_SHARE;
   for (const entry of projected.index) {
     const { rect, role, children, states } = entry.node;
     if (rect === undefined || states?.hidden === true || SCREEN_KINDS.has(entry.kind)) continue;
-    if (SCROLL_KINDS.has(entry.kind)) scrollViews.push(rect);
-    else if ((role !== undefined && CONTROL_ROLES.has(role)) || (children === undefined && !STATIC_ROLES.has(role ?? '') && rect.width * rect.height <= merged)) {
+    if (SCROLL_KINDS.has(entry.kind)) {
+      scrollViews.push(rect);
+      continue;
+    }
+    const oversized = rect.width * rect.height > merged;
+    // SwiftUI can report the entire NavigationStack as a bar. Its buttons still have their own frames.
+    if (platform === 'ios' && oversized && (role === 'toolbar' || role === 'navigation')) continue;
+    if (platform === 'ios' && role === 'listitem' && scrollBoxOf(entry.parent) !== undefined) {
+      rows.push(grow(rect, CONTROL_CLEARANCE));
+      continue;
+    }
+    if ((role !== undefined && CONTROL_ROLES.has(role)) || (children === undefined && !STATIC_ROLES.has(role ?? '') && !oversized)) {
       controls.push(grow(rect, CONTROL_CLEARANCE));
     }
   }
@@ -91,17 +106,18 @@ export function keyboardDragStart(projected: ProjectedSnapshot, viewport: Viewpo
   const centre = { x: viewport.width / 2, y: viewport.height / 2 };
   // The grid is anchored on the centre, so a screen with nothing there starts where a user's thumb would.
   const step = Math.min(viewport.width, viewport.height) / GRID_STEPS;
-  let best: { point: Point; distance: number } | undefined;
+  let best: { point: Point; distance: number; onRow: boolean } | undefined;
   for (let y = centre.y - Math.floor((centre.y - top) / step) * step; y <= bottom; y += step) {
     for (let x = centre.x - Math.floor((centre.x - left) / step) * step; x <= right; x += step) {
       const point = { x, y };
       if (scrollViews.length > 0 && !scrollViews.some((view) => contains(view, point))) continue;
       if (controls.some((control) => contains(control, point))) continue;
       const distance = Math.hypot(x - centre.x, y - centre.y);
-      if (best === undefined || distance < best.distance) best = { point, distance };
+      const onRow = rows.some((row) => contains(row, point));
+      if (best === undefined || (best.onRow !== onRow ? !onRow : distance < best.distance)) best = { point, distance, onRow };
     }
   }
-  return best?.point;
+  return best && { point: best.point, onRow: best.onRow, inScrollView: scrollViews.length > 0 };
 }
 
 /** A rect grown by `margin` on every side. */

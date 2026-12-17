@@ -568,6 +568,63 @@ describe('context device members', () => {
       ]);
     });
 
+    it.each(['Toolbar', 'NavigationBar'])('drags down across the keyboard in a scroll view behind a full-screen %s', async (type) => {
+      const h = harness();
+      await openHandle(h);
+      await observed(h, 'Back');
+      h.fake.respond('command.keyboard', NO_DISMISS_KEY);
+      const screen = {
+        ...KEYBOARD_UP,
+        nodes: [
+          ...FORM_NODES.slice(0, 3),
+          { index: 3, parentIndex: 0, type, rect: { x: 0, y: 0, width: 390, height: 844 } },
+        ],
+      };
+      const moved = {
+        ...screen,
+        nodes: [...screen.nodes, { index: 4, parentIndex: 3, type: 'Button', rect: { x: 20, y: 400, width: 350, height: 44 } }],
+      };
+      captures(h, [screen, screen, moved, KEYBOARD_GONE]);
+      await keyboardOn(h.handle).dismiss();
+      expect(h.fake.methods().filter((method) => method.startsWith('interactions.'))).toEqual([
+        'interactions.swipe', 'interactions.swipe', 'interactions.pan',
+      ]);
+      // The last capture puts a toolbar button over the centre. Start above it and end halfway down the keyboard.
+      expect(h.fake.lastArgs('interactions.pan')).toEqual({ x: 195, y: 383, dx: 0, dy: 330.5, durationMs: 300 });
+    });
+
+    it('avoids a regular toolbar and skips the downward pan outside scroll views', async () => {
+      const h = harness();
+      await openHandle(h);
+      await observed(h, 'Back');
+      h.fake.respond('command.keyboard', NO_DISMISS_KEY);
+      const bar = { index: 1, parentIndex: 0, type: 'Toolbar', rect: { x: 0, y: 400, width: 390, height: 44 } };
+      captures(h, [{ ...KEYBOARD_UP, nodes: [FORM_NODES[0], bar] }]);
+      await expect(keyboardOn(h.handle).dismiss()).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+      expect(h.fake.lastArgs('interactions.swipe')).toMatchObject({ from: { x: 195, y: 383 } });
+      expect(h.fake.methods()).not.toContain('interactions.pan');
+    });
+
+    it.each(['CollectionView', 'Table', 'ScrollView'])('uses only a downward pan between fields in a dense %s', async (type) => {
+      const h = harness();
+      await openHandle(h);
+      await observed(h, 'Back');
+      h.fake.respond('command.keyboard', NO_DISMISS_KEY);
+      const rows = Array.from({ length: 10 }, (_, i) => {
+        const index = 2 + i * 2;
+        const y = 100 + i * 52;
+        return [
+          { index, parentIndex: 1, type: 'Cell', rect: { x: 16, y, width: 358, height: 52 } },
+          { index: index + 1, parentIndex: index, type: 'TextField', rect: { x: 36, y: y + 15, width: 318, height: 22 } },
+        ];
+      }).flat();
+      const form = { ...KEYBOARD_UP, nodes: [FORM_NODES[0], { ...FORM_NODES[1], type }, ...rows] };
+      captures(h, [form, KEYBOARD_GONE]);
+      await keyboardOn(h.handle).dismiss();
+      expect(h.fake.methods()).not.toContain('interactions.swipe');
+      expect(h.fake.lastArgs('interactions.pan')).toEqual({ x: 195, y: 412.25, dx: 0, dy: 301.25, durationMs: 300 });
+    });
+
     it('starts only inside a scroll view when the screen has one', async () => {
       const h = harness();
       await openHandle(h);
@@ -637,7 +694,7 @@ describe('context device members', () => {
       expect(h.fake.calls.filter((call) => call.method === 'interactions.swipe')).toHaveLength(1);
     });
 
-    it('refuses to drag when every point above the keyboard is on a control', async () => {
+    it.each(['button', 'text-field', 'cell'])('refuses to drag when a standalone %s covers every point above the keyboard', async (type) => {
       const h = harness();
       await openHandle(h);
       await observed(h, 'Back');
@@ -647,7 +704,7 @@ describe('context device members', () => {
         ...KEYBOARD_UP,
         nodes: [
           FORM_NODES[0],
-          { ref: '@e2', index: 1, parentIndex: 0, depth: 1, type: 'button', label: 'Canvas', rect: { x: 0, y: 0, width: 390, height: 583 } },
+          { ref: '@e2', index: 1, parentIndex: 0, depth: 1, type, label: 'Canvas', rect: { x: 0, y: 0, width: 390, height: 583 } },
         ],
       };
       captures(h, [covered]);
@@ -656,9 +713,10 @@ describe('context device members', () => {
         message: expect.stringMatching(/every point above the keyboard .*is on a control.*Done or close control/s),
       });
       expect(h.fake.calls.filter((call) => call.method === 'interactions.swipe')).toHaveLength(0);
+      expect(h.fake.methods()).not.toContain('interactions.pan');
     });
 
-    it('fails naming the alternatives when both drags leave the keyboard up', async () => {
+    it('fails naming the alternatives when the keyboard stays up after the downward pan', async () => {
       const h = harness();
       await openHandle(h);
       await observed(h, 'Back');
@@ -667,9 +725,10 @@ describe('context device members', () => {
       captures(h, [KEYBOARD_UP]);
       await expect(keys.dismiss()).rejects.toMatchObject({
         code: 'UNSUPPORTED_CAPABILITY',
-        message: expect.stringMatching(/stayed up through a horizontal and a vertical drag.*Done or close control.*Enter/s),
+        message: expect.stringMatching(/stayed up after dragging.*Done or close control.*Enter/s),
       });
       expect(h.fake.calls.filter((call) => call.method === 'interactions.swipe')).toHaveLength(2);
+      expect(h.fake.calls.filter((call) => call.method === 'interactions.pan')).toHaveLength(1);
     });
 
     it('reads the keyboard off its own elements when the capture carries no keyboard fact', async () => {

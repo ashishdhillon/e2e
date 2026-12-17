@@ -154,6 +154,7 @@ type RawSnapshot = Partial<Pick<CaptureSnapshotResult, 'nodes' | 'viewport' | 't
  * Maestro's `hideKeyboard` uses.
  */
 const KEYBOARD_DRAG_RATIO = 0.03;
+const KEYBOARD_PAN_MS = 300;
 
 /** What a test does instead when the engine cannot send the keyboard away. */
 const KEYBOARD_ALTERNATIVES = 'Tap the app\'s own Done or close control, or press Enter on the field when submitting is what you want.';
@@ -2547,32 +2548,17 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   }
 
   /**
-   * A keyboard agent-device refuses goes the way a user sends it away: a short
-   * drag on the screen, which a scroll view turns into a dismissal, each
-   * followed by a fresh look at whether the keyboard is still there.
-   * Horizontal first: on a vertical scroll view it is no scroll, so React
-   * Native's scroll view takes it as the touch outside the keyboard that
-   * dismisses by default, where a vertical drag scrolls the content and
-   * dismisses only under `keyboardDismissMode="on-drag"`. Vertical second,
-   * for the scroll views that dismiss on a drag alone. Maestro's
-   * `hideKeyboard` drags in the other order, and on a React Native screen
-   * that costs a drag plus the settle after it. The simulator's "Speed up
-   * your typing" tip, which sits over a keyboard the first time it appears,
-   * goes through its Continue button first. A drag that starts on a control
-   * presses it (a horizontal one is no scroll, so the control keeps the
-   * touch), so each drag starts where the latest capture shows none, inside
-   * a scroll view when the screen has one, see {@link keyboardDragStart}, and
-   * a screen with no such point is refused rather than touched. The sequence stops the moment the keyboard is gone,
-   * and a keyboard that outlives both drags fails naming what does work.
-   * Each look is the observation's own capture, sparse-tree retries
-   * included: a one-node tree has no keys and would pass for a dismissed
-   * keyboard.
+   * React Native scroll views dismiss on a touch outside the keyboard by
+   * default, so try a short horizontal drag first to keep the content still.
+   * SwiftUI's interactive dismissal needs a downward scroll past the top of
+   * the keyboard. Only that gesture can start on a list row. Recheck the
+   * keyboard and the available space after each gesture.
    */
   private async dismissKeyboardByGesture(signal: AbortSignal, input: InputBudget): Promise<void> {
     let reading = await this.keyboardReading(signal, input);
     if (await this.dismissKeyboardTip(reading.raw, signal, input)) reading = await this.keyboardReading(signal, input);
     if (reading.shown !== true) return;
-    for (const axis of ['horizontal', 'vertical'] as const) {
+    for (const gesture of ['horizontal', 'vertical', 'interactive'] as const) {
       const { raw } = reading;
       const projected = projectSnapshot(raw.nodes ?? [], { mintId: () => 'keyboard', viewport: raw.viewport });
       const viewport = await this.viewportFor(this.learnScreen(projected.viewport, raw.viewport !== undefined).screen, signal, input);
@@ -2584,7 +2570,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
           { retryable: false },
         );
       }
-      const from = keyboardDragStart(projected, viewport, top);
+      const from = keyboardDragStart(projected, viewport, top, this.options.platform);
       if (from === undefined) {
         throw new EngineError(
           'UNSUPPORTED_CAPABILITY',
@@ -2592,16 +2578,27 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
           { retryable: false },
         );
       }
-      const to = axis === 'horizontal'
-        ? { x: from.x - viewport.width * KEYBOARD_DRAG_RATIO, y: from.y }
-        : { x: from.x, y: from.y - viewport.height * KEYBOARD_DRAG_RATIO };
-      await this.command('keyboard.dismiss', (client) => input.swipe(() => client.interactions.swipe({ from, to })), signal);
+      const interactive = gesture === 'interactive' || from.onRow;
+      const { point } = from;
+      if (interactive) {
+        if (this.options.platform !== 'ios' || !from.inScrollView) break;
+        // agent-device clips swipes at the keyboard. A timed pan can follow it halfway down.
+        const dy = (top + viewport.height) / 2 - point.y;
+        await this.command('keyboard.dismiss', (client) =>
+          input.swipe(() => client.interactions.pan({ ...point, dx: 0, dy, durationMs: KEYBOARD_PAN_MS }), KEYBOARD_PAN_MS), signal);
+      } else {
+        const to = gesture === 'horizontal'
+          ? { x: point.x - viewport.width * KEYBOARD_DRAG_RATIO, y: point.y }
+          : { x: point.x, y: point.y - viewport.height * KEYBOARD_DRAG_RATIO };
+        await this.command('keyboard.dismiss', (client) => input.swipe(() => client.interactions.swipe({ from: point, to })), signal);
+      }
       reading = await this.keyboardReading(signal, input);
       if (reading.shown !== true) return;
+      if (interactive) break;
     }
     throw new EngineError(
       'UNSUPPORTED_CAPABILITY',
-      `keyboard dismissal failed: the keyboard stayed up through a horizontal and a vertical drag. ${KEYBOARD_ALTERNATIVES}`,
+      `keyboard dismissal failed: the keyboard stayed up after dragging. ${KEYBOARD_ALTERNATIVES}`,
       { retryable: false },
     );
   }

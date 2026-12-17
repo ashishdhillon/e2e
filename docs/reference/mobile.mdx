@@ -795,18 +795,20 @@ dismiss(options?: ActionOptions): Promise<void>;
 await screen.keyboard.dismiss();
 ```
 
-- Android hides the keyboard directly. iOS has no such call, so there it goes
-  the way a user sends it away: a short drag that a scroll view turns into a
-  dismissal, horizontal first and vertical second.
-- Each drag starts at a point no control in the accessibility tree covers. A
-  control the tree leaves out, such as pressable text, can still be hit.
+- Android hides the keyboard directly. On iOS, e2e tries short horizontal
+  and vertical drags. If the keyboard stays up in a scroll view, e2e drags
+  down over the keyboard. This can scroll the content.
+- If only list rows are available, e2e skips the short drags and starts the
+  downward drag clear of buttons, fields, and other visible controls.
+  Controls missing from the accessibility tree, such as pressable text,
+  can still be hit.
 - When it fails, the message names the alternatives: the app's own Done or
   close control, or pressing Enter on the field.
 - It does nothing when no keyboard is shown.
 
 | Throws | When |
 | --- | --- |
-| `UNSUPPORTED_CAPABILITY` | Every point above the keyboard (in a scroll view, when the screen has one) is on a control, agent-device reports the keyboard up with no frame and no keyboard element on screen, or the keyboard outlives both drags. |
+| `UNSUPPORTED_CAPABILITY` | There's no safe place to start above the keyboard (inside a scroll view when present), the keyboard is visible but its bounds are unknown, or it stays up after the drags. |
 
 <a id="iskeyboardshown" />
 #### `keyboard.isShown`
