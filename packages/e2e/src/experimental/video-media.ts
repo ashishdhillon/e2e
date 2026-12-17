@@ -50,7 +50,7 @@ async function inspect({ videos, startMs: start }: VideoWindow, durationMs: numb
   if (!Number.isSafeInteger(start) || start < 0) throw new Error('compareVideos needs a nonnegative integer startMs.');
   const recording = recordingForComparison(videos, route);
   if (!recording?.file.endsWith('.webm')) {
-    const condition = route === 'native' ? ' from an HTTP(S) session without known app secrets' : '';
+    const condition = route === 'native' ? ' from an HTTP(S) app in a process without known app secrets' : '';
     throw new Error(`compareVideos requires an original single local WebM${condition}.`);
   }
   const { file, capturedMs } = recording;

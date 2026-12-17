@@ -4,7 +4,7 @@ import { pathToFileURL } from 'node:url';
 import { expect, it } from 'vitest';
 import { createFakeEngine } from '../helpers/fake-engine.ts';
 import { engineConfig } from '../helpers/fixture-config.ts';
-import { createProject, resultByTitle, runExisting, runProject } from '../helpers/run-project.ts';
+import { createProject, resultByTitle, runExisting, runProject, runProjectWithConfigFile } from '../helpers/run-project.ts';
 
 const recording = `import { test } from 'e2e';
 import { compareVideos } from 'e2e/experimental/video';
@@ -68,36 +68,50 @@ const denyReview = `
   await assert.rejects(compareVideos({ reference: side, candidate: side, durationMs: 200, native }), reason);
   assert.equal(calls, 0);`;
 
-it.each(['before', 'during'])('remembers a secret active %s the span even when its owner closes before stop', async when => {
-  const fake = createFakeEngine({ video: true });
+// Give each case its own runner process so a prior case cannot make the refusal pass.
+it.each(['static', 'before', 'overlap', 'during', 'after'])('denies uploads after a launch with an app secret closes (%s)', async when => {
   const test = `import { test, secrets } from 'e2e';
 import { launch } from '@e2e-dev/core';
+import { recordedVideoInfo } from '@e2e-dev/core/lib/run/app';
 import { compareVideos } from 'e2e/experimental/video';
 import { createFakeEngine, FAKE_APP } from '../../../helpers/fake-engine.ts';
 import assert from 'node:assert/strict';
 
-test('overlapping secret', { video: 'off' }, async ({ app, screen }) => {
+test('closed launch', { video: 'off' }, async ({ app, screen }) => {
   await app.open();
+  const when = '${when}';
+  await screen.startRecording();
+  const clean = await screen.stopRecording();
+  const secrecy = await import('@e2e-dev/core/lib/run/secrecy');
+  secrecy.registerProviderKey('video', 'synthetic-model-provider-key');
+  assert.equal(recordedVideoInfo(clean)?.hasAppSecrets, false);
+
   const peer = createFakeEngine({ scene: () => [{ id: 'code', role: 'textbox', name: 'Code', value: '' }] });
-  await using other = await launch(peer.engine, { app: FAKE_APP, secrets: { CODE: () => 'fixture-only-code' } });
+  const code = when === 'static' ? 'fixture-only-code' : () => 'fixture-only-code';
+  await using other = await launch(peer.engine, { app: FAKE_APP, secrets: { CODE: code } });
   await other.app.open();
-  if ('${when}' === 'during') await screen.startRecording();
-  await other.screen.getByLabel('Code').fill(secrets.get('CODE'));
-  if ('${when}' === 'before') await screen.startRecording();
+  if (when === 'during') await screen.startRecording();
+  if (when !== 'static') await other.screen.getByLabel('Code').fill(secrets.get('CODE'));
+  if (when === 'overlap') await screen.startRecording();
   await other.dispose();
-  const side = { videos: await screen.stopRecording(), startMs: 0 };
+  if (when === 'before' || when === 'static') await screen.startRecording();
+  const videos = when === 'after' ? clean : await screen.stopRecording();
+  const side = { videos, startMs: 0 };
   const reason = /known app secrets/;
   ${denyReview}
+  assert.equal(recordedVideoInfo(videos)?.hasAppSecrets, true);
+  const copy = await import(import.meta.resolve('@e2e-dev/core/lib/run/secrecy') + '?second');
+  assert.notEqual(copy.processHasSeenAppSecret, secrecy.processHasSeenAppSecret);
+  assert.equal(copy.processHasSeenAppSecret(), true);
   const pixels = { binary: (await import('node:path')).resolve('unused') };
   await assert.rejects(compareVideos({ reference: side, candidate: side, durationMs: 10000, pixels }), /continuous coverage/);
-  await screen.startRecording();
-  const fresh = { videos: await screen.stopRecording(), startMs: 0 };
-  await assert.rejects(compareVideos({ reference: fresh, candidate: fresh, durationMs: 10000, native }), /continuous coverage/);
   assert.equal(calls, 0);
 });`;
-  const { project, outcome } = await runProject({ 'tests/video.e2e.ts': test }, { config: engineConfig(fake.engine) });
+  const configSource = `import { createFakeEngine, FAKE_APP } from '../../helpers/fake-engine.ts';
+export default { workers: 1, targets: [{ name: 'fake', engine: createFakeEngine({ video: true }).engine, app: FAKE_APP }] };`;
+  const { project, outcome } = await runProjectWithConfigFile({ 'tests/video.e2e.ts': test }, { configSource });
   try {
-    const attempt = resultByTitle(outcome, 'overlapping secret').attempts[0]!;
+    const attempt = resultByTitle(outcome, 'closed launch').attempts[0]!;
     expect(attempt.status, JSON.stringify(attempt.error)).toBe('passed');
   } finally {
     project.cleanup();

@@ -361,10 +361,11 @@ Redaction matches strings. These pass through:
 - video: it masks nothing and is labeled `redaction: "incomplete"`. A
   recording a hosted browser or device service keeps stays with that
   service, and the report holds only its URL.
-  Experimental `compareVideos` can send unmasked video. Use synthetic data only.
-  The helper refuses uploads if e2e knows of any app secret in the same process
-  during recording or at review time.
-  A recording can show sensitive information the runner does not know about.
+  Experimental `compareVideos` can send unmasked video. Once e2e learns an
+  app secret, `compareVideos` blocks uploads for the rest of the process,
+  including after the session closes. Run native review in a fresh process
+  with synthetic data only. A recording can show sensitive information the
+  runner does not know about.
 - in an `e2e explore --changed-since` brief, a run of fewer than 8
   characters of a value, such as a short last line of a multiline key that
   git prints on a line of its own,

@@ -598,11 +598,12 @@ dimensions up to 1280 by 720, with at most 500 frames and 32 MiB per
 recording. Install `ffprobe` and `ffmpeg` on `PATH`. Set `E2E_FFMPEG_PATH` to
 select a different `ffmpeg`.
 
-Native review requires `libx264` and an HTTP or HTTPS app. The helper refuses
-uploads if e2e knows of any app secret in the same process during recording
-or at review time. This rule covers secrets from a session that closes before
-you stop recording. Local comparison also works with file apps and configured
-secrets. Use a trusted binary because it receives unmasked frames.
+Native review requires `libx264` and an HTTP or HTTPS app. Once e2e learns
+an app secret, it refuses uploads for the rest of the process, including
+when the session closed before recording. Run native review in a fresh
+process with synthetic data. Local comparison also supports file apps and
+configured secrets. Use a trusted binary because it receives unmasked
+frames.
 
 For local comparison, build the Rust helper from the e2e repository root and
 pass its absolute path as `pixels.binary`. The npm package includes no binary.

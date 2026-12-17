@@ -52,6 +52,8 @@ interface SharedSecrets {
   readonly values: Map<string, { readonly entry: readonly [string, string]; owners: number }>;
   /** Counts the times a value appeared or disappeared; one more owner of a value already shared changes nothing. */
   revision: number;
+  /** Stays true after the last owner closes. No withdrawn values are kept here. */
+  hasSeenAppSecret: boolean;
 }
 
 const sharedSlot = realmSlot<SharedSecrets>(sharedSecretsBrand);
@@ -59,15 +61,10 @@ const sharedSlot = realmSlot<SharedSecrets>(sharedSecretsBrand);
 function shared(): SharedSecrets {
   let state = sharedSlot.get(globalThis);
   if (state === undefined) {
-    state = { values: new Map(), revision: 0 };
+    state = { values: new Map(), revision: 0, hasSeenAppSecret: false };
     sharedSlot.set(globalThis, state);
   }
   return state;
-}
-
-/** Changes when an app secret appears or leaves, independently of model provider keys. */
-export function appSecretRevision(): number {
-  return shared().revision;
 }
 
 /** One owner's share of values: more are added as it learns them, and all leave when it withdraws. */
@@ -287,6 +284,17 @@ const besideStatic: SecretsBeside = {
  */
 export const processSecrets = new SecretLedger([], processSecretsBeside);
 
+/** Keep the fact that an app secret was learned across copies of core, even if its owner already closed. */
+function registerProcessSecret(name: string, value: string): void {
+  if (value.length > 0) shared().hasSeenAppSecret = true;
+  processSecrets.register(name, value);
+}
+
+/** Whether the process has ever learned an app secret. Model provider keys are separate. */
+export function processHasSeenAppSecret(): boolean {
+  return shared().hasSeenAppSecret;
+}
+
 /**
  * `processSecrets.redact` for an error with no session to redact it. Reads
  * the environment first: a config that loads its keys itself
@@ -366,7 +374,7 @@ function seedProcess(secrets: ResolvedConfig['allSecrets']): SecretList {
   // A key exported since the process started, by a config file or a setup step.
   registerProviderKeys(process.env);
   const entries = staticSecretLedger(secrets).entries();
-  for (const [name, value] of entries) processSecrets.register(name, value);
+  for (const [name, value] of entries) registerProcessSecret(name, value);
   return entries;
 }
 
@@ -405,7 +413,7 @@ const sharingByLedger = new WeakMap<SecretLedger, Sharing>();
  */
 function learn(ledger: SecretLedger, name: string, value: string): void {
   if (ledger.register(name, value)) sharingByLedger.get(ledger)?.add(name, value);
-  processSecrets.register(name, value);
+  registerProcessSecret(name, value);
 }
 
 /**
