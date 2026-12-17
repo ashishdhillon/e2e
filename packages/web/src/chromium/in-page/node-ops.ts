@@ -1168,8 +1168,8 @@ export function nextFrame(): Promise<void> {
 
 
 /**
- * Calls `binding` with `id` each time the native box `node` stands for
- * takes a change that leaves it `want`, until `ms` passes. Runs in the engine's
+ * Calls `binding` with `id` each time the native box `input` takes a
+ * change that leaves it `want`, until `ms` passes. Runs in the engine's
  * isolated world, the one world the binding is in, so the page can neither
  * call it nor see it. The change is read as it bubbles to its last stop,
  * the window or the shadow root it stops at, after the app's own change
@@ -1178,24 +1178,14 @@ export function nextFrame(): Promise<void> {
  * window still lets this run, since a window closes only after the event,
  * and the report reaches the engine before the page's target goes away. A
  * box that cancels its click fires no change, and an app that stops the
- * change on the way leaves no report. The box watched is the one
- * Playwright's follow-label retargeting checks, such as the box a label
- * holds a switch for, where the event fires. A control that is no native
- * input fires no change the engine reads: it holds no listener and never
+ * change on the way leaves no report. `input` is the control the check
+ * reads, as `followLabel` resolved it, so the report and the reads are of
+ * one control. A control that is no native input, such as a switch a label
+ * holds, fires no change the engine reads: it holds no listener and never
  * reports. Sent as source text: self-contained.
  */
-export function reportChecked(node: Node, binding: string, id: string, want: boolean, ms: number): void {
-  if (!(node instanceof Element)) return;
-  const editable = (element: Element): boolean => element instanceof HTMLElement && element.isContentEditable;
-  let control = node;
-  if (!control.matches('input, textarea, select') && !editable(control)) {
-    control = control.closest('button, [role=button], [role=checkbox], [role=radio]') ?? control;
-  }
-  if (!control.matches('a, input, textarea, button, select, option, optgroup, [role=link], [role=button], [role=checkbox], [role=radio]') && !editable(control)) {
-    control = control.closest('label')?.control ?? control;
-  }
-  if (!(control instanceof HTMLInputElement)) return;
-  const input = control;
+export function reportChecked(input: Node, binding: string, id: string, want: boolean, ms: number): void {
+  if (!(input instanceof HTMLInputElement)) return;
   const report: unknown = Reflect.get(globalThis, binding);
   if (typeof report !== 'function') throw new Error(`this world has no ${binding} binding to report through`);
   const root = input.getRootNode();
