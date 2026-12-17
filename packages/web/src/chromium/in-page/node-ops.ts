@@ -1202,10 +1202,13 @@ export function reportChecked(node: Node, binding: string, id: string, want: boo
   const last = root instanceof ShadowRoot ? root : window;
   // A window already closing as the click landed closed first, as on a box
   // that closes it on mousedown: the click still lands and fires a change,
-  // since the window closes only after the event, but not because of it.
+  // since the window closes only after the event, but not because of it. A
+  // click from script, as a hover handler's, fires a change of its own that
+  // says nothing of the engine's click: it holds back every change until the
+  // next trusted click.
   let landedOpen = false;
-  const clicked = (): void => {
-    landedOpen = !window.closed;
+  const clicked = (event: Event): void => {
+    landedOpen = event.isTrusted && !window.closed;
   };
   // Only the browser's own change counts: one a click handler dispatches itself reads the box before a click it
   // then cancels is rolled back.

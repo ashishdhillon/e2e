@@ -345,20 +345,17 @@ let watches = 0;
  * Watches the native box `control` for a change to `want` until `stop`: the
  * page reports it through a binding only the engine's isolated world has. A
  * report sent before the change closes the tab arrives before the browser
- * detaches the tab's session. `undo(seen)` drops the first `seen` reports,
- * `seen()` as a read that finds the box back in its old state went out: a
- * report that arrives later still counts.
+ * detaches the tab's session.
  */
-async function watchChecked(control: Step, want: boolean): Promise<{ readonly seen: () => number; readonly reported: () => boolean; readonly undo: (seen: number) => void; readonly stop: () => void }> {
+async function watchChecked(control: Step, want: boolean): Promise<{ readonly reported: () => boolean; readonly stop: () => void }> {
   const { page, frameId } = control;
   const frame = page.frame(frameId);
   if (frame === undefined) throw stale('the frame the element is in went away');
   const { session } = frame;
   const id = String(++watches);
-  let reports = 0;
-  let dropped = 0;
+  let reported = false;
   const stop = session.on('Runtime.bindingCalled', (event) => {
-    if (event.name === CHECKED_BINDING && event.payload === id) reports += 1;
+    if (event.name === CHECKED_BINDING && event.payload === id) reported = true;
   });
   const objectGroup = newObjectGroup();
   try {
@@ -374,14 +371,7 @@ async function watchChecked(control: Step, want: boolean): Promise<{ readonly se
   } finally {
     page.releaseGroup(frameId, objectGroup);
   }
-  return {
-    seen: () => reports,
-    reported: () => reports > dropped,
-    undo: (seen) => {
-      dropped = seen;
-    },
-    stop,
-  };
+  return { reported: () => reported, stop };
 }
 
 /**
@@ -422,6 +412,8 @@ async function setChecked(step: Step, want: boolean): Promise<void> {
   if (control !== step) await waitReady(control, 'checkControlEnabled');
   const unchanged = (detail = ''): EngineError => notActionable(`${verb} clicked the control but its checked state did not change${detail}`);
   const watch = await watchChecked(control, want);
+  // A browser that went away closed every tab with it, and says nothing of the box.
+  const tabClosed = (): boolean => page.isClosed() && !page.connection.isClosed();
   // A tab that closed is done only if its box reported the wanted state: a click that went out can have changed
   // nothing, as one a handler cancels.
   const closedFailure = (cause: unknown): EngineError => {
@@ -432,11 +424,11 @@ async function setChecked(step: Step, want: boolean): Promise<void> {
   };
   try {
     try {
-      await clickNode(step, await actionableTarget(step, true), {});
+      await clickNode(step, await actionableTarget(step, true, { explainClose: true }), {});
     } catch (cause) {
       // A tab that closed before the click went out, as while its box was still disabled, says nothing of a change:
       // the click's own failure says why it never went out.
-      if (page.isClosed() && budget.sent) throw closedFailure(cause);
+      if (tabClosed() && budget.sent) throw closedFailure(cause);
       throw cause;
     }
     let first = true;
@@ -447,22 +439,15 @@ async function setChecked(step: Step, want: boolean): Promise<void> {
       evaluate: async () => {
         const firstRead = first;
         first = false;
-        const seen = watch.seen();
-        let state: boolean | null;
         try {
-          state = await op(control, 'readChecked');
+          return (await op(control, 'readChecked')) === want;
         } catch (cause) {
-          if (page.isClosed()) throw closedFailure(cause);
+          // A read that found the box unchanged came first: the tab closing later does not change it back.
+          if (tabClosed()) throw firstRead ? closedFailure(cause) : unchanged(' before its tab closed');
           if (!isStaleProtocolError(cause) && !isDetached(cause)) throw cause;
           if (firstRead) return true;
           throw unchanged(' before the control was replaced');
         }
-        // A report that arrived before this read went out is older than its answer: an app can take the change back
-        // after its box reported it. One that arrives while the read is on its way may be newer, and still counts:
-        // the connection hands the listener a report that came off the wire just after the read's answer before the
-        // read goes on, so the order of the two is lost here.
-        if (state !== want) watch.undo(seen);
-        return state === want;
       },
       onTimeout: () => unchanged(),
     });

@@ -173,9 +173,14 @@ function reportChange(node: Element, ms: number): Promise<boolean | null> {
     const scope = root instanceof ShadowRoot ? root : window;
     // A window already closing as the click landed closed first, as on a box
     // that closes it on mousedown: the click still lands and fires a change,
-    // since the window closes only after the event, but not because of it.
+    // since the window closes only after the event, but not because of it. A
+    // click from script, as a hover handler's, fires a change of its own that
+    // says nothing of the engine's click: every change waits for the next
+    // trusted click.
+    let trusted = false;
     let landedOpen = false;
-    const clicked = (): void => {
+    const clicked = (event: Event): void => {
+      trusted = event.isTrusted;
       landedOpen = !window.closed;
     };
     const done = (state: boolean | null): void => {
@@ -188,7 +193,7 @@ function reportChange(node: Element, ms: number): Promise<boolean | null> {
     // Only the browser's own change counts: one a click handler dispatches itself reads the box before a click it
     // then cancels is rolled back.
     const changed = (event: Event): void => {
-      if (event.isTrusted && event.target === input) done(landedOpen ? input.checked : null);
+      if (event.isTrusted && event.target === input && trusted) done(landedOpen ? input.checked : null);
     };
     // The DOM copies a target's listener list at the start of each phase on it, so a bubble listener added as the
     // change arrives runs after every listener added before then, such as one a click handler adds to undo the box

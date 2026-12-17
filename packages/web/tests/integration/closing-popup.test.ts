@@ -5,6 +5,7 @@ import { firefox, webkit } from 'playwright-core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { launch, prepare, type PreparedEngine } from '@e2e-dev/core';
 import { web, type BrowserName } from '../../src/index.ts';
+import { closeRemoteChrome, launchRemoteChrome, type RemoteChrome } from '../helpers/cdp-host.ts';
 
 const ROUTES: Readonly<Record<string, string>> = {
   '/opener': `<!doctype html><button onclick="window.open('/popup', '_blank')">Open</button><button onclick="window.open('/covered', '_blank')">Open covered</button><button onclick="window.open('/disabled', '_blank')">Open disabled</button>`,
@@ -15,7 +16,7 @@ const ROUTES: Readonly<Record<string, string>> = {
   // The box stays disabled, so the click waits for it to be enabled and never goes out. The tab then closes on its
   // own.
   '/disabled': `<!doctype html><label><input type="checkbox" disabled>Disabled</label><script>setTimeout(() => window.close(), 1000)</script>`,
-  '/popup': `<!doctype html><label><input type="checkbox" onchange="window.close()">Done</label><label><input type="checkbox" onchange="window.close()"><span>Span done</span></label><label><input type="checkbox" onchange="window.close()"><span role="switch" aria-checked="false">Switch done</span></label><label><input type="checkbox" checked onchange="window.close()">Keep open</label><label><input type="checkbox" onclick="event.preventDefault(); setTimeout(() => window.close(), 300)">Refuse</label><label><input type="checkbox" onclick="event.preventDefault(); window.close()">Refuse now</label><label><input type="checkbox" onchange="this.checked = false; window.close()">Revert</label><label><input type="checkbox" onmousedown="window.close()">Close on press</label><label><input type="checkbox" class="window-revert">Revert on window</label><label><input type="checkbox" onclick="window.addEventListener('change', () => { this.checked = !this.checked; window.close(); })">Revert later on window</label><label><input type="checkbox" checked onclick="window.addEventListener('change', () => { this.checked = !this.checked; window.close(); })">Restore later on window</label><label><input type="checkbox" onclick="this.dispatchEvent(new Event('change', { bubbles: true })); event.preventDefault(); window.close()">Send own change</label><label><input type="checkbox" onchange="if (this.dataset.again) return; this.dataset.again = 'yes'; this.checked = false; this.click()" onclick="if (this.dataset.again) window.addEventListener('change', () => { this.checked = false; window.close(); }, { once: true })">Click again</label><div id="host"></div><script>window.addEventListener('change', (event) => { if (event.target.classList.contains('window-revert')) { event.target.checked = false; window.close(); } }); document.getElementById('host').attachShadow({ mode: 'open' }).innerHTML = '<label><input type="checkbox" onchange="window.close()">Shadow done</label>';</script>`,
+  '/popup': `<!doctype html><label><input type="checkbox" onchange="window.close()">Done</label><label><input type="checkbox" onchange="window.close()"><span>Span done</span></label><label><input type="checkbox" onchange="window.close()"><span role="switch" aria-checked="false">Switch done</span></label><label><input type="checkbox" checked onchange="window.close()">Keep open</label><label><input type="checkbox" onclick="event.preventDefault(); setTimeout(() => window.close(), 300)">Refuse</label><label><input type="checkbox" onclick="event.preventDefault(); window.close()">Refuse now</label><label><input type="checkbox" onchange="this.checked = false; window.close()">Revert</label><label><input type="checkbox" onmousedown="window.close()">Close on press</label><label><input type="checkbox" class="window-revert">Revert on window</label><label><input type="checkbox" onclick="window.addEventListener('change', () => { this.checked = !this.checked; window.close(); })">Revert later on window</label><label><input type="checkbox" checked onclick="window.addEventListener('change', () => { this.checked = !this.checked; window.close(); })">Restore later on window</label><label><input type="checkbox" onclick="this.dispatchEvent(new Event('change', { bubbles: true })); event.preventDefault(); window.close()">Send own change</label><label><input type="checkbox" onchange="if (this.dataset.again) return; this.dataset.again = 'yes'; this.checked = false; this.click()" onclick="if (this.dataset.again) window.addEventListener('change', () => { this.checked = false; window.close(); }, { once: true })">Click again</label><label><input type="checkbox" onmouseover="if (this.dataset.hovered) return; this.dataset.hovered = 'yes'; this.click(); this.checked = false" onclick="if (event.isTrusted) { event.preventDefault(); window.close(); }">Click on hover</label><div id="host"></div><script>window.addEventListener('change', (event) => { if (event.target.classList.contains('window-revert')) { event.target.checked = false; window.close(); } }); document.getElementById('host').attachShadow({ mode: 'open' }).innerHTML = '<label><input type="checkbox" onchange="window.close()">Shadow done</label>';</script>`,
 };
 
 /** What a check whose click never went out fails with, as a partial error. */
@@ -120,10 +121,10 @@ describe.each(BROWSERS)('a popup tab a checkbox closes, in $name', ({ name, inst
     await expect(unchecked.getByRole('checkbox', 'Restore later on window').uncheck()).rejects.toMatchObject({ code: 'ACTION_FAILED' });
   });
 
-  it.skipIf(!installed)('fails a check whose click handler sends its own change and cancels the click, or whose change sets off a second click that adds a window change listener setting it back, as its popup tab closes', async () => {
+  it.skipIf(!installed)('fails a check whose click handler sends its own change and cancels the click, whose change sets off a second click that adds a window change listener setting it back, or whose hover clicks it from script before the click it cancels, as its popup tab closes', async () => {
     await using session = await launch(prepared);
     await session.screen.navigate('/opener');
-    for (const box of ['Send own change', 'Click again']) {
+    for (const box of ['Send own change', 'Click again', 'Click on hover']) {
       const popup = await session.waitForScreen(() => session.screen.getByRole('button', 'Open').click());
       await expect(popup.getByRole('checkbox', box).check(), box).rejects.toMatchObject({ code: 'ACTION_FAILED' });
     }
@@ -142,4 +143,80 @@ describe.each(BROWSERS)('a popup tab a checkbox closes, in $name', ({ name, inst
     const popup = await session.waitForScreen(() => session.screen.getByRole('button', 'Open disabled').click());
     await expect(popup.getByRole('checkbox', 'Disabled').check()).rejects.toMatchObject(disabled);
   });
+});
+
+describe('a popup tab a checkbox in an out-of-process frame closes', () => {
+  // The popup and its frame are on two sites, so a browser that isolates sites runs the frame in another process,
+  // whose session can go before the popup's.
+  const server = createServer((request, response) => {
+    const port = request.socket.localPort;
+    const pages: Readonly<Record<string, string>> = {
+      '/opener': `<!doctype html><button onclick="window.open('/framed', '_blank')">Open framed</button>`,
+      '/framed': `<!doctype html><iframe src="http://localhost:${port}/box"></iframe>`,
+      '/box': '<!doctype html><label><input type="checkbox" onchange="top.close()">Framed done</label>',
+    };
+    response.writeHead(200, { 'content-type': 'text/html' });
+    response.end(pages[request.url ?? '/'] ?? 'not found');
+  });
+
+  let chrome: RemoteChrome;
+  let prepared: PreparedEngine<ReturnType<typeof web>>;
+
+  beforeAll(async () => {
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    if (address === null || typeof address === 'string') throw new Error('test server has no port');
+    chrome = await launchRemoteChrome(['--site-per-process']);
+    prepared = prepare(web({ connect: { cdpEndpoint: () => chrome.endpoint } }), { app: { url: `http://127.0.0.1:${address.port}` } });
+  }, 60_000);
+
+  afterAll(async () => {
+    await prepared?.dispose();
+    if (chrome !== undefined) await closeRemoteChrome(chrome);
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+
+  it('treats a check whose change closes the popup tab from the frame as done', async () => {
+    await using session = await launch(prepared);
+    await session.screen.navigate('/opener');
+    for (let run = 0; run < 5; run += 1) {
+      const popup = await session.waitForScreen(() => session.screen.getByRole('button', 'Open framed').click());
+      await expect(popup.frameLocator('iframe').getByRole('checkbox', 'Framed done').check(), `run ${run}`).resolves.toBeUndefined();
+    }
+  }, 60_000);
+});
+
+describe('a browser that goes away while a check waits for its box', () => {
+  let chrome: RemoteChrome;
+  const server = createServer((request, response) => {
+    // The box's click asks for the browser to go, as a crash or a dropped connection takes it.
+    if (request.url === '/gone') void closeRemoteChrome(chrome);
+    response.writeHead(200, { 'content-type': 'text/html' });
+    response.end(`<!doctype html><label><input type="checkbox" onclick="event.preventDefault(); fetch('/gone')">Gone</label>`);
+  });
+
+  let prepared: PreparedEngine<ReturnType<typeof web>>;
+
+  beforeAll(async () => {
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    if (address === null || typeof address === 'string') throw new Error('test server has no port');
+    chrome = await launchRemoteChrome();
+    prepared = prepare(web({ connect: { cdpEndpoint: () => chrome.endpoint } }), { app: { url: `http://127.0.0.1:${address.port}` } });
+  }, 60_000);
+
+  afterAll(async () => {
+    await prepared?.dispose();
+    if (chrome !== undefined) await closeRemoteChrome(chrome);
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+
+  it('fails a check with the error of the lost browser, not as a box that did not change', async () => {
+    await using session = await launch(prepared);
+    await session.screen.navigate('/');
+    // The browser can go while the click is sent or while the box is read next: either error says the tab closed.
+    await expect(session.screen.getByRole('checkbox', 'Gone').check()).rejects.toMatchObject({
+      message: expect.stringContaining('the tab closed'),
+    });
+  }, 60_000);
 });

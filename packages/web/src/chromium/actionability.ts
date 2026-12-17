@@ -7,7 +7,7 @@
  */
 
 import { EngineError, pollCondition, type Deadline, type EngineCall, type ViewportPoint } from '@e2e-dev/core/engine';
-import { notActionable, stale } from './errors.ts';
+import { isDisconnectedError, notActionable, stale } from './errors.ts';
 import { activeUnder, nextFrame, type NodeOps, type Readiness, type ScrollAlign } from './in-page/node-ops.ts';
 import { newObjectGroup, type CdpPage } from './page.ts';
 
@@ -150,10 +150,14 @@ async function waitFrames(page: CdpPage, frameIds: readonly string[]): Promise<v
  * for it), through every frame around it. After each read where something
  * covered it, it is scrolled to the end, the centre, then the start of the
  * view in turn, as Playwright retries, to clear sticky chrome at an edge.
- * A swipe uses the current box without waiting for stability.
+ * A swipe uses the current box without waiting for stability. With
+ * `explainClose`, which only a caller that sent no input yet may ask for, a
+ * tab that closes after the element was found waiting fails as
+ * `INVALID_STATE` that says what it waited for.
  */
-export async function actionableTarget(target: NodeTarget, enabled: boolean | 'swipe'): Promise<ActionableTarget> {
+export async function actionableTarget(target: NodeTarget, enabled: boolean | 'swipe', { explainClose = false }: { readonly explainClose?: boolean } = {}): Promise<ActionableTarget> {
   let reason = 'it never became actionable';
+  let waited = false;
   let found: ActionableTarget | undefined;
   let covered = false;
   let retries = 0;
@@ -218,11 +222,14 @@ export async function actionableTarget(target: NodeTarget, enabled: boolean | 's
       try {
         answer = await probe();
       } catch (cause) {
-        // A tab that closed while the element waited says why the action never went out.
-        if (target.page.isClosed()) throw new EngineError('INVALID_STATE', `the tab closed while the element waited to take the action: ${reason}`, { retryable: false, cause });
+        // A tab that closed while the element waited says why the action never went out. Any other failure, and one once
+        // input went out, keeps its own meaning.
+        const closed = isDisconnectedError(cause) || (cause instanceof EngineError && cause.code === 'INVALID_STATE');
+        if (explainClose && waited && closed && target.page.isClosed()) throw new EngineError('INVALID_STATE', `the tab closed while the element waited to take the action: ${reason}`, { retryable: false, cause });
         throw cause;
       }
       if (typeof answer === 'string') {
+        waited = true;
         reason = answer;
         return false;
       }
