@@ -16,7 +16,6 @@ import {
   pollCondition,
   withTimeout,
   type LocatorAction,
-  type Momentum,
   type PointerAction,
   type ScrollDirection,
   type ViewportPoint,
@@ -42,9 +41,6 @@ const SWIPE_TO_MS = 300;
 
 /** The time between two moves of a paced drag: one frame at 60 Hz. */
 const FRAME_MS = 16;
-
-/** The share of a box one wheel scroll covers, by momentum, as the web engine scrolls. */
-const WHEEL_SHARE: Readonly<Record<Momentum, number>> = { none: 0.5, slow: 0.75, fast: 1.5 };
 
 /** What every action reads beside its window. */
 export interface ActionContext {
@@ -521,11 +517,15 @@ async function drag(budget: Budget, window: AppWindow, from: ViewportPoint, targ
   }
 }
 
-/** A wheel scroll with the pointer at a point, its distance a share of `box` by momentum, then a frame for the app to render it. */
-async function swipe(budget: Budget, window: AppWindow, at: ViewportPoint, box: Size, action: { readonly direction: ScrollDirection; readonly momentum?: Momentum }): Promise<void> {
+/**
+ * Sends a wheel event at `at` for `action.distance` of `box`, then waits a
+ * frame for the app to render. Ignores `durationMs` because wheel events have
+ * no drag.
+ */
+async function swipe(budget: Budget, window: AppWindow, at: ViewportPoint, box: Size, action: { readonly direction: ScrollDirection; readonly distance: number }): Promise<void> {
   const { direction } = action;
   const extent = direction === 'up' || direction === 'down' ? box.height : box.width;
-  const distance = Math.max(1, Math.round(extent * WHEEL_SHARE[action.momentum ?? 'none']));
+  const distance = Math.max(1, Math.round(extent * action.distance));
   const [deltaX, deltaY] = direction === 'down' ? [0, distance] : direction === 'up' ? [0, -distance] : direction === 'right' ? [distance, 0] : [-distance, 0];
   await budget.send(() => window.page.mouse.move(at.x, at.y));
   await sendWheel(budget, window, deltaX, deltaY);

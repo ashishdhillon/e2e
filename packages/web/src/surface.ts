@@ -92,6 +92,7 @@ import { NO_PAGE_OPEN, type OpenPage, type TabTarget } from './tab-target.ts';
 import { contextSettings, isPersistent, persistentContextLimit, type WebLaunchOptions } from './options.ts';
 import type { WebWorker } from './worker.ts';
 import {
+  currentViewport,
   dispatchedInput,
   BackgroundHandlers,
   invalidState,
@@ -99,7 +100,7 @@ import {
   isPwTimeout,
   message,
   navigationStaleOr,
-  performViewportSwipe,
+  performPointSwipe,
   pageScriptFailure,
   staleOr,
   translatePwError,
@@ -947,10 +948,11 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
 
   /**
    * One action on a located or observed node. A `swipe` on the observation
-   * root is the viewport swipe: a wheel gesture sized by the viewport, with no
-   * element resolved behind it, so it needs only the page; so is a `scrollTo`
-   * on the root, which scrolls the page, else the container under the viewport's center. Every other action
-   * on the root acts on the document element the root stands for.
+   * root sends a wheel event at the viewport's center sized by the scroll
+   * container under it, needing only the page. `scrollTo` on the root also
+   * needs only the page, scrolling the page or the container under the
+   * viewport's center. Every other action on the root acts on the document
+   * element the root stands for.
    */
   perform(ref: NodeRef, action: LocatorAction, operation: EngineCall): Promise<void> {
     return this.acted(operation, this.guard(
@@ -960,7 +962,8 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
         const { refs, page } = tab;
         if (action.kind === 'swipe' && ref.id === ROOT_NODE_ID) {
           tab.requireObservation();
-          return performViewportSwipe(page, action.direction, action.momentum ?? 'none');
+          const viewport = await currentViewport(page);
+          return performPointSwipe(page, { x: viewport.width / 2, y: viewport.height / 2 }, action.direction, action.distance, currentOperation.signal);
         }
         if (action.kind === 'scrollTo' && ref.id === ROOT_NODE_ID) {
           tab.requireObservation();

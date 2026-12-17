@@ -29,7 +29,7 @@ interface Settings {
 type RouteArgs = Parameters<BrowserMembers['route']>;
 type WaitOptions = { timeout?: number } | undefined;
 type HeadersMap = Readonly<Record<string, string>>;
-type AbortListener = (url: string, requestId: string, frameId: string) => void;
+type AbortListener = (url: string, requestId: string, frameId: string, resourceType: Protocol.Network.ResourceType) => void;
 type Body = () => Promise<Buffer>;
 type ReadBody = (start: () => Promise<Body>) => Promise<Body>;
 
@@ -904,7 +904,7 @@ export class CdpNetworkManager {
       if (this.aborted.size > 256) this.aborted.delete(this.aborted.keys().next().value!);
       for (const listener of this.abortListeners) {
         try {
-          listener(request.url, id, frameId);
+          listener(request.url, id, frameId, event.resourceType);
         } catch {
           // A failed observer must not leave a paused request hanging.
         }

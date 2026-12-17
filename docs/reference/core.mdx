@@ -271,6 +271,10 @@ It adds `name` and `target` to each context.
 - `platform` is `web`, `ios`, `android`, or a custom engine's own label.
 - On an engine with tabs or windows, `screens()`, `waitForScreen()`, and
   `newScreen()` give the others. `context.screen` stays on the first.
+- A failed operation rejects with a redacted error you can recognize with
+  `isE2EError`. It has a `code` and no raw `cause`. A custom code that contains
+  a secret becomes a generic code for the error category. If cleanup fails,
+  [`dispose()`](#dispose) rejects with an `AggregateError`.
 
 <Note>
   Await every call. One that nothing awaits rejects unhandled when its

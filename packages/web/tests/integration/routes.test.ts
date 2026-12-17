@@ -374,6 +374,29 @@ describe('browser route and waitForResponse decisions', () => {
     }
   });
 
+  it('waitForDownload aborts delayed trigger input so a timed-out trigger never clicks a late-mounted link', async () => {
+    await browser.shown.navigate('/');
+    await page.evaluate(() => {
+      (window as unknown as { lateClicked: boolean }).lateClicked = false;
+      setTimeout(() => {
+        const btn = document.createElement('button');
+        btn.textContent = 'Late download';
+        btn.addEventListener('click', () => { (window as unknown as { lateClicked: boolean }).lateClicked = true; });
+        document.body.append(btn);
+      }, 300);
+    });
+    await expect(browser.waitForDownload(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 350));
+      const [btn] = await surface.locate({ kind: 'query', query: { kind: 'role', value: { kind: 'string', value: 'button', exact: true }, name: { kind: 'string', value: 'Late download', exact: true } } }, call({ timeoutMs: 2_000 }));
+      if (btn !== undefined) await surface.perform(btn.ref, { kind: 'tap' }, call({ timeoutMs: 2_000 }));
+    }, { timeout: 150 })).rejects.toMatchObject({
+      code: 'ACTION_FAILED',
+      message: expect.stringContaining('exceeded its timeout'),
+    });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(await page.evaluate(() => (window as unknown as { lateClicked: boolean }).lateClicked)).toBe(false);
+  });
+
   it('saves each server-chosen name as one plain, numbered file inside the handle\'s folder, and reports a copy', async () => {
     const hostile = ['../../escape.txt', '..', '/etc/cron.d/job', 'C:\\Windows\\win.ini', 'report.pdf:hidden-stream'];
     await page.evaluate((count) => {
@@ -519,6 +542,41 @@ describe('browser route and waitForResponse decisions', () => {
       // Chromium can abort a back-to-back reload directly without re-showing beforeunload; every shown dialog must still be beforeunload.
       expect(seen.every((type) => type === 'beforeunload')).toBe(true);
       expect(await browser.shown.url()).toBe(`${origin}/draft-nav`);
+    } finally {
+      await off();
+    }
+  });
+
+  it('reports ACTION_FAILED when back() is cancelled by a dismissed beforeunload dialog even if beforeunload calls replaceState', async () => {
+    await browser.route('/draft-back', (route) => route.fulfill({
+      contentType: 'text/html',
+      body: `<!doctype html>
+        <title>Draft Back</title>
+        <input id="note" type="text">
+        <script>
+          window.addEventListener('beforeunload', (event) => {
+            history.replaceState(null, '', '/draft-back?dirty=1');
+            event.preventDefault();
+            event.returnValue = '';
+          });
+        </script>`,
+    }));
+    await browser.shown.navigate('/');
+    await browser.shown.navigate('/draft-back');
+    const seen: string[] = [];
+    const off = await browser.onDialog(async (dialog) => {
+      seen.push(dialog.type);
+      await dialog.dismiss();
+    });
+    try {
+      const [input] = await surface.locate({ kind: 'query', query: { kind: 'role', value: { kind: 'string', value: 'textbox', exact: true } } }, call({ timeoutMs: 5_000 }));
+      await surface.perform(input!.ref, { kind: 'fill', value: 'unsaved', sensitive: false }, call({ timeoutMs: 5_000 }));
+      await expect(browser.shown.back()).rejects.toMatchObject({
+        code: 'ACTION_FAILED',
+        message: expect.stringContaining('net::ERR_ABORTED'),
+      });
+      expect(seen).toEqual(['beforeunload']);
+      expect(await browser.shown.url()).toContain('/draft-back');
     } finally {
       await off();
     }

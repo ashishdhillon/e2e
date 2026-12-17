@@ -34,6 +34,7 @@ import {
   type PointerAction,
   type SelectOption,
   type SemanticNode,
+  type SwipeAction,
   type ViewportPoint,
 } from '@e2e-dev/core/engine';
 import { abortError, call, DriverFailure, loadNativeDriver, translate, type ActOptions, type DesktopDriver, type DriverCall, type Envelope, type PointerTarget, type PressOptions, type RawWindow, type Reopened, type RunningCopy } from './driver.ts';
@@ -48,9 +49,6 @@ import type { DesktopPlatform, ResolvedDesktopOptions } from './options.ts';
 import { describeCapture, windowPng } from './png.ts';
 import { AppProcess, NOT_SENT, type LaunchTarget } from './app-process.ts';
 import { OpenWindows, PointWindows, UNKNOWN_SHEET, UNREADABLE, byPreference, closedWindow, lockedScreen, pointIn, sameSheet, sheetKey, type CallWindow, type WindowListing } from './windows.ts';
-
-/** How far a swipe scrolls, in screens of the scrolled area, by its momentum: the web engine's strides, so a momentum means the same on every engine. */
-const SWIPE_PAGES = { slow: 0.75, none: 0.5, fast: 1.5 } as const;
 
 /** The cause of a read that found the app's windows but could read none of them. */
 
@@ -980,7 +978,7 @@ export class DesktopSurface {
       const target = screen?.scrollTargets?.[axis];
       if (target === undefined && screen?.cutShort === true) throw partialRead(`what in it scrolls ${axis === 'vertical' ? 'up and down' : 'sideways'}`);
       if (target === undefined) throw notActionable(`the window has nothing that scrolls ${axis === 'vertical' ? 'up and down' : 'sideways'}`);
-      await this.scroll(this.binding({ id: target, revision: '' }, where), action.direction, action.momentum, operation);
+      await this.scroll(this.binding({ id: target, revision: '' }, where), action, operation);
       return this.settle(operation);
     }
     const binding = this.binding(ref, where);
@@ -1068,7 +1066,7 @@ export class DesktopSurface {
         await this.select(binding, optionLabel(action.value), operation);
         break;
       case 'swipe':
-        await this.scroll(binding, action.direction, action.momentum, operation);
+        await this.scroll(binding, action, operation);
         break;
       case 'longPress':
       case 'setInputFiles':
@@ -1142,9 +1140,9 @@ export class DesktopSurface {
     }
   }
 
-  private async scroll(binding: NodeBinding, direction: string, momentum: string | undefined, operation: EngineCall): Promise<void> {
-    const pages = momentum === 'fast' ? SWIPE_PAGES.fast : momentum === 'slow' ? SWIPE_PAGES.slow : SWIPE_PAGES.none;
-    await this.refCommand('scroll', binding, operation, { direction, pages });
+  /** Scrolls by `distance` of the target area, matching the web engine. Ignores `durationMs` because desktop scrolls have no drag. */
+  private async scroll(binding: NodeBinding, action: SwipeAction, operation: EngineCall): Promise<void> {
+    await this.refCommand('scroll', binding, operation, { direction: action.direction, pages: action.distance });
   }
 
   /** A pointer action at the center of a node the driver gave no ref, through the checks a point action makes: the node's window forward, the point inside it. */

@@ -730,7 +730,8 @@ const url = await screen.url();
 #### `waitForURL`
 
 Waits for the tab's URL to match, within the test's timeout or its own
-`timeout`.
+`timeout`. Resolves as soon as the URL matches without waiting for `load`
+(unlike Playwright's `page.waitForURL` default).
 
 ```ts
 await screen.waitForURL('**/checkout');

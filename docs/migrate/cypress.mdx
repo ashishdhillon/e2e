@@ -131,7 +131,7 @@ Planned gaps are on the roadmap, and Not yet gaps have no date. Not planned gaps
 | `.trigger()` | `hover()`, `dragTo()`; for other synthetic events use `screen.evaluate` |
 | `cy.intercept({ headers })` and other header matchers | Check `route.request.headers` in the handler, otherwise call `route.fallback()` |
 | `cy.wait('@alias')`, `.its('request.body')`, `@alias.all` | Start `context.waitForResponse` or `context.waitForRequest` before the action with a pattern or predicate, then parse the raw `postData` string on `response.request` or the returned `WebRequest`. For `@alias.all`, record each request in a `context.route` handler |
-| `Cypress.on('uncaught:exception')` | An app error doesn't fail a test. To fail on one, assert that `await app.errors.snapshot()` is empty. See [`app.errors`](/reference/app#errors) |
+| `Cypress.on('uncaught:exception')` | An app error doesn't fail a test by default. Set [`failOnAppError: true`](/reference/config#failonapperror) to fail like Cypress, and `failOnAppError: false` on a test whose handler returned `false`. See [`app.errors`](/reference/app#errors) |
 | `--browser chrome`, `edge`, `electron`, `before:browser:launch` | `web({ browser: 'chromium' })`, or attach to your own Chrome with `web({ connect: { cdpEndpoint } })` |
 | `cypress open`, time-travel snapshots | `npx e2e run --headed --watch`, or `--step`; the [trace page](/debugging#traces) shows each step after the run |
 | `before()` and `after()` that drive the app | UI setup in `beforeEach`, cleanup in `afterEach`; sign-in in a top-level `test.setup` that saves a session |

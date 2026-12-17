@@ -11,7 +11,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { CdpPageLogTracker, installCdpAppLog } from '../../src/chromium/app-log.ts';
 import type { Connection, Session } from '../../src/chromium/cdp/connection.ts';
 import { clearCookies, getCookies, setCookies } from '../../src/chromium/cookies.ts';
-import { CdpDownloadManager, onDownloadCancel } from '../../src/chromium/downloads.ts';
+import { CdpDownloadManager, downloadCancelSignal } from '../../src/chromium/downloads.ts';
 import { isNavigationRaceError } from '../../src/chromium/errors.ts';
 import { Ffmpeg } from '../../src/chromium/ffmpeg.ts';
 import * as launch from '../../src/chromium/launch.ts';
@@ -1221,28 +1221,23 @@ echo libvpx-vp9
     expect(emit).not.toHaveBeenCalled();
   });
 
-  it('releases only hooks registered inside the timed-out download trigger, never unrelated concurrent actions', async () => {
-    let triggerDone = false;
-    let unrelatedReleased = false;
-    const offUnrelated = onDownloadCancel(() => { unrelatedReleased = true; });
+  it('aborts only the signal exposed inside the timed-out download trigger, never unrelated concurrent actions', async () => {
+    let triggerSignal: AbortSignal | undefined;
+    expect(downloadCancelSignal()).toBeUndefined();
     const downloads = new CdpDownloadManager(connection, contextId, {
       dir,
       emit: vi.fn(),
       ownsFrame: (id) => id === targetId,
     });
     await downloads.configure();
-    try {
-      await expect(downloads.collectDownloads(async () => {
-        await new Promise<void>((resolve) => {
-          const off = onDownloadCancel(() => { off(); resolve(); });
-        });
-        triggerDone = true;
-      }, 1, 'context.waitForDownload', call(100))).rejects.toMatchObject({ code: 'ACTION_FAILED' });
-      expect(triggerDone).toBe(true);
-      expect(unrelatedReleased).toBe(false);
-    } finally {
-      offUnrelated();
-    }
+    await expect(downloads.collectDownloads(async () => {
+      triggerSignal = downloadCancelSignal();
+      await new Promise<void>((resolve) => {
+        triggerSignal?.addEventListener('abort', () => resolve(), { once: true });
+      });
+    }, 1, 'context.waitForDownload', call(100))).rejects.toMatchObject({ code: 'ACTION_FAILED' });
+    expect(triggerSignal?.aborted).toBe(true);
+    expect(downloadCancelSignal()).toBeUndefined();
   });
 
   it('does not treat an already-classified TestError as a raw navigation race', () => {

@@ -124,7 +124,7 @@ describe('CDP session recovery', () => {
       expect(await recovered.evaluate(async () => (await fetch('/kept-route')).text())).toBe('route kept');
       expect(await recovered.evaluate(() => confirm('Handler survived?'))).toBe(true);
       await expect(handle.perform(stale.ref, { kind: 'tap' }, operation())).rejects.toMatchObject({ code: 'NODE_STALE' });
-      await expect(handle.perform(observation.root.ref, { kind: 'swipe', direction: 'down' }, operation()))
+      await expect(handle.perform(observation.root.ref, { kind: 'swipe', direction: 'down', distance: 0.5, durationMs: 400 }, operation()))
         .rejects.toMatchObject({ code: 'NODE_STALE' });
       await expect(handle.performAt({ x: 1, y: 1 }, { kind: 'tap' }, operation())).rejects.toMatchObject({ code: 'NODE_STALE' });
       await handle.observe({}, operation());
@@ -796,15 +796,24 @@ describe('CDP session recovery', () => {
     const { handle } = await start({ cdpEndpoint: () => remote.endpoint, reconnectEndpoint: () => remote.endpoint });
     const conn = connectionOf(handle);
     const send = conn.send.bind(conn);
-    vi.spyOn(conn, 'send').mockImplementationOnce(async (method, params, sessionId) => {
+    let dropped = false;
+    const spy = vi.spyOn(conn, 'send').mockImplementation(async (method, params, sessionId) => {
       const pending = send(method, params, sessionId);
-      conn.close();
+      if (!dropped && method === 'DOMSnapshot.captureSnapshot') {
+        dropped = true;
+        conn.close();
+      }
       return pending;
     });
-    await expect(handle.artifacts.screenshot({}, operation())).rejects.toMatchObject({
-      code: 'ENGINE_FAILURE',
-      message: expect.stringContaining('CDP transport disconnected'),
-    });
+    try {
+      await expect(handle.artifacts.screenshot({}, operation())).rejects.toMatchObject({
+        code: 'ENGINE_FAILURE',
+        message: expect.stringContaining('CDP transport disconnected'),
+      });
+      expect(dropped).toBe(true);
+    } finally {
+      spy.mockRestore();
+    }
     const recovered = await handle.artifacts.screenshot({}, operation());
     expect(recovered.size).toBeGreaterThan(0);
   });

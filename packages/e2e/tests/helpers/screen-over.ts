@@ -57,6 +57,10 @@ export interface ScreenOverOptions {
   readonly modifiers?: boolean;
   /** Action and assertion timeout in milliseconds. */
   readonly timeoutMs: number;
+  /** The attempt's deadline in milliseconds, which caps every step's; default 10000. */
+  readonly attemptMs?: number;
+  /** The attempt's signal; aborting it cancels the running step. Default one that never aborts. */
+  readonly signal?: AbortSignal;
 }
 
 /** A screen, the locator engine under it, and the recorder of its steps, over the engine `options` describe. */
@@ -93,10 +97,10 @@ export async function screenOver(options: ScreenOverOptions): Promise<{ screen: 
     }),
   });
   const steps = new StepRecorder('attempt');
-  const signal = new AbortController().signal;
+  const signal = options.signal ?? new AbortController().signal;
   const locatorEngine = LocatorEngine.create({
     session: await openEngineSession(engine, options.artifactsDir === undefined ? {} : { artifactsDir: options.artifactsDir }),
-    budget: new AttemptBudget(signal, new Deadline(10_000)),
+    budget: new AttemptBudget(signal, new Deadline(options.attemptMs ?? 10_000)),
     runId: 'run',
     attemptId: 'attempt',
     actionTimeout: options.timeoutMs,

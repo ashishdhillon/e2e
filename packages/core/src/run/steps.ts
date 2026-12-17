@@ -10,7 +10,7 @@ import { readRecordedModel } from '../cache/trace-fields.ts';
 import { bound } from '../internal/text.ts';
 import { markAbandonedRejection, relocateStack } from '../internal/abandoned.ts';
 import { withAiTraceStep } from '../internal/ai-trace.ts';
-import { asEngineError, classifyError, redactErrorDetails, serializeError, TestError, withHint, type E2EError, type SerializedError } from '../internal/errors.ts';
+import { asEngineError, classifyError, serializeError, TestError, withHint, type E2EError, type SerializedError } from '../internal/errors.ts';
 import { timestamp } from '../internal/ids.ts';
 import { abortError, cancelledError, withAbort } from '../internal/time.ts';
 import { sourceLocation, type SourceLocation } from '../internal/source.ts';
@@ -21,7 +21,8 @@ import type { AppEvent } from '../engine/surface.ts';
 import { MAX_EVENT_DETAIL_CHARS, type STEP_KINDS, type StepEvent } from './step-event.ts';
 import { compareScreens, type ScreenText, type StepScreen } from './step-screens.ts';
 import { readSignal } from './operation-scope.ts';
-import { processSecrets, registerProviderKeys } from './secrecy.ts';
+import { processSecrets, redactError, registerProviderKeys } from './secrecy.ts';
+import { redactedCopy } from './redact-opening.ts';
 import { AppLogStore } from './log-stream.ts';
 
 export { MAX_EVENT_DETAIL_CHARS, type StepEvent };
@@ -282,26 +283,6 @@ function failedStatus(error: { readonly code: string }, cause: unknown): StepRec
   return isAgentError(cause) && cause.blocked ? 'blocked' : 'failed';
 }
 
-/** How many causes down a thrown error is redacted; a chain is rarely three deep. */
-const MAX_REDACTED_CAUSES = 8;
-
-/** Replaces secret values in the message, stack, and details of a thrown error and of the causes under it, keeping each error's identity. */
-function redactErrorInPlace(thrown: unknown, redact: (text: string) => string): void {
-  let error: unknown = thrown;
-  for (let depth = 0; error instanceof Error && depth < MAX_REDACTED_CAUSES; depth += 1) {
-    try {
-      error.message = redact(error.message);
-      if (error.stack !== undefined) error.stack = redact(error.stack);
-      // An agent error keeps its message twice: as `message` and as `explanation`.
-      if (isAgentError(error)) (error as { explanation: string }).explanation = redact(error.explanation);
-      redactErrorDetails(error, redact);
-    } catch {
-      // A frozen error keeps its text; nothing more can be done to it here.
-    }
-    error = error.cause;
-  }
-}
-
 /**
  * A failed model call, rebuilt as this copy's own agent error with its code,
  * its `blocked` flag, and its text redacted, and no cause. Whoever catches a
@@ -317,9 +298,11 @@ function modelFailure(cause: unknown, redact: (text: string) => string): AgentEr
   }
   const error = new AgentError(cause.code, redact(cause.explanation), {
     blocked: cause.blocked,
-    ...(cause.screenshot === undefined ? {} : { screenshot: cause.screenshot }),
+    ...(cause.screenshot === undefined ? {} : { screenshot: redact(cause.screenshot) }),
   });
-  if (cause.stack !== undefined) error.stack = redact(cause.stack);
+  // The constructor captured a stack of its own that no redactor has seen, so a stackless failure stays stackless.
+  if (typeof cause.stack === 'string') error.stack = redact(cause.stack);
+  else delete error.stack;
   return error;
 }
 
@@ -332,13 +315,16 @@ export interface StepRecorderOptions {
   readonly projectRoot?: string;
   /** Replaces secret values in a step's label, and in its error's message and details, before the record keeps them. */
   readonly redact?: (text: string) => string;
+  /** `redact` for text cut at a length limit (`SecretLedger.redactCut`), such as an app log field; `redact` without it. */
+  readonly redactCut?: (text: string) => string;
   /** Cuts every running step when it aborts: the step fails with the signal's error and its body is abandoned. */
   readonly signal?: AbortSignal;
   /**
    * Throws a failed step's error classified and redacted, as its record
-   * keeps it: a program with no report around it reads the thrown error
-   * itself, so it must carry a `code`, and an engine's message quotes the
-   * screen. Off in a run, whose report classifies and redacts.
+   * keeps it, and rebuilt without its cause: a program with no report around
+   * it reads the thrown error itself, so it must carry a `code`, and an
+   * engine's message quotes the screen. Off in a run, whose report
+   * classifies and redacts.
    */
   readonly redactThrown?: boolean;
   /**
@@ -610,6 +596,7 @@ export class StepRecorder {
   /** The root step sources are read against. */
   readonly projectRoot: string | undefined;
   private readonly redact: ((text: string) => string) | undefined;
+  private readonly redactCut: ((text: string) => string) | undefined;
   private readonly signal: AbortSignal | undefined;
   private readonly redactThrown: boolean;
   private retainSteps: number | undefined;
@@ -636,10 +623,14 @@ export class StepRecorder {
     this.onProgress = options.onProgress;
     this.projectRoot = options.projectRoot;
     this.redact = options.redact;
+    this.redactCut = options.redactCut ?? options.redact;
     this.signal = options.signal;
     this.redactThrown = options.redactThrown === true;
     this.hold = options.hold;
-    this.appLogs = options.appLogs ?? new AppLogStore((text) => this.redactText(text));
+    this.appLogs = options.appLogs ?? new AppLogStore(
+      (text) => this.redactText(text),
+      (text) => this.redactCut?.(text) ?? text,
+    );
   }
 
   /** Names what times the running phase out, until the returned function is called. One at a time: a phase has one timeout. */
@@ -658,13 +649,14 @@ export class StepRecorder {
    * steps before its own stays the context's. Its prose is redacted by
    * `redact`, then by this recorder: either may know a value the other does not.
    */
-  forContext(actor: string, options: Pick<StepRecorderOptions, 'redact' | 'signal'>): StepRecorder {
-    const { redact } = options;
+  forContext(actor: string, options: Pick<StepRecorderOptions, 'redact' | 'redactCut' | 'signal'>): StepRecorder {
+    const { redact, redactCut = redact } = options;
     return new StepRecorder(
       this.idPrefix,
       {
         maxEventsPerStep: this.maxEventsPerStep,
         redact: (text) => this.redactText(redact?.(text) ?? text),
+        redactCut: (text) => this.redactCut?.(redactCut?.(text) ?? text) ?? text,
         ...(this.onProgress === undefined ? {} : { onProgress: this.onProgress }),
         ...(this.projectRoot === undefined ? {} : { projectRoot: this.projectRoot }),
         ...(options.signal === undefined ? {} : { signal: options.signal }),
@@ -704,6 +696,17 @@ export class StepRecorder {
   /** Replaces secret values in text the way every record is redacted; identity without a redactor. */
   redactText(text: string): string {
     return this.redact?.(text) ?? text;
+  }
+
+  /** Window reads leave no step record, but their failures still reach the caller. */
+  async unrecorded<T>(read: () => Promise<T>): Promise<T> {
+    try {
+      return await read();
+    } catch (cause) {
+      if (!this.redactThrown) throw cause;
+      registerProviderKeys(process.env);
+      throw redactedCopy(cause, this.redact ?? redactError);
+    }
   }
 
   /** Whether a step is still executing. */
@@ -1098,12 +1101,14 @@ export class StepRecorder {
       const error = cut ?? failed;
       record.status = failedStatus(error, cause);
       // A test catching a handle failure must see the same public code as the step report.
-      const onward = cut ?? failure ?? (this.redactThrown || asEngineError(cause) !== undefined ? error : cause);
+      // A cut is built here with a stack of its own, so it is copied even over a model failure that is already redacted.
+      const onward = this.redactThrown && (failure === undefined || cut !== undefined)
+        ? redactedCopy(cut ?? cause, this.redact ?? redactError)
+        : cut ?? failure ?? (asEngineError(cause) !== undefined ? error : cause);
       this.recordError(step, error, cause, onward);
       if (reading?.aborted === true && (error.code === 'CANCELLED' || thrown === reading.reason)) {
         markAbandonedRejection(onward);
       }
-      if (failure === undefined && this.redactThrown && this.redact !== undefined) redactErrorInPlace(error, this.redact);
       step.group?.rethrown.add(onward);
       throw onward;
     } finally {

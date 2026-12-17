@@ -17,7 +17,7 @@ screen
                         group #inventory-scroll
                           group
                             heading "Inventory heading" text="Plain controls, every state exposed" #inventory-header content-desc="Inventory heading"
-                            text "scheme: dark" #color-scheme
+                            text "scheme: light" #color-scheme
                             text "orientation: portrait" #orientation
                             text "411x914" #window-size
                             tablist #section-tabs

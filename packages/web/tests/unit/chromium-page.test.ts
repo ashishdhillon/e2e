@@ -284,7 +284,7 @@ describe('CdpPage on real Chromium', () => {
 
   it('swipes the page, and reports a frame that is not there', async () => {
     await evaluate('window.scrollTo(0, 0)');
-    await performOnNode(page, registry, { id: 'root', revision: '' }, { kind: 'swipe', direction: 'down' }, call());
+    await performOnNode(page, registry, { id: 'root', revision: '' }, { kind: 'swipe', direction: 'down', distance: 0.5, durationMs: 400 }, call());
     await expect.poll(() => evaluate<number>('window.scrollY')).toBeGreaterThan(0);
     await evaluate('window.scrollTo(0, 0)');
     await expect(find(frameNode('#missing', role('button')))).rejects.toMatchObject({ code: 'FRAME_NOT_FOUND' });

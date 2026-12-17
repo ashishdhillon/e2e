@@ -248,7 +248,7 @@ describe('DesktopSurface: acting', () => {
 
   it('reports an action still running when its budget ran out as possibly committed, and a cancelled one as cancelled', async () => {
     const { surface, byTestId } = await launched({ act: [{ ok: true, data: {}, sleepMs: 3_000 }] });
-    await expect(surface.perform(byTestId('sign-in'), { kind: 'tap' }, { ...operation(), timeoutMs: 600 })).rejects.toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED' });
+    await expect(surface.perform(byTestId('sign-in'), { kind: 'tap' }, { ...operation(), timeoutMs: 600 })).rejects.toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED', cause: expect.objectContaining({ code: 'OPERATION_TIMEOUT' }) });
     const controller = new AbortController();
     setTimeout(() => controller.abort(), 200);
     await expect(surface.perform(byTestId('sign-in'), { kind: 'tap' }, { ...operation(), signal: controller.signal })).rejects.toMatchObject({ code: 'CANCELLED' });
@@ -297,16 +297,16 @@ describe('DesktopSurface: acting', () => {
     expect(last(fake, 'act')).toMatchObject({ ref: '@s:e1', action: 'scrollTo' });
   });
 
-  it('scrolls the window on a root swipe right after a restart, by its momentum', async () => {
+  it('scrolls the window on a root swipe right after a restart, by its distance in pages', async () => {
     const scrollable = screen('w-mine', { name: 'List', bounds: { x: 0, y: 0, width: 100, height: 100 }, children: [{ role: 'scrollarea', ref_id: '@s9:e1', available_actions: ['Scroll'], scroll_axes: ['vertical', 'horizontal'] }] });
     const { surface, fake } = await launched({ snapshot: [scrollable] }, { observe: false });
     await surface.openApp(operation(), true);
-    await surface.perform({ id: 'root', revision: '' }, { kind: 'swipe', direction: 'down' }, operation());
+    await surface.perform({ id: 'root', revision: '' }, { kind: 'swipe', direction: 'down', distance: 0.5, durationMs: 400 }, operation());
     expect(last(fake, 'act')).toMatchObject({ ref: '@s9:e1', action: 'scroll', direction: 'down', pages: 0.5 });
-    await surface.perform({ id: 'root', revision: '' }, { kind: 'swipe', direction: 'up', momentum: 'fast' }, operation());
-    expect(last(fake, 'act')).toMatchObject({ direction: 'up', pages: 1.5 });
-    await surface.perform({ id: 'root', revision: '' }, { kind: 'swipe', direction: 'left', momentum: 'slow' }, operation());
-    expect(last(fake, 'act')).toMatchObject({ direction: 'left', pages: 0.75 });
+    await surface.perform({ id: 'root', revision: '' }, { kind: 'swipe', direction: 'up', distance: 1, durationMs: 400 }, operation());
+    expect(last(fake, 'act')).toMatchObject({ direction: 'up', pages: 1 });
+    await surface.perform({ id: 'root', revision: '' }, { kind: 'swipe', direction: 'left', distance: 0.25, durationMs: 400 }, operation());
+    expect(last(fake, 'act')).toMatchObject({ direction: 'left', pages: 0.25 });
   });
 
   it('scrolls the node that scrolls sideways on a root swipe left or right, and the one that scrolls up and down otherwise', async () => {
@@ -320,7 +320,7 @@ describe('DesktopSurface: acting', () => {
     });
     const { surface, fake } = await launched({ snapshot: [store] }, { observe: false });
     for (const [direction, ref] of [['left', '@s:e1'], ['right', '@s:e1'], ['up', '@s:e2'], ['down', '@s:e2']] as const) {
-      await surface.perform({ id: 'root', revision: '' }, { kind: 'swipe', direction }, operation());
+      await surface.perform({ id: 'root', revision: '' }, { kind: 'swipe', direction, distance: 0.5, durationMs: 400 }, operation());
       expect(last(fake, 'act')).toMatchObject({ ref, action: 'scroll', direction });
     }
   });
@@ -328,7 +328,7 @@ describe('DesktopSurface: acting', () => {
   it('scrolls the window as it is now on a root swipe, not the container of an older observation', async () => {
     const read = (id: string) => screen('w-mine', { name: 'List', bounds: { x: 0, y: 0, width: 100, height: 100 }, children: [{ role: 'scrollarea', name: id, ref_id: `@${id}:e1`, available_actions: ['Scroll'], scroll_axes: ['vertical'] }] });
     const { surface, fake } = await launched({ snapshot: [read('s1'), read('s1'), read('s2')] });
-    await surface.perform({ id: 'root', revision: '' }, { kind: 'swipe', direction: 'down' }, operation());
+    await surface.perform({ id: 'root', revision: '' }, { kind: 'swipe', direction: 'down', distance: 0.5, durationMs: 400 }, operation());
     expect(last(fake, 'act')).toMatchObject({ ref: '@s2:e1', action: 'scroll' });
   });
 
@@ -731,7 +731,7 @@ describe('DesktopSurface: typing', () => {
     const whole = screen('w-mine', { ...window, children: [] });
     const { surface } = await launched({ snapshot: [whole, cut] }, { observe: false });
     await expect(surface.typeText('ada', { replace: false }, operation())).rejects.toMatchObject({ code: 'NODE_STALE', retryable: true, message: expect.stringMatching(/which field has keyboard focus/) });
-    await expect(surface.perform({ id: 'root', revision: '' }, { kind: 'swipe', direction: 'down' }, operation())).rejects.toMatchObject({ code: 'NODE_STALE', retryable: true, message: expect.stringMatching(/what in it scrolls/) });
+    await expect(surface.perform({ id: 'root', revision: '' }, { kind: 'swipe', direction: 'down', distance: 0.5, durationMs: 400 }, operation())).rejects.toMatchObject({ code: 'NODE_STALE', retryable: true, message: expect.stringMatching(/what in it scrolls/) });
   });
 });
 

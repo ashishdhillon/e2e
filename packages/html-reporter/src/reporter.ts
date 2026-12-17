@@ -162,7 +162,7 @@ async function pageMedia(
  * download from the app under test) is stored as `application/octet-stream`,
  * which the browser saves instead of rendering.
  */
-const INERT_TYPE = /^(?:image\/(?:png|jpeg|webp|gif)|video\/(?:mp4|webm|quicktime)|text\/plain|application\/json)$/u;
+const INERT_TYPE = /^(?:image\/(?:png|jpeg|webp|gif)|video\/(?:mp4|webm|quicktime)|text\/plain|application\/json|application\/x-ndjson)$/u;
 const INERT_IMAGE_TYPE = /^image\/(?:png|jpeg|webp|gif)$/u;
 
 /**

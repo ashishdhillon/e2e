@@ -11,7 +11,7 @@ import { AttemptBudget } from './budget.ts';
 import type { EngineHost, RestoredState, SessionPlan } from './engine-host.ts';
 import { createClient, preloadAgentIfNeeded, type ArtifactSink, type Client, type ClientEnvironment } from './client.ts';
 import { routeDownloads } from './downloads.ts';
-import { redactForSession, sessionLedger } from './secrecy.ts';
+import { processSecrets, redactForSession, sessionLedger } from './secrecy.ts';
 import { StepRecorder, type StepRecorderOptions } from './steps.ts';
 import { ModelAdapters } from './model-adapters.ts';
 
@@ -36,7 +36,7 @@ interface SessionOptions {
   readonly agent?: string | undefined;
   readonly onProgress?: StepRecorderOptions['onProgress'];
   readonly test?: Pick<ExecutorAttempt, 'testId' | 'index' | 'titlePath'>;
-  steps?(own: Required<Pick<StepRecorderOptions, 'redact' | 'signal'>>): StepRecorder;
+  steps?(own: Required<Pick<StepRecorderOptions, 'redact' | 'redactCut' | 'signal'>>): StepRecorder;
   output(options: SessionOutputOptions): SessionOutput;
   readonly models?: ModelAdapters;
   /** Bind replay only after the engine has accepted the launch. */
@@ -116,8 +116,9 @@ export async function launchSession(
   const attemptSignal = AbortSignal.any([host.signal, options.signal, end.signal]);
   let session: TargetSession | undefined;
   const redact = (text: string): string => redactForSession(session, config.allSecrets, text);
-  const steps = options.steps?.({ redact, signal: attemptSignal }) ?? new StepRecorder(attemptId, {
-    maxEventsPerStep: config.limits.maxEventsPerStep, projectRoot: config.projectRoot, redact, signal: attemptSignal,
+  const redactCut = (text: string): string => (session === undefined ? processSecrets : sessionLedger(session, config.allSecrets)).redactCut(text);
+  const steps = options.steps?.({ redact, redactCut, signal: attemptSignal }) ?? new StepRecorder(attemptId, {
+    maxEventsPerStep: config.limits.maxEventsPerStep, projectRoot: config.projectRoot, redact, redactCut, signal: attemptSignal,
     ...(options.onProgress === undefined ? {} : { onProgress: options.onProgress }),
     ...(options.redactThrown === true ? { redactThrown: true } : {}),
   });

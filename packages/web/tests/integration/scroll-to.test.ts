@@ -299,7 +299,7 @@ describe('scrolling through the engine', () => {
       };
     });
     for (const row of ['Row 7', 'Row 13', 'Row 19']) {
-      await handle.perform(list!.ref, { kind: 'swipe', direction: 'down', momentum: 'slow' }, operation());
+      await handle.perform(list!.ref, { kind: 'swipe', direction: 'down', distance: 0.75, durationMs: 400 }, operation());
       expect(await shown.evaluate(() => document.getElementById('list')!.dataset.first)).toBe(row);
     }
     expect(await shown.evaluate(() => document.querySelector('main')!.dataset.measured ?? 'no')).toBe('no');
@@ -315,7 +315,7 @@ describe('scrolling through the engine', () => {
     const [list] = await handle.locate(selectorNode('#list'), operation());
     // The relative wrapper does not clip, but makes the static outer box clip this absolute list.
     expect((await handle.measureViewportIntersection(list!.ref, operation())).ratio).toBe(0);
-    await handle.perform(list!.ref, { kind: 'swipe', direction: 'down', momentum: 'slow' }, operation());
+    await handle.perform(list!.ref, { kind: 'swipe', direction: 'down', distance: 0.75, durationMs: 400 }, operation());
     expect(await shown.evaluate(() => document.getElementById('outer')!.scrollTop)).toBe(260);
     expect(await shown.evaluate(() => document.getElementById('list')!.scrollTop)).toBe(144);
   });
@@ -330,7 +330,7 @@ describe('scrolling through the engine', () => {
       <div style="height:400px"></div>
     </div>`);
     const [list] = await handle.locate(selectorNode('#list'), operation());
-    await handle.perform(list!.ref, { kind: 'swipe', direction: 'down', momentum: 'slow' }, operation());
+    await handle.perform(list!.ref, { kind: 'swipe', direction: 'down', distance: 0.75, durationMs: 400 }, operation());
     // Centering moves the pane by 170 + 12 + 120 - 240 pixels, including the wrapper's border.
     expect(await shown.evaluate(() => document.getElementById('outer')!.scrollTop)).toBe(outerTop);
     expect(await shown.evaluate(() => document.getElementById('list')!.scrollTop)).toBe(180);

@@ -429,10 +429,10 @@ Test line: await screen.getByRole("button", "Sign in").tap();
 | `upload` | `setInputFiles(files)` outside frames |
 | `scroll_to` a node | `scrollIntoView()` |
 | `navigate`, `back` | `screen.navigate(url)`, with a URL on the app's origin as its path. The draft includes `screen.back()` when the engine supports it in tests. |
-| `tap_at` where the engine takes a bare point | `screen.tapAt({ x, y })` in the viewport's CSS pixels, with a comment that a point holds only while the layout does |
+| `tap_at` where the engine takes a bare point | `screen.tapAt({ x, y })` in the viewport's logical unit (CSS pixels on web, points on iOS and macOS, [dp](/reference/mobile#coordinates) by default on Android), with a comment that a point holds only while the layout does |
 | `tap_at`, `hover_at`, `type_at`, `press_at`, `select_at` on the listed control under the point | The control's line, as for `tap`, `hover`, `type`, `press`, and `select` by id |
 | `drag_at` between two listed controls | `dragTo(locator)` |
-| `swipe_at` | `screen.swipe({ from, to })` in the viewport's pixels, with the same comment |
+| `swipe_at` | `screen.swipe({ from, to })` in the same logical unit, with the same comment |
 
 No line: `type` or `press` with no target, `press` with `times` over 1,
 `scroll`, `scroll_to` a text, `dismiss_keyboard`, `resize_viewport` (set the
@@ -606,10 +606,11 @@ writes your package manager's command: `npx e2e mcp`, `pnpm exec e2e mcp`,
   in a terminal with `EBADDEVENGINES`, the project's `devEngines` pins
   another package manager. Register that manager's command, such as
   `pnpm exec e2e mcp`.
-- **Services.** The first session on a config file that sees a
-  [service](/services) starts it, and the last of those sessions to close
-  stops it. An app command that read a service keeps it running until the
-  command stops.
+- **Services.** A [service](/services) starts when the first session on a config
+  file that uses it opens, and stops once every session and app command using it
+  have stopped. A session uses the services its target sees and any services
+  they [need](/reference/config#services). A service keeps running while another
+  running service needs it, so every service stops before the services it needs.
 
 The server is also listed in the
 [MCP Registry](https://registry.modelcontextprotocol.io) as
@@ -846,8 +847,15 @@ On screen, closest to what the locator asked for:
   passes. A failure evicts the entries no check confirmed. The cache settles
   when the body ends, so an `afterEach` check confirms nothing.
   [`cache.strict`](/reference/config#cache) holds as in a run.
-- **Not part of it.** No test result, report, or trace page. Retries, and the
-  test's `trace` and `video` modes, don't apply. The failure screenshot and
+- **App errors.** With [`failOnAppError`](/reference/config#failonapperror)
+  on for the test, an error the app threw that nothing caught fails it when
+  the body ends. Once the test passed, `close_session` reports what the app
+  threw after that, while the session's tools drove it or during teardown,
+  as a `Cleanup (afterEach): APP_ERROR` line. The clients the test left open
+  stay open until then, and close before that check.
+- **Not part of it.** No test result, report, trace page, or
+  [app log file](/reference/config#app-log-files). Retries, and the test's
+  `trace` and `video` modes, don't apply. The failure screenshot and
   `screen-at-failure.txt` land in the session's artifacts directory.
 - **Screenshots.** Each session counts as a run of its own for
   `toHaveScreenshot`: a baseline one session writes is compared against in
@@ -862,6 +870,7 @@ On screen, closest to what the locator asked for:
 | `NO_TESTS` | `test` selects no runnable test. The message names the cause, as for `e2e run`. |
 | `TEST_AMBIGUOUS` | `test` selects several tests. The message lists them as `file:line`. |
 | `SESSION_TEST_UNSUPPORTED` | The test is in a serial group, needs a setup test through `session` or `sessions`, or runs as several agents. |
+| `UNSUPPORTED_CAPABILITY` | `failOnAppError` is on for the test and the session doesn't report errors. The session closes before the test runs. |
 | `COLLECTION_ERROR` | A test file fails to collect, as for `e2e run`. |
 
 ## Running tests beside a session

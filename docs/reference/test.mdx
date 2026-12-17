@@ -745,6 +745,7 @@ killed. It receives the same fixtures as
 | [`agent`](#agent) | `string \| readonly string[]` | the run's agents |
 | [`trace`](#trace) | `RecordingMode` | the run's |
 | [`video`](#video) | `RecordingMode` | the run's |
+| [`failOnAppError`](#failonapperror) | `boolean` | the target's |
 | [`serial`](#serial) | `boolean` | - |
 | [`parallel`](#parallel) | `boolean` | - |
 | [`sessions`](#sessions) | `readonly string[]` | - |
@@ -926,6 +927,27 @@ test('checkout', { video: 'on' }, async ({ app, agent }) => {
 | Throws | When |
 | --- | --- |
 | `UNSUPPORTED_CAPABILITY` | When an attempt opens that would record video and the handle does not implement `artifacts.startVideo`. |
+
+#### `failOnAppError`
+
+Whether the test fails when the app threw an error nothing caught, in place
+of the run's [`failOnAppError`](/reference/config#failonapperror).
+
+```ts
+test.describe('checkout', { failOnAppError: true }, () => {
+  test('pays', async ({ app }) => {});
+
+  test('shows the planted bug', { failOnAppError: false }, async ({ app }) => {});
+});
+```
+
+- The innermost value wins, over the target's and the config's.
+- Each member of a serial group keeps its own value.
+
+| Throws | When |
+| --- | --- |
+| `COLLECTION_ERROR` | The value isn't `true` or `false`. |
+| `UNSUPPORTED_CAPABILITY` | It's `true` and the target's session doesn't report errors. Turn it off, or keep the test off the target with [`targets`](#targets) or [`platforms`](#platforms). Also from [`launch`](/reference/context#launch) when it's `true` and the client's session doesn't report errors. |
 
 #### `serial`
 
@@ -1485,6 +1507,7 @@ export interface TestOptions {
   agent?: string | readonly string[];
   trace?: RecordingMode;
   video?: RecordingMode;
+  failOnAppError?: boolean;
 }
 
 export interface DescribeOptions extends TestOptions {

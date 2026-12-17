@@ -149,7 +149,7 @@ async function bootedWorker(engine: Engine, host: Omit<TargetWorkerHost, 'emit'>
     options: {
       timeout: 30_000, retries: 0, platforms: undefined, targets: undefined, session: undefined, sessions: [],
       agents: ['default'], agentContext: undefined, skipReason: undefined, expectedFailure: undefined,
-      serial: false, trace: undefined, video: undefined,
+      serial: false, trace: undefined, video: undefined, failOnAppError: undefined,
     },
   } as const;
   const worker = new TargetWorker({

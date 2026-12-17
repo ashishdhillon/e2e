@@ -3,8 +3,8 @@
     {
       "index": 0,
       "type": "android.widget.TextView",
-      "label": "1:47",
-      "contentDescription": "1:47 PM",
+      "label": "7:06",
+      "contentDescription": "7:06 PM",
       "enabled": true,
       "selected": false,
       "editable": false,
@@ -13,10 +13,10 @@
       "identifier": "com.android.systemui:id/clock",
       "bundleId": "com.android.systemui",
       "rect": {
-        "x": 47,
-        "y": 47,
-        "width": 104,
-        "height": 43
+        "x": 4.190476190476191,
+        "y": 3.8095238095238093,
+        "width": 39.61904761904762,
+        "height": 16.38095238095238
       },
       "visibleToUser": true,
       "depth": 0,
@@ -27,7 +27,7 @@
     {
       "index": 1,
       "type": "android.widget.ImageView",
-      "label": "Clock notification: ",
+      "label": "Security & privacy notification: ",
       "text": "",
       "enabled": true,
       "selected": false,
@@ -36,10 +36,10 @@
       "hintShowing": false,
       "bundleId": "com.android.systemui",
       "rect": {
-        "x": 151,
-        "y": 1,
-        "width": 58,
-        "height": 135
+        "x": 43.80952380952381,
+        "y": 0,
+        "width": 22.095238095238095,
+        "height": 24
       },
       "visibleToUser": true,
       "depth": 0,
@@ -59,10 +59,10 @@
       "hintShowing": false,
       "bundleId": "com.android.systemui",
       "rect": {
-        "x": 209,
-        "y": 1,
-        "width": 58,
-        "height": 135
+        "x": 65.9047619047619,
+        "y": 0,
+        "width": 22.095238095238095,
+        "height": 24
       },
       "visibleToUser": true,
       "depth": 0,
@@ -83,10 +83,10 @@
       "identifier": "com.android.systemui:id/wifi_signal",
       "bundleId": "com.android.systemui",
       "rect": {
-        "x": 891,
-        "y": 48,
-        "width": 39,
-        "height": 39
+        "x": 339.42857142857144,
+        "y": 4.190476190476191,
+        "width": 14.857142857142858,
+        "height": 14.857142857142858
       },
       "visibleToUser": true,
       "depth": 0,
@@ -107,10 +107,10 @@
       "identifier": "com.android.systemui:id/mobile_combo",
       "bundleId": "com.android.systemui",
       "rect": {
-        "x": 930,
-        "y": 39,
-        "width": 39,
-        "height": 58
+        "x": 354.2857142857143,
+        "y": 0.7619047619047619,
+        "width": 14.857142857142858,
+        "height": 22.095238095238095
       },
       "visibleToUser": true,
       "depth": 0,
@@ -129,10 +129,10 @@
       "identifier": "com.android.systemui:id/mobile_signal",
       "bundleId": "com.android.systemui",
       "rect": {
-        "x": 930,
-        "y": 48,
-        "width": 39,
-        "height": 39
+        "x": 354.2857142857143,
+        "y": 4.190476190476191,
+        "width": 14.857142857142858,
+        "height": 14.857142857142858
       },
       "visibleToUser": true,
       "depth": 1,
@@ -154,10 +154,10 @@
       "identifier": "com.android.systemui:id/battery",
       "bundleId": "com.android.systemui",
       "rect": {
-        "x": 985,
-        "y": 51,
-        "width": 20,
-        "height": 34
+        "x": 375.23809523809524,
+        "y": 5.333333333333333,
+        "width": 7.619047619047619,
+        "height": 12.952380952380953
       },
       "visibleToUser": true,
       "depth": 0,
@@ -175,10 +175,10 @@
       "hintShowing": false,
       "bundleId": "com.android.systemui",
       "rect": {
-        "x": 985,
-        "y": 51,
-        "width": 20,
-        "height": 34
+        "x": 375.23809523809524,
+        "y": 5.333333333333333,
+        "width": 7.619047619047619,
+        "height": 12.952380952380953
       },
       "visibleToUser": true,
       "depth": 1,
@@ -198,9 +198,9 @@
       "bundleId": "dev.e2e.benchmark",
       "rect": {
         "x": 0,
-        "y": 136,
-        "width": 1080,
-        "height": 2264
+        "y": 24,
+        "width": 411.42857142857144,
+        "height": 890.2857142857143
       },
       "visibleToUser": true,
       "depth": 0,
@@ -218,9 +218,9 @@
       "bundleId": "dev.e2e.benchmark",
       "rect": {
         "x": 0,
-        "y": 136,
-        "width": 1080,
-        "height": 2264
+        "y": 24,
+        "width": 411.42857142857144,
+        "height": 890.2857142857143
       },
       "visibleToUser": true,
       "depth": 1,
@@ -239,9 +239,9 @@
       "bundleId": "dev.e2e.benchmark",
       "rect": {
         "x": 0,
-        "y": 136,
-        "width": 1080,
-        "height": 2264
+        "y": 24,
+        "width": 411.42857142857144,
+        "height": 890.2857142857143
       },
       "visibleToUser": true,
       "depth": 2,
@@ -261,9 +261,9 @@
       "bundleId": "dev.e2e.benchmark",
       "rect": {
         "x": 0,
-        "y": 136,
-        "width": 1080,
-        "height": 2264
+        "y": 24,
+        "width": 411.42857142857144,
+        "height": 890.2857142857143
       },
       "visibleToUser": true,
       "depth": 3,
@@ -283,9 +283,9 @@
       "bundleId": "dev.e2e.benchmark",
       "rect": {
         "x": 0,
-        "y": 136,
-        "width": 1080,
-        "height": 2264
+        "y": 24,
+        "width": 411.42857142857144,
+        "height": 890.2857142857143
       },
       "visibleToUser": true,
       "depth": 4,
@@ -304,9 +304,9 @@
       "bundleId": "dev.e2e.benchmark",
       "rect": {
         "x": 0,
-        "y": 136,
-        "width": 1080,
-        "height": 2264
+        "y": 24,
+        "width": 411.42857142857144,
+        "height": 890.2857142857143
       },
       "visibleToUser": true,
       "depth": 5,
@@ -325,9 +325,9 @@
       "bundleId": "dev.e2e.benchmark",
       "rect": {
         "x": 0,
-        "y": 136,
-        "width": 1080,
-        "height": 2264
+        "y": 24,
+        "width": 411.42857142857144,
+        "height": 890.2857142857143
       },
       "visibleToUser": true,
       "depth": 6,
@@ -346,9 +346,9 @@
       "bundleId": "dev.e2e.benchmark",
       "rect": {
         "x": 0,
-        "y": 136,
-        "width": 1080,
-        "height": 2264
+        "y": 24,
+        "width": 411.42857142857144,
+        "height": 890.2857142857143
       },
       "visibleToUser": true,
       "depth": 7,
@@ -367,9 +367,9 @@
       "bundleId": "dev.e2e.benchmark",
       "rect": {
         "x": 0,
-        "y": 136,
-        "width": 1080,
-        "height": 2264
+        "y": 24,
+        "width": 411.42857142857144,
+        "height": 890.2857142857143
       },
       "visibleToUser": true,
       "depth": 8,
@@ -388,9 +388,9 @@
       "bundleId": "dev.e2e.benchmark",
       "rect": {
         "x": 0,
-        "y": 136,
-        "width": 1080,
-        "height": 2264
+        "y": 24,
+        "width": 411.42857142857144,
+        "height": 890.2857142857143
       },
       "visibleToUser": true,
       "depth": 9,
@@ -409,9 +409,9 @@
       "bundleId": "dev.e2e.benchmark",
       "rect": {
         "x": 0,
-        "y": 136,
-        "width": 1080,
-        "height": 2264
+        "y": 24,
+        "width": 411.42857142857144,
+        "height": 890.2857142857143
       },
       "visibleToUser": true,
       "depth": 10,
@@ -431,10 +431,10 @@
       "hintShowing": false,
       "bundleId": "dev.e2e.benchmark",
       "rect": {
-        "x": 42,
-        "y": 184,
-        "width": 143,
-        "height": 71
+        "x": 16,
+        "y": 42.285714285714285,
+        "width": 54.476190476190474,
+        "height": 27.047619047619047
       },
       "visibleToUser": true,
       "depth": 11,
@@ -454,10 +454,10 @@
       "identifier": "home-tab-content",
       "bundleId": "dev.e2e.benchmark",
       "rect": {
-        "x": 468,
-        "y": 1186,
-        "width": 143,
-        "height": 71
+        "x": 178.28571428571428,
+        "y": 438.0952380952381,
+        "width": 54.476190476190474,
+        "height": 27.047619047619047
       },
       "visibleToUser": true,
       "depth": 11,
@@ -476,10 +476,10 @@
       "hintShowing": false,
       "bundleId": "dev.e2e.benchmark",
       "rect": {
-        "x": 162,
-        "y": 1278,
-        "width": 755,
-        "height": 47
+        "x": 61.714285714285715,
+        "y": 473.14285714285717,
+        "width": 287.6190476190476,
+        "height": 17.904761904761905
       },
       "visibleToUser": true,
       "depth": 11,
@@ -498,9 +498,9 @@
       "bundleId": "dev.e2e.benchmark",
       "rect": {
         "x": 0,
-        "y": 2208,
-        "width": 1080,
-        "height": 192
+        "y": 841.1428571428571,
+        "width": 411.42857142857144,
+        "height": 73.14285714285714
       },
       "visibleToUser": true,
       "depth": 11,
@@ -523,9 +523,9 @@
       "bundleId": "dev.e2e.benchmark",
       "rect": {
         "x": 0,
-        "y": 2209,
-        "width": 360,
-        "height": 128
+        "y": 841.5238095238095,
+        "width": 137.14285714285714,
+        "height": 48.76190476190476
       },
       "visibleToUser": true,
       "hittable": true,
@@ -545,10 +545,10 @@
       "hintShowing": false,
       "bundleId": "dev.e2e.benchmark",
       "rect": {
-        "x": 143,
-        "y": 2295,
-        "width": 73,
-        "height": 37
+        "x": 54.476190476190474,
+        "y": 874.2857142857143,
+        "width": 27.80952380952381,
+        "height": 14.095238095238095
       },
       "visibleToUser": true,
       "depth": 13,
@@ -567,10 +567,10 @@
       "hintShowing": false,
       "bundleId": "dev.e2e.benchmark",
       "rect": {
-        "x": 164,
-        "y": 2222,
-        "width": 30,
-        "height": 74
+        "x": 62.476190476190474,
+        "y": 846.4761904761905,
+        "width": 11.428571428571429,
+        "height": 28.19047619047619
       },
       "visibleToUser": true,
       "depth": 13,
@@ -592,10 +592,10 @@
       "identifier": "tab-feed",
       "bundleId": "dev.e2e.benchmark",
       "rect": {
-        "x": 360,
-        "y": 2209,
-        "width": 360,
-        "height": 128
+        "x": 137.14285714285714,
+        "y": 841.5238095238095,
+        "width": 137.14285714285714,
+        "height": 48.76190476190476
       },
       "visibleToUser": true,
       "hittable": true,
@@ -615,10 +615,10 @@
       "hintShowing": false,
       "bundleId": "dev.e2e.benchmark",
       "rect": {
-        "x": 524,
-        "y": 2222,
-        "width": 30,
-        "height": 74
+        "x": 199.61904761904762,
+        "y": 846.4761904761905,
+        "width": 11.428571428571429,
+        "height": 28.19047619047619
       },
       "visibleToUser": true,
       "depth": 13,
@@ -637,10 +637,10 @@
       "hintShowing": false,
       "bundleId": "dev.e2e.benchmark",
       "rect": {
-        "x": 539,
-        "y": 2214,
-        "width": 50,
-        "height": 50
+        "x": 205.33333333333334,
+        "y": 843.4285714285714,
+        "width": 19.047619047619047,
+        "height": 19.047619047619047
       },
       "visibleToUser": true,
       "depth": 13,
@@ -659,10 +659,10 @@
       "hintShowing": false,
       "bundleId": "dev.e2e.benchmark",
       "rect": {
-        "x": 510,
-        "y": 2295,
-        "width": 59,
-        "height": 37
+        "x": 194.28571428571428,
+        "y": 874.2857142857143,
+        "width": 22.476190476190474,
+        "height": 14.095238095238095
       },
       "visibleToUser": true,
       "depth": 13,
@@ -684,10 +684,10 @@
       "identifier": "tab-actions",
       "bundleId": "dev.e2e.benchmark",
       "rect": {
-        "x": 720,
-        "y": 2209,
-        "width": 360,
-        "height": 128
+        "x": 274.2857142857143,
+        "y": 841.5238095238095,
+        "width": 137.14285714285714,
+        "height": 48.76190476190476
       },
       "visibleToUser": true,
       "hittable": true,
@@ -707,10 +707,10 @@
       "hintShowing": false,
       "bundleId": "dev.e2e.benchmark",
       "rect": {
-        "x": 853,
-        "y": 2295,
-        "width": 93,
-        "height": 37
+        "x": 324.95238095238096,
+        "y": 874.2857142857143,
+        "width": 35.42857142857143,
+        "height": 14.095238095238095
       },
       "visibleToUser": true,
       "depth": 13,
@@ -729,10 +729,10 @@
       "hintShowing": false,
       "bundleId": "dev.e2e.benchmark",
       "rect": {
-        "x": 884,
-        "y": 2222,
-        "width": 30,
-        "height": 74
+        "x": 336.76190476190476,
+        "y": 846.4761904761905,
+        "width": 11.428571428571429,
+        "height": 28.19047619047619
       },
       "visibleToUser": true,
       "depth": 13,
@@ -742,8 +742,12 @@
     }
   ],
   "viewport": {
-    "width": 1080,
-    "height": 2400
+    "width": 411.42857142857144,
+    "height": 914.2857142857143
+  },
+  "coordinates": {
+    "unit": "dp",
+    "pixelDensity": 2.625
   },
   "truncated": false,
   "appName": "dev.e2e.benchmark",

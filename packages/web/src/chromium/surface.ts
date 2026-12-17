@@ -74,7 +74,7 @@ import { createChromiumBrowser } from './browser.ts';
 import { captureScreenshot } from './capture.ts';
 import { HeldInput } from './cdp/input.ts';
 import type { Session } from './cdp/connection.ts';
-import { CdpDownloadManager } from './downloads.ts';
+import { CdpDownloadManager, downloadCancelSignal } from './downloads.ts';
 import { isDisconnectedError, isNavigationRaceError, translateCdpError, translateReadError } from './errors.ts';
 import type { LaunchedChromium } from './launch.ts';
 import { locate } from './locate.ts';
@@ -882,20 +882,24 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
       || (error instanceof TestError && error.code === 'ACTION_FAILED' && /the tab closed/i.test(error.message));
     if (
       this.persistentBinding !== undefined &&
+      this.failure === undefined &&
       this.binding !== undefined &&
       !this.binding.browser.isConnected() &&
       closedTabError &&
       (isDisconnectedError(cause) || /the tab closed/i.test(error.message) || (this.tabs.open.length > 0 && error.message.includes(NO_PAGE_OPEN)))
     ) {
       const detail = cause instanceof Error ? cause.message.split('\n')[0] : String(cause);
-      return new EngineError('ENGINE_FAILURE', `${label}: CDP transport disconnected; the next operation will reconnect (${detail})`, { retryable: false, cause });
+      return new EngineError('ENGINE_FAILURE', `${label}: CDP transport disconnected (${detail})`, { retryable: false, cause });
     }
     return error;
   }
 
   /** Connection recovery and earlier tab changes share the caller's deadline. */
   private async ready(operation: EngineCall, label: string): Promise<ConnectionBudget> {
-    const signal = AbortSignal.any([operation.signal, this.lifetime.signal]);
+    const downloadSignal = downloadCancelSignal();
+    const signal = downloadSignal === undefined
+      ? AbortSignal.any([operation.signal, this.lifetime.signal])
+      : AbortSignal.any([operation.signal, this.lifetime.signal, downloadSignal]);
     if (signal.aborted) throw callAborted(signal, label);
     if (this.failure !== undefined) throw this.failure;
     const endsAt = Date.now() + operation.timeoutMs;
@@ -973,7 +977,11 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
       binding.opening = undefined;
       const found = new Map(opening.map((event) => [event.targetInfo.targetId, event.sessionId]));
       const childSettleDeadline = Date.now() + Math.min(2_000, Math.floor(Math.max(0, recoverEndsAt - Date.now()) / 2));
-      for (const tab of Array.from(this.tabs.open)) {
+      // Reattach the shown tab first so a slow OOPIF in a background tab cannot exhaust the shared settle budget ahead of it.
+      const ordered = this.shown !== undefined && this.tabs.has(this.shown)
+        ? [this.shown, ...this.tabs.open.filter((tab) => tab !== this.shown)]
+        : Array.from(this.tabs.open);
+      for (const tab of ordered) {
         budget.signal.throwIfAborted();
         const sessionId = found.get(tab.page.targetId);
         if (sessionId === undefined) {
@@ -1512,8 +1520,8 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
     const watch: NavigationWatch = {};
     let uncommitted: ChromiumTab | undefined;
     const binding = this.current();
-    const offAbort = binding.network.onRouteAbort((url, _requestId, frameId) => {
-      if (frameId === watch.targetId) watch.url ??= url;
+    const offAbort = binding.network.onRouteAbort((url, _requestId, frameId, resourceType) => {
+      if (frameId === watch.targetId && resourceType === 'Document') watch.url ??= url;
     });
     const run = async ({ page, tab }: ChromiumTabTarget): Promise<void> => {
       watch.targetId = page.targetId;
@@ -1540,7 +1548,10 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
       await (options.openPage === true ? this.targetOf(operation, options).then(run) : this.onTab(operation, run));
     } catch (cause) {
       if (cause instanceof EngineError || isE2EError(cause)) throw cause;
-      if (watch.url !== undefined) throw new TestError('ACTION_FAILED', `navigation failed: a route aborted the request for ${watch.url}: ${(cause as Error).message}`, { cause });
+      if (isDisconnectedError(cause)) throw cause;
+      if (watch.url !== undefined && (!(cause instanceof NavigationError) || cause.errorText !== 'net::ERR_ABORTED')) {
+        throw new TestError('ACTION_FAILED', `navigation failed: a route aborted the request for ${watch.url}: ${(cause as Error).message}`, { cause });
+      }
       if (this.offline && this.binding?.browser.isConnected() === true) {
         throw new TestError('ACTION_FAILED', `navigation failed: the browser is offline (context.setNetwork('offline')): ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
       }

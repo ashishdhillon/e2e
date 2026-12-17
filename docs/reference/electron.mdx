@@ -725,7 +725,9 @@ waitForURL(url: string | RegExp, options?: { timeout?: number }): Promise<void>;
 await screen.waitForURL(/\/workspace\/[^/]+\/debug$/);
 ```
 
-- Waits for this window's URL until `timeout` or the test deadline.
+- Waits for this window's URL until `timeout` or the test deadline. Resolves as
+  soon as the URL matches without waiting for `load` (unlike Playwright's
+  `page.waitForURL` default).
 - A string is an absolute URL, compared as one. An Electron app has no base
   URL, so a string with no scheme is refused. A string is never a glob: use a
   `RegExp` for a pattern.

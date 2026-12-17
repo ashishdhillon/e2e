@@ -1,15 +1,15 @@
 {
   "schemaVersion": "trace-1",
-  "createdAt": "2026-12-04T08:32:14.596Z",
+  "createdAt": "2026-12-10T16:59:54.380Z",
   "payload": {
     "actions": [
       {
         "name": "swipeAt",
-        "summary": "swipe from the point (543, 1061) on group \"reward-scroll\" in \"Pull down to refresh and reveal your re…\" to the point (543, 1904) on group \"reward-scroll\" in \"Pull down to refresh and reveal your re…\"",
+        "summary": "swipe from the point (202, 297) on group \"reward-scroll\" in \"Pull down to refresh and reveal your re…\" to the point (202, 654) on group \"reward-scroll\" in \"Pull down to refresh and reveal your re…\"",
         "from": {
           "point": {
-            "x": 543,
-            "y": 1061
+            "x": 202,
+            "y": 297
           },
           "within": {
             "target": {
@@ -18,19 +18,19 @@
               "selector": "id=reward-scroll",
               "within": "Pull down to refresh and reveal your reward"
             },
-            "fx": 0.5028,
-            "fy": 0.3675
+            "fx": 0.491,
+            "fy": 0.2601
           }
         },
         "to": {
           "point": {
-            "x": 543,
-            "y": 1904
+            "x": 202,
+            "y": 654
           }
         },
         "viewport": {
-          "width": 1080,
-          "height": 2400
+          "width": 411,
+          "height": 914
         }
       },
       {
@@ -60,7 +60,7 @@
       "provider": "gateway",
       "model": "openai/gpt-6-luna-fast"
     },
-    "summary": "Waited for the reward area to load, pulled down on it to refresh, then tapped Claim reward. The screen now confirms “Reward claimed.”",
+    "summary": "Waited for the reward area to load, pulled down on the reward area to refresh and reveal the reward, then tapped Claim reward. The screen confirms “Reward claimed.”",
     "startPath": "dev.e2e.benchmark",
     "endPath": "dev.e2e.benchmark",
     "endAnchors": [
@@ -84,7 +84,7 @@
         "testId": "initial-loading"
       }
     ],
-    "endWaitMs": 13787,
+    "endWaitMs": 13562,
     "keyedBy": {
       "cacheSchema": "trace-1",
       "policyVersion": "conservative/6",

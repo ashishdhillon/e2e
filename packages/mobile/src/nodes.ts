@@ -8,8 +8,8 @@
  */
 
 import type { CaptureSnapshotResult, SnapshotNode } from 'agent-device';
-import type { SemanticNode, ViewportSize } from '@e2e-dev/core/engine';
-import type { Rect } from './support.ts';
+import type { ScrollDirection, SemanticNode, ViewportSize } from '@e2e-dev/core/engine';
+import { contains, type Point, type Rect, type ScrollBox } from './support.ts';
 
 /**
  * One agent-device snapshot node as this engine reads it: agent-device's own
@@ -663,7 +663,9 @@ function isSystemBar(node: RawNode, screen: ViewportSize | undefined, displayOnl
   const inEdgeBand = y + height <= band || y >= screen.height - band;
   if (inEdgeBand && width < screen.width * STATUS_ICON_MAX_WIDTH_SHARE && displayOnly()) return true;
   if (height >= screen.height * SYSTEM_BAR_MAX_SHARE || width < screen.width * SYSTEM_BAR_MIN_WIDTH_SHARE) return false;
-  return y <= 0 || y + height >= screen.height;
+  // After agent-device's dp conversion, an edge-to-edge bar can end a
+  // floating-point rounding error short of the screen height.
+  return y <= 0 || y + height >= screen.height - 1e-6;
 }
 
 /**
@@ -948,4 +950,64 @@ export function isWithin(entry: ProjectedNode, ancestor: ProjectedNode): boolean
     if (current === ancestor) return true;
   }
   return false;
+}
+
+/**
+ * Returns the nearest vertical scroll container at or above `entry`, or
+ * undefined if none exists.
+ */
+export function scrollBoxOf(entry: ProjectedNode | undefined): ScrollBox | undefined {
+  for (let current = entry; current !== undefined; current = current.parent) {
+    const box = current.kind === HORIZONTAL_SCROLL_KIND ? undefined : scrollBox(current);
+    if (box !== undefined) return box;
+  }
+  return undefined;
+}
+
+/** Android's `HorizontalScrollView`, which scrolls sideways only, so a vertical drag on it moves nothing. */
+const HORIZONTAL_SCROLL_KIND = 'horizontal-scroll-view';
+
+/**
+ * Platform element types that scroll: `scroll-view` (iOS and Android
+ * `ScrollView`, React Native's `ScrollView`), `table` and `collection-view`
+ * (iOS `UITableView` and `UICollectionView`, SwiftUI lists), and the Android
+ * lists (`RecyclerView`, `ListView`, `GridView`, React Native's `FlatList`).
+ */
+const SCROLL_KINDS: ReadonlySet<string> = new Set([
+  'scroll-view',
+  'horizontal-scroll-view',
+  'nested-scroll-view',
+  'table',
+  'collection-view',
+  'recycler-view',
+  'list-view',
+  'abs-list-view',
+  'grid-view',
+]);
+
+/**
+ * Returns the node's `ScrollBox` if it is a visible, non-empty scroll
+ * container in `SCROLL_KINDS` or marked scrollable by Android.
+ */
+function scrollBox(entry: ProjectedNode): ScrollBox | undefined {
+  const rect = entry.node.rect;
+  const scrolls = SCROLL_KINDS.has(entry.kind) || entry.raw.scrollable === true;
+  if (!scrolls || rect === undefined || rect.width <= 0 || rect.height <= 0 || entry.node.states?.hidden === true) {
+    return undefined;
+  }
+  return { ...rect, hiddenAbove: entry.raw.hiddenContentAbove === true, hiddenBelow: entry.raw.hiddenContentBelow === true };
+}
+
+/**
+ * Returns the smallest scroll container containing `point` that can scroll in
+ * `direction`.
+ */
+export function scrollBoxAt(index: readonly ProjectedNode[], point: Point, direction: ScrollDirection): ScrollBox | undefined {
+  const vertical = direction === 'up' || direction === 'down';
+  let found: ScrollBox | undefined;
+  for (const entry of index) {
+    const box = vertical && entry.kind === HORIZONTAL_SCROLL_KIND ? undefined : scrollBox(entry);
+    if (box !== undefined && contains(box, point) && (found === undefined || box.width * box.height < found.width * found.height)) found = box;
+  }
+  return found;
 }

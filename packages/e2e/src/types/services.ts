@@ -4,8 +4,8 @@
  * package entry.
  */
 
-/** Context passed to a service's `start` function. */
-export type ServiceStartContext = {
+/** Context passed to a service's `start` function. `Needs` is the service's `needs`. */
+export type ServiceStartContext<Needs = {}> = {
   /**
    * Aborts in these cases:
    *
@@ -17,19 +17,27 @@ export type ServiceStartContext = {
    *   during the tests or while services are stopping.
    */
   readonly signal: AbortSignal;
+  /**
+   * The values of the services in `needs`, keyed by name. They're copies,
+   * as tests get them: each function becomes an async function that runs in
+   * the process that started the services.
+   */
+  readonly services: ServiceValues<Needs, Needs>;
 };
 
 /**
  * A dependency of the app under test (like an email API, an OAuth provider,
  * or a database) started before the app commands and stopped at the end of
- * the run. One instance is shared across all workers.
+ * the run. One instance is shared across all workers. `needs` is required
+ * when `Needs` always holds a service, so a copy of the service, like
+ * `{ ...seed }`, keeps it.
  */
-export type Service<Value extends object = object, AutoStart extends boolean = true> = {
+export type Service<Value extends object = object, AutoStart extends boolean = true, Needs extends ServiceNeeds = {}> = {
   /**
    * Whether the service starts in every run and `e2e mcp` session (default
-   * `true`). With `false`, it starts only when a target that runs tests lists
-   * it in `needs`, and only the targets that list it see its value. Other
-   * targets read `undefined`.
+   * `true`). With `false`, it starts only when a target that runs tests, or
+   * a service that starts, needs it. Only the targets that list it in
+   * `needs` see its value. Other targets read `undefined`.
    */
   autoStart?: AutoStart;
   /**
@@ -48,11 +56,30 @@ export type Service<Value extends object = object, AutoStart extends boolean = t
    * generator yields the service value once, and the config and tests receive
    * it.
    */
-  start(context: ServiceStartContext): AsyncGenerator<Value, void, undefined>;
+  start(context: ServiceStartContext<Needs>): AsyncGenerator<Value, void, undefined>;
+} & ({} extends Needs ? NeedsProperty<Needs> : Required<NeedsProperty<Needs>>);
+
+/** The `needs` of a `Service`. */
+type NeedsProperty<Needs> = {
+  // `Needs` defaults to `{}`, which a string fits, so a `Needs` with no
+  // names takes an object of services instead. A `Needs` with names stays
+  // as it is, since `defineConfig` checks each of its names.
+  /**
+   * The services this service uses, keyed by the names they have in
+   * `services`. They start before this service, even with
+   * `autoStart: false`, and stop after it. `start` gets their values.
+   */
+  needs?: [Needs extends unknown ? keyof Needs : never] extends [never] ? ServiceNeeds : Needs;
 };
 
 /** Configured services, keyed by name. An `undefined` entry starts nothing. */
-export type ServiceMap = Readonly<Record<string, Service<object, boolean> | undefined>>;
+export type ServiceMap = Readonly<Record<string, Service<object, boolean, ServiceNeeds> | undefined>>;
+
+/**
+ * The services a target or a service needs, keyed by the names they have in
+ * the config's `services`. Each value is the same object `services` has.
+ */
+export type ServiceNeeds = { readonly [name: string]: Service<object, boolean, ServiceNeeds> | undefined };
 
 /** Built-in classes that keep their type when copied with `v8.serialize`. */
 type CopiedValue = Date | RegExp | ReadonlyMap<unknown, unknown> | ReadonlySet<unknown> | ArrayBuffer | ArrayBufferView | Error;
@@ -137,30 +164,23 @@ export type ServiceValue<Value> = Value extends (...args: infer Args) => infer R
 
 /**
  * Service values from `Services`, keyed by name, as tests and `env` functions
- * receive them. `Needs` are the names a target always lists in `needs`: a
- * service with `autoStart: false` is `undefined` unless its name is one of
- * them.
+ * receive them. `Needs` is a target's `needs`: a service with
+ * `autoStart: false` is `undefined` unless `Needs` always has it under its
+ * name.
  */
-export type ServiceValues<Services, Needs = never> = {
-  readonly [Name in keyof Services]: ConfiguredServiceValue<Services[Name], Name extends Needs ? true : false>;
+export type ServiceValues<Services, Needs = {}> = {
+  readonly [Name in keyof Services]: ConfiguredServiceValue<Services[Name], Name extends NeededName<Needs> ? true : false>;
 };
 
 /**
- * The service names a target's `needs` lists whatever value it has at run
- * time: each name with a position of its own in a tuple, in every member of
- * a union. A list typed `string[]`, a position typed as a union of names,
- * and a list that may be empty or missing guarantee none.
+ * The names `Needs` has whatever value it has at run time: none for a type
+ * with an index signature, and none that are optional or missing from a
+ * member of a union.
  */
-export type GuaranteedNeeds<Needs> = InEvery<Needs, TupleNames<Needs>>;
+type NeededName<Needs> = string extends keyof Needs ? never : RequiredName<Needs, keyof Needs>;
 
-/** The names at the required positions of a tuple, each position holding one name. */
-type TupleNames<List> = List extends readonly [infer Head, ...infer Rest] ? OneName<Head> | TupleNames<Rest> : never;
-
-/** `Name` when it is one string literal, else `never`. */
-type OneName<Name, Whole = Name> = Name extends string ? (string extends Name ? never : [Exclude<Whole, Name>] extends [never] ? Name : never) : never;
-
-/** Each of `Name` that every member of `Each` lists. */
-type InEvery<Each, Name> = Name extends unknown ? ([Each extends unknown ? (Name extends TupleNames<Each> ? never : Each) : never] extends [never] ? Name : never) : never;
+/** Each of `Name` that isn't optional in `Needs`. */
+type RequiredName<Needs, Name> = Name extends keyof Needs ? ({} extends Pick<Needs, Name> ? never : Name) : never;
 
 /**
  * The value of one `services` entry: `undefined` for an entry that starts

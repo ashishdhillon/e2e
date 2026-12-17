@@ -68,8 +68,9 @@ describe('screen.evaluate error boundaries', () => {
   });
 
   it('reports a navigation race during evaluation as ENGINE_FAILURE rather than NODE_STALE', async () => {
-    vi.spyOn(cdpPage(), 'evaluateMainWorld').mockRejectedValueOnce(new ProtocolError('Runtime.callFunctionOn', 'Execution context was destroyed.'));
-    await expect(browser.shown.evaluate('() => 1')).rejects.toMatchObject({
+    await browser.route('http://eval.test/**', (route) => route.fulfill({ contentType: 'text/html', body: '<!doctype html><title>Page</title>' }));
+    await browser.shown.navigate('http://eval.test/a');
+    await expect(browser.shown.evaluate('() => { location.href = "/b"; return new Promise(() => {}); }')).rejects.toMatchObject({
       code: 'ENGINE_FAILURE',
       message: expect.stringContaining('page navigated during evaluation'),
     });

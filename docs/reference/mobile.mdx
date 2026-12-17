@@ -86,6 +86,7 @@ The app under test is the target's `app`, not an engine option; see
 | [`device`](#device-option) | `string \| readonly string[] \| DeviceProvider` | every booted device |
 | [`session`](#session) | `string` | `'e2e'` |
 | [`snapshot`](#snapshot) | `'full' \| 'interactive'` | `'full'` |
+| [`coordinates`](#coordinates) | `'dp' \| 'px'` | `'dp'` on Android |
 | [`settle`](#settle) | `number \| false` | `150` |
 | [`transition`](#transition) | `number` | `500` |
 | [`videoTouches`](#videotouches) | `boolean` | `false` |
@@ -99,6 +100,7 @@ Every optional value also accepts `undefined`, so values read straight from
 | `INVALID_CONFIG` | A `device` value that is neither a string, a list, nor a valid provider: a provider without a non-empty `name`, without `acquire()` or `release()`, or with a `record` that is not a function. |
 | `INVALID_CONFIG` | `platform` is missing or not `'ios'` or `'android'`; the match is case-sensitive. |
 | `INVALID_CONFIG` | A provided `snapshot` value is not `'full'` or `'interactive'`, or a provided `videoTouches` value is not a boolean. |
+| `INVALID_CONFIG` | A provided `coordinates` value is set on `platform: 'ios'`, or is not `'dp'` or `'px'` on Android. |
 | `INVALID_CONFIG` | An option `mobile()` does not take, such as `mobile({ app })` and the other old app options. The message names the nearest known option for a likely typo, or lists every option. |
 | `INVALID_CONFIG` | `settle` or `transition` is not a non-negative integer of milliseconds (`settle` may also be `false`). |
 
@@ -217,6 +219,33 @@ What an observation captures. `'full'` includes static text, so judgments
 can read values. `'interactive'` keeps only actionable nodes and is cheaper
 on screens with long lists.
 
+#### `coordinates`
+
+Sets the coordinate unit on Android for element boxes, `screen.viewport()`,
+screenshot clips, points, `context.unstable_raw`, and
+`unstable_deviceSession()`. Android only. iOS always uses points, so passing
+`coordinates` on `platform: 'ios'` fails to type-check and throws
+`INVALID_CONFIG` at run time.
+
+```ts
+readonly coordinates?: 'dp' | 'px' | undefined;
+```
+
+```ts
+mobile({ platform: 'android', coordinates: 'px' }); // default: 'dp'
+```
+
+- `'dp'` (default) uses density-independent pixels, matching iOS points. It
+  needs an agent-device daemon of 0.21.47 or newer. Older daemons fail at
+  startup with `UNSUPPORTED_CAPABILITY` naming the upgrade and
+  `coordinates: 'px'`.
+- `'px'` keeps the same surfaces in physical pixels. Use it on Revyl Android,
+  on daemons older than agent-device 0.21.47, or while migrating a pixel-based
+  suite.
+- Under `'dp'`, a device that reports no display density fails every screen
+  read and point action with `UNSUPPORTED_CAPABILITY` naming
+  `coordinates: 'px'`.
+
 #### `settle`
 
 ```ts
@@ -231,9 +260,9 @@ mobile({ platform: 'ios', settle: 300 }); // default: 150
   scroll, or back before the agent observes again. `false` skips the wait.
 - Raise it for slow devices or apps that settle in stages, or lower it to `0`
   to keep only the first re-observation.
-- A test's steps do not settle, except `screen.back()`: `expect` verifies
-  their outcome, and [`transition`](#transition) covers a control that is
-  still arriving.
+- Test steps don't settle, except `screen.back()` and `scrollIntoView` drags.
+  `expect` verifies other steps, and [`transition`](#transition) handles
+  controls that are still arriving.
 
 #### `transition`
 
@@ -250,10 +279,9 @@ moved. Raise it for slower transitions.
 
 - An unmoved control is acted on at once only when keyboard visibility is
   unchanged. Opening or closing the keyboard also uses the remaining budget.
-- A screen swipe in a test waits out the remaining budget. Within one
-  `screen.scrollUntilVisible()` call, the first swipe uses that budget and
-  repeat swipes cap it at 500 ms. Checking for the target counts toward
-  the wait. Later taps still use `transition`.
+- A screen swipe in a test waits out the remaining budget. Inside
+  `screen.scrollUntilVisible()`, repeat swipes cap that wait at 500 ms. Later
+  taps still use `transition`.
 
 If the control changes during the wait, the action finds it again within its timeout before acting.
 
@@ -431,9 +459,9 @@ timeout; the next attempt waits for them to finish.
 
 | Contract member | On a device |
 | --- | --- |
-| `observe` | The accessibility tree with bounds. Element types map to [Roles](#roles); iOS accessibility identifiers and Android resource IDs map to `testId`, and nodes expose `label`, `placeholder`, `resource-id`, `class`, and Android `content-desc` via [`getAttribute`](/reference/screen#getattribute). On Android, coordinates are physical pixels. Screenshots mask secure fields. |
-| `perform` | `tap`, `doubleTap`, `multiTap` (up to `count: 200`), `longPress` (default 1 s), `fill`, `clear`, `hover`, `check`, `uncheck` (requires a reported `checked` state, else `UNSUPPORTED_CAPABILITY`), `press` (`Enter`, `Space`, `Backspace`, or one character), `swipe`, `scrollTo`, `dragTo`, and `focus` on editable fields. Unsupported: `blur`, `selectOption`, `setInputFiles`, `scrollIntoView`, `secondaryTap`, and key `modifiers`. |
-| `performAt` | `tap`, `doubleTap`, `longPress`, and `swipeTo` at screen coordinates (`screen.tapAt`, `screen.doubleTapAt`, `tap({ position })`, `screen.swipe({ from, to })`). No `hover`, `secondaryTap`, or `dragTo` at a bare point. |
+| `observe` | The accessibility tree with bounds. Element types map to [Roles](#roles); iOS accessibility identifiers and Android resource IDs map to `testId`, and nodes expose `label`, `placeholder`, `resource-id`, `class`, and Android `content-desc` via [`getAttribute`](/reference/screen#getattribute). On Android, coordinates use dp by default, matching iOS points, or physical pixels with [`coordinates: 'px'`](#coordinates). Screenshots mask secure fields. |
+| `perform` | `tap`, `doubleTap`, `multiTap` (up to `count: 200`), `longPress` (default 1 s), `fill`, `clear`, `hover`, `check`, `uncheck` (requires a reported `checked` state, else `UNSUPPORTED_CAPABILITY`), `press` (`Enter`, `Space`, `Backspace`, or one character), `swipe` (timed drags), `scrollTo`, `scrollIntoView` (see [Scrolling](#scrolling)), `dragTo`, and `focus` on editable fields. Unsupported: `blur`, `selectOption`, `setInputFiles`, `secondaryTap`, and key `modifiers`. |
+| `performAt` | `tap`, `doubleTap`, `longPress`, and `swipeTo` at screen coordinates (`screen.tapAt`, `screen.doubleTapAt`, `tap({ position })`, `screen.swipe({ from, to })`). On Android, points are in dp unless [`coordinates: 'px'`](#coordinates) is set. No `hover`, `secondaryTap`, or `dragTo` at a bare point. |
 | `keyboard` | `type` and `press` into the focused field, the agent's `type` and `press` without a target and the fallback of `type_at` and `press_at`, and `dismiss`, the agent's `dismiss_keyboard`. |
 | `locate` | Every `screen` query. Text and label queries answer with the innermost match. On Android a test id query, a string or a RegExp, also matches a resource id without its `<package>:id/` prefix, for any package but the framework's `android`, when nothing on the screen matches the full id. `screen.locator('id=…')` is agent-device's selector and takes the full id. |
 | `validate` | Requires `app.bundleId` or `app.appPath` and refuses `app.url` for now, with a note on reaching this machine from the platform's device. |
@@ -803,7 +831,7 @@ await expect.poll(() => screen.keyboard.isShown()).toBe(false);
 viewport(): Promise<ViewportSize>;
 ```
 
-`screen.viewport()` returns `{ width, height }` in the coordinate space of screen taps, read fresh on each call. `ViewportSize` is exported from `@e2e-dev/mobile`.
+`screen.viewport()` returns `{ width, height }` in the coordinate space of screen taps, read fresh on each call. It returns exact points on iOS and whole dp on Android, or physical pixels with [`coordinates: 'px'`](#coordinates). `ViewportSize` is exported from `@e2e-dev/mobile`.
 
 ```ts
 const { width, height } = await screen.viewport();
@@ -880,8 +908,9 @@ await client.apps.list(selection);
 ```
 
 `client` is typed as `DeviceSessionClient`, exported from `@e2e-dev/mobile`.
-After the worker disposes the session, reading `unstable_raw` or `client`
-throws `INVALID_STATE`.
+On Android, it uses the target's [`coordinates`](#coordinates) unit. After
+the worker disposes the session, reading `unstable_raw` or `client` throws
+`INVALID_STATE`.
 
 - Use it for what the methods here do not cover.
 - Calls through `client` bypass e2e. They are not steps, so the report and
@@ -1429,8 +1458,8 @@ The grammar verbs need no tool pack. The engine's declared actions give the
 agent:
 
 - `tap`, `double_tap`, `long_press`, `hover`, `type`, `press`, `check`,
-  `scroll`, `drag`, `scroll_to` by `text` (paging the list until a row
-  reading it is drawn), `navigate` (opening a web URL, or with
+  `scroll`, `drag`, `scroll_to` by `text` (paging a list until a matching row
+  appears) or by node id, `navigate` (opening a web URL, or with
   `app.linkBase` a relative path or a link on the link base's own scheme;
   `tel:`, `sms:`, and every other scheme are refused), `back`, and
   `dismiss_keyboard`.
@@ -1441,7 +1470,7 @@ agent:
   tree.
 - `type_secret`, which fills only a secret the step declares.
 
-There is no `right_click`, `select`, `scroll_to` by node id, or `upload` on a
+There is no `right_click`, `select`, or `upload` on a
 device, and `select_at` is not offered.
 
 <Note>
@@ -1485,7 +1514,8 @@ tools: { ...mobileTools(iphone, pixel), mobileData },
   before the session has an app open, as the engine's own calls do.
 - Client calls are not steps: the report shows the tool call, not what the
   client did, and a cache replay runs a `mutates: true` tool live.
-- Client calls skip e2e's guards, as with `unstable_raw`. A snapshot or
+- Client calls skip e2e's guards, as with `unstable_raw`. On Android, `client`
+  uses the target's [`coordinates`](#coordinates) unit. A snapshot or
   screenshot a tool returns is not redacted or masked, even after a secret
   fill, nothing waits for the screen to settle after a call, and a tool
   whose calls change the device must declare `mutates: true`.
@@ -1567,6 +1597,27 @@ so does the focused field.
   hidden. A tap on it fails with `ACTION_FAILED` when agent-device finds the
   cover, and the message names the cover. A tap under the keyboard fails the
   same way. Dismiss the cover, or scroll the target clear of it.
+
+## Scrolling
+
+- A scroll container is a visible scroll view, table, collection view, Android
+  list (`RecyclerView`, `ListView`, `GridView`), or any view Android marks as
+  scrollable.
+- Screen swipes scroll the smallest scroll container under the screen's center,
+  or the whole screen if none is there. A vertical screen swipe can still hit a
+  horizontal carousel under the center, except Android's `HorizontalScrollView`.
+  When that happens, call `locator.swipe()` on the vertical list instead.
+- `scrollIntoView` drags an element vertically toward the middle of its nearest
+  scroll container when the top or bottom edge cuts it off. An element taller
+  than its container moves only until it fills the container.
+- Elements already inside their container don't move, even if a sticky header
+  or footer covers them. Elements outside a scroll container don't move either,
+  and a list already at the top won't trigger pull-to-refresh.
+- `scrollIntoView` moves elements vertically only, so horizontally clipped
+  elements stay put. On iOS, an element inside a horizontal carousel targets
+  the carousel instead of the vertical list around it and doesn't move.
+- An element behind the soft keyboard counts as clipped and scrolls above the
+  keyboard, unless the device reports no keyboard bounds.
 
 ## Video recording cleanup
 

@@ -30,7 +30,7 @@ import { SharedProcesses } from '../run/process-pool.ts';
 import { outputLayout } from '../run/output.ts';
 import { processSecrets, registerStaticSecrets } from '@e2e-dev/core/lib/run/secrecy';
 import { openStandaloneSession, type StandaloneSession } from './standalone.ts';
-import type { RunServices } from '../run/services.ts';
+import { ServicePool } from './service-pool.ts';
 import type { ResolvedRunConfig } from '../config/resolve-run.ts';
 import type { AutomationSession } from '@e2e-dev/core/lib/run/automation-session';
 import { selectStandaloneTest, testLocation } from '../run/standalone-test.ts';
@@ -153,14 +153,8 @@ export class SessionHost {
   private readonly sessions: SessionRegistry<Session>;
   /** Sessions share app commands and keep their services until an abandoned app start has stopped. */
   private readonly apps = new SharedProcesses({ waitForAbandonedStart: true });
-  /**
-   * Sessions on the same config file share each of its services, keyed by
-   * the file's absolute path and the service's name. The first session that
-   * needs a service starts it, and the last one holding it stops it. An open
-   * cancelled while a service starts waits for that service to stop, so the
-   * services it already holds stop after it, in reverse order.
-   */
-  private readonly services = new SharedProcesses<RunServices>({ waitForAbandonedStart: true });
+  /** The services sessions on the same config file share, and the order they started in. */
+  private readonly services = new ServicePool();
   /** Aborts every open still running once the server shuts down, so none leaves a process behind. */
   private readonly shutdown = new AbortController();
 
