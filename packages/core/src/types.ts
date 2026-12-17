@@ -1006,6 +1006,13 @@ export interface APIRequestOptions {
   readonly priority?: 'high' | 'low' | 'auto';
 }
 
+/** A request that failed after validation and before response headers arrived. */
+export interface APIRequestError extends Error {
+  readonly code: 'ACTION_FAILED';
+  /** A caller's abort keeps the original `signal.reason` as `cause`, outside reports. */
+  readonly kind: 'network' | 'redirect' | 'timeout' | 'aborted';
+}
+
 /** `request.fetch` options: the method beside the rest. */
 export interface APIRequestFetchOptions extends APIRequestOptions {
   /** Defaults to GET. Fetch uppercases DELETE, GET, HEAD, OPTIONS, POST, and PUT and preserves the case of other methods. */

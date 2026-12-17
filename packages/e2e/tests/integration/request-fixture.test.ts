@@ -236,7 +236,7 @@ test('redirect error on redirect', async ({ request }) => {
     expect(modes.status, JSON.stringify(modes.attempts[0]?.error)).toBe('passed');
     expect(resultByTitle(outcome, 'redirect error on redirect').attempts[0]!.error).toMatchObject({
       code: 'ACTION_FAILED',
-      message: expect.stringContaining('GET /api/redirect failed: fetch failed:'),
+      message: 'GET /api/redirect refused a redirect (HTTP 302)',
     });
   });
 
@@ -682,7 +682,7 @@ test('ok and statusText', async ({ request }) => {
   });
 
   it("ends a call at the caller's signal, and lets the timeout and the budget still bound it", async () => {
-    // Not a configured secret: the reason is the caller's own, and the failure carries it nowhere.
+    // The caller's own reason is available in code but must stay out of every report.
     const REASON = 'caller-reason-5512';
     const file = `import { test, expect } from 'e2e';
 import { log } from './log.ts';
@@ -743,7 +743,8 @@ test('a signal that never aborts', async ({ request }) => {
   const reasoned = new AbortController();
   reasoned.abort(new Error('${REASON}'));
   const failure = await request.get('/api/never-asked', { signal: reasoned.signal }).then(() => undefined, (error: Error) => error);
-  expect([failure?.message, failure?.cause]).toEqual(['GET /api/never-asked was aborted by its signal', undefined]);
+  expect(failure?.message).toBe('GET /api/never-asked was aborted by its signal');
+  expect(failure?.cause).toBe(reasoned.signal.reason);
 });
 
 test('the timeout with a signal that never aborts', async ({ request }) => {

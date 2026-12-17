@@ -133,9 +133,10 @@ A `GET` or `HEAD` request takes no body.
   `'manual'` returns the 3xx response as is, with its `location` and
   `set-cookie` headers; `'error'` fails the call with `ACTION_FAILED` when
   the server redirects.
-- An aborted `signal` prevents a request from starting. Before headers arrive, an
-  abort fails the call with `ACTION_FAILED`. After headers arrive, it cancels the
-  body.
+- An already aborted `signal` prevents the request from starting. Before headers
+  arrive, aborting rejects the call with
+  [`kind: 'aborted'`](#telling-failures-apart). After headers arrive, aborting
+  cancels the body and its clones, and any pending read rejects with `AbortError`.
 - Only `fetch` accepts the `method` option.
 
 ### `Response`
@@ -228,6 +229,35 @@ Unhandled rejections fail the run.
 e2e does not retry a call. To retry a read, wrap it in
 [`expect.poll`](/reference/expect#polling-a-value).
 
+### Telling failures apart
+
+A request that fails after validation and before headers arrive rejects with
+`ACTION_FAILED`. Check `APIRequestError.kind` to identify the cause.
+When you set `integrity`, Fetch finishes checking the body before returning
+a response. A refused redirect still fails before the integrity check.
+The error message includes the redirect status unless you set `integrity`.
+
+| `kind` | When |
+| --- | --- |
+| `'network'` | Fetch fails to complete the request, including an upload or integrity check. |
+| `'redirect'` | The server returns 301, 302, 303, 307 or 308 with `redirect: 'error'`. |
+| `'timeout'` | The call exceeds its own `timeout`. |
+| `'aborted'` | The caller's `signal` aborts, including one from `AbortSignal.timeout()`. |
+
+On an abort, `error.cause` holds the original `signal.reason`, which e2e omits
+from failure reports. Invalid options and expired test or hook budgets keep their
+own error codes.
+
+```ts
+import type { APIRequestError } from 'e2e';
+
+try {
+  await request.get('/api/export', { signal: controller.signal });
+} catch (error) {
+  if ((error as APIRequestError).kind !== 'aborted') throw error;
+}
+```
+
 ## Cookies and scope
 
 `request` does not send the browser's cookies, and it keeps no cookies
@@ -268,6 +298,11 @@ export interface APIRequestOptions {
   readonly integrity?: string;
   readonly keepalive?: boolean;
   readonly priority?: 'high' | 'low' | 'auto';
+}
+
+export interface APIRequestError extends Error {
+  readonly code: 'ACTION_FAILED';
+  readonly kind: 'network' | 'redirect' | 'timeout' | 'aborted';
 }
 
 export interface APIRequestFetchOptions extends APIRequestOptions {

@@ -10,7 +10,7 @@ import { isPlainObject, rejectUnknownOptions } from '@e2e-dev/core/lib/internal/
 import { MAX_TIMER_MS, stepTimeout, withAbort, withScopedBudget } from '@e2e-dev/core/lib/internal/time';
 import type { NormalizedBaseUrl } from '@e2e-dev/core/lib/internal/urls';
 import { isSecret } from '@e2e-dev/core/lib/secrets';
-import type { APIRequest, APIRequestFetchOptions, APIRequestOptions } from '@e2e-dev/core/lib/types';
+import type { APIRequest, APIRequestError, APIRequestFetchOptions, APIRequestOptions } from '@e2e-dev/core/lib/types';
 import type { ClientEnvironment } from '@e2e-dev/core/lib/run/client';
 
 /** What one call runs under, read when the call starts. */
@@ -67,7 +67,7 @@ function send(
       () => withScopedBudget(
         timeoutMs,
         signal,
-        () => new TestError('ACTION_FAILED', `${label} exceeded its timeout of ${timeoutMs}ms`),
+        () => new RequestFailure('timeout', `${label} exceeded its timeout of ${timeoutMs}ms`),
         (scoped) => exchange(url, init, label, scoped, wiring.lifetime, caller),
       ),
       signal,
@@ -123,19 +123,33 @@ function requestSignal(signal: unknown): AbortSignal | undefined {
   return signal;
 }
 
+/** Keep the existing step error code and let callers distinguish failures without parsing text. */
+class RequestFailure extends TestError implements APIRequestError {
+  declare readonly code: 'ACTION_FAILED';
+  readonly kind: APIRequestError['kind'];
+
+  constructor(kind: APIRequestError['kind'], message: string, cause?: unknown) {
+    super('ACTION_FAILED', message, { cause });
+    this.kind = kind;
+  }
+}
+
+/** Fetch treats these statuses as redirects, even without a Location header. */
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+
 // Share one abort listener across calls using the same signal.
 const bodySignals = new WeakMap<AbortSignal, AbortSignal>();
 
 /**
  * Fetch forwards an arbitrary abort reason to every pending body read,
- * including clones, after the step has ended. Forward only the abort so
- * a failed read cannot print the caller's private text.
+ * including clones, after the step has ended. Keep the reason on a safe
+ * AbortError so a failed read cannot print the caller's private text.
  */
 function bodySignal(caller: AbortSignal): AbortSignal {
   const existing = bodySignals.get(caller);
   if (existing !== undefined) return existing;
   const controller = new AbortController();
-  const abort = (): void => controller.abort();
+  const abort = (): void => controller.abort(withCallerCause(new DOMException('The operation was aborted', 'AbortError'), caller.reason));
   // Listen on a dependent signal so another listener cannot stop propagation.
   const source = AbortSignal.any([caller]);
   if (source.aborted) abort();
@@ -160,25 +174,41 @@ async function exchange(
   const cancel = (): void => untilHeaders.abort(scoped.reason);
   scoped.addEventListener('abort', cancel, { once: true });
   if (scoped.aborted) cancel();
+  let response: Response;
   try {
     const signals = [lifetime, untilHeaders.signal];
     if (caller !== undefined) signals.push(bodySignal(caller));
     const signal = AbortSignal.any(signals);
     signal.throwIfAborted();
-    const sent = init.body instanceof FormData ? await encodedForm(init, init.body, signal) : init;
-    const response = await fetch(url, { ...sent, signal });
-    return safeResponse(response, label);
+    const prepared = init.body instanceof FormData ? await encodedForm(init, init.body, signal) : init;
+    const sent = { ...prepared, signal };
+    // Inspect redirects by status unless Fetch must reject them before hashing the body.
+    if (init.redirect === 'error' && !init.integrity) sent.redirect = 'manual';
+    response = await fetch(url, sent);
   } catch (cause) {
     if (scoped.aborted) throw cause;
-    if (caller?.aborted === true) throw new TestError('ACTION_FAILED', `${label} was aborted by its signal`);
+    if (caller?.aborted === true) {
+      throw withCallerCause(new RequestFailure('aborted', `${label} was aborted by its signal`), caller.reason);
+    }
     if (init.body instanceof GuardedUpload && init.body.failure !== undefined) {
-      const error = new TestError('ACTION_FAILED', `${label} failed during a streamed upload`);
+      const error = new RequestFailure('network', `${label} failed during a streamed upload`);
       throw withCallerCause(error, init.body.failure.cause);
     }
-    throw new TestError('ACTION_FAILED', `${label} failed: ${networkReason(cause)}`, { cause });
+    // Undici gives this failure no code. Only the integrity path uses native redirect rejection.
+    if (init.redirect === 'error' && init.integrity && cause instanceof TypeError &&
+      cause.cause instanceof Error && cause.cause.message === 'unexpected redirect') {
+      throw new RequestFailure('redirect', `${label} refused a redirect`);
+    }
+    throw new RequestFailure('network', `${label} failed: ${networkReason(cause)}`, cause);
   } finally {
     scoped.removeEventListener('abort', cancel);
   }
+  if (init.redirect === 'error' && REDIRECT_STATUSES.has(response.status)) {
+    // No caller can read this body. A cancellation failure must not replace the redirect.
+    void response.body?.cancel().catch(() => undefined);
+    throw new RequestFailure('redirect', `${label} refused a redirect (HTTP ${response.status})`);
+  }
+  return safeResponse(response, label);
 }
 
 /**
