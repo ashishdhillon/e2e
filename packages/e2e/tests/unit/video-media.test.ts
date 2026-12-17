@@ -97,7 +97,7 @@ it('checks the candidate for newly known secrets after encoding', async () => {
   eligible.mockReturnValueOnce(left).mockReturnValueOnce(right).mockReturnValueOnce(left)
     .mockReturnValueOnce({ ...right, hasAppSecrets: true });
   outputs(probe(), probe(), 'encoded');
-  await expect(preparePair(reference, candidate, 200, true)).rejects.toThrow('altered recording');
+  await expect(preparePair(reference, candidate, 200, true)).rejects.toThrow('process with known app secrets');
   expect(execute).toHaveBeenCalledTimes(3);
 });
 
@@ -140,7 +140,7 @@ it.each([0, 160, 201, 200.5, 10_040])('refuses an invalid duration of %d ms with
 it('rejects a file or clock outside the supported recording bounds', async () => {
   await expect(preparePair({ ...reference, startMs: 0.5 }, { ...candidate, startMs: -1 }, 200, true)).rejects.toThrow('startMs');
   eligible.mockReturnValue({ ...left, file: '/video.mp4' });
-  await expect(preparePair(reference, candidate, 200, true)).rejects.toThrow('HTTP(S) app in a process without known app secrets');
+  await expect(preparePair(reference, candidate, 200, true)).rejects.toThrow('from an HTTP(S) app.');
   await expect(preparePair(reference, candidate, 200, false)).rejects.toThrow(/^compareVideos requires an original single local WebM\.$/);
   eligible.mockReturnValue(left);
   stat.mockResolvedValue({ isFile: () => true, size: 32 * 1024 * 1024 + 1 });

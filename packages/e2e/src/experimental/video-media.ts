@@ -41,7 +41,10 @@ function input(file: string): string[] {
 /** Only native review sends unmasked frames off the machine. Recheck after encoding. */
 function recordingForComparison(videos: readonly RecordedVideo[], route: 'native' | 'pixels') {
   const recording = recordedVideoInfo(videos);
-  if (route === 'native' && (!recording?.http || recording.hasAppSecrets !== false)) return undefined;
+  if (route === 'native') {
+    if (!recording?.http) return undefined;
+    if (recording.hasAppSecrets !== false) throw new Error('compareVideos cannot upload video from a process with known app secrets.');
+  }
   return recording;
 }
 
@@ -50,7 +53,7 @@ async function inspect({ videos, startMs: start }: VideoWindow, durationMs: numb
   if (!Number.isSafeInteger(start) || start < 0) throw new Error('compareVideos needs a nonnegative integer startMs.');
   const recording = recordingForComparison(videos, route);
   if (!recording?.file.endsWith('.webm')) {
-    const condition = route === 'native' ? ' from an HTTP(S) app in a process without known app secrets' : '';
+    const condition = route === 'native' ? ' from an HTTP(S) app' : '';
     throw new Error(`compareVideos requires an original single local WebM${condition}.`);
   }
   const { file, capturedMs } = recording;

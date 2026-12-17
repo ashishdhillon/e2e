@@ -646,7 +646,7 @@ test('private recording', { video: 'off' }, async ({ app, screen }) => {
   let calls = 0;
   const provider = createOpenAI({ apiKey: 'offline-only', fetch: async () => { calls++; throw new Error('unexpected upload'); } });
   const native = { model: 'gpt-6.3-astra', prompt: 'Check movement.', provider, allowUnredactedUpload: true };
-  await assert.rejects(compareVideos({ reference: side, candidate: side, durationMs: 200, native }), /original single local WebM/);
+  await assert.rejects(compareVideos({ reference: side, candidate: side, durationMs: 200, native }), /process with known app secrets/);
   assert.equal(calls, 0);
 });`,
   });

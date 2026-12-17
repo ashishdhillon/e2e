@@ -69,7 +69,7 @@ const denyReview = `
   assert.equal(calls, 0);`;
 
 // Give each case its own runner process so a prior case cannot make the refusal pass.
-it.each(['static', 'before', 'overlap', 'during', 'after'])('denies uploads after a launch with an app secret closes (%s)', async when => {
+it.each(['static', 'before', 'overlap', 'during', 'after', 'late'])('denies uploads after a launch with an app secret closes (%s)', async when => {
   const test = `import { test, secrets } from 'e2e';
 import { launch } from '@e2e-dev/core';
 import { recordedVideoInfo } from '@e2e-dev/core/lib/run/app';
@@ -87,15 +87,34 @@ test('closed launch', { video: 'off' }, async ({ app, screen }) => {
   assert.equal(recordedVideoInfo(clean)?.hasAppSecrets, false);
 
   const peer = createFakeEngine({ scene: () => [{ id: 'code', role: 'textbox', name: 'Code', value: '' }] });
-  const code = when === 'static' ? 'fixture-only-code' : () => 'fixture-only-code';
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const code = when === 'static' ? 'fixture-only-code' : async () => {
+    started.resolve();
+    if (when === 'late') await release.promise;
+    return 'fixture-only-code';
+  };
   await using other = await launch(peer.engine, { app: FAKE_APP, secrets: { CODE: code } });
   await other.app.open();
   if (when === 'during') await screen.startRecording();
-  if (when !== 'static') await other.screen.getByLabel('Code').fill(secrets.get('CODE'));
-  if (when === 'overlap') await screen.startRecording();
-  await other.dispose();
-  if (when === 'before' || when === 'static') await screen.startRecording();
-  const videos = when === 'after' ? clean : await screen.stopRecording();
+  const fill = () => other.screen.getByLabel('Code').fill(secrets.get('CODE'));
+  if (when === 'late') {
+    // The fill can fail because the app closed, but its provider still resolved.
+    const pending = fill().catch(() => undefined);
+    await started.promise;
+    await other.dispose();
+    release.resolve();
+    await pending;
+    // Disposal can finish the fill before its provider's continuation runs.
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(secrecy.processSecrets.redact('fixture-only-code'), '<secret:CODE>');
+  } else {
+    if (when !== 'static') await fill();
+    if (when === 'overlap') await screen.startRecording();
+    await other.dispose();
+    if (when === 'before' || when === 'static') await screen.startRecording();
+  }
+  const videos = when === 'after' || when === 'late' ? clean : await screen.stopRecording();
   const side = { videos, startMs: 0 };
   const reason = /known app secrets/;
   ${denyReview}
@@ -175,7 +194,7 @@ it('keeps pixels local and denies upload if a secret becomes known after recordi
   assert.equal(recordedVideoInfo(videos)?.file, videos[0].path);
   assert.equal(recordedVideoInfo(videos)?.hasAppSecrets, true);
   const side = { videos, startMs: 0 };
-  const reason = /original single local WebM/;
+  const reason = /process with known app secrets/;
   ${denyReview}
 });`;
   const { project, outcome } = await runProject({ 'tests/video.e2e.ts': test }, {

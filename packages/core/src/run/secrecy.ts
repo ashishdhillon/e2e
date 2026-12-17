@@ -52,8 +52,8 @@ interface SharedSecrets {
   readonly values: Map<string, { readonly entry: readonly [string, string]; owners: number }>;
   /** Counts the times a value appeared or disappeared; one more owner of a value already shared changes nothing. */
   revision: number;
-  /** Stays true after the last owner closes. No withdrawn values are kept here. */
-  hasSeenAppSecret: boolean;
+  /** A provider resolved after its owner closed, so its value never entered the shared map. */
+  learnedAfterClose?: true;
 }
 
 const sharedSlot = realmSlot<SharedSecrets>(sharedSecretsBrand);
@@ -61,7 +61,7 @@ const sharedSlot = realmSlot<SharedSecrets>(sharedSecretsBrand);
 function shared(): SharedSecrets {
   let state = sharedSlot.get(globalThis);
   if (state === undefined) {
-    state = { values: new Map(), revision: 0, hasSeenAppSecret: false };
+    state = { values: new Map(), revision: 0 };
     sharedSlot.set(globalThis, state);
   }
   return state;
@@ -79,9 +79,13 @@ function share(entries: SecretList): Sharing {
   const mine = new Set<string>();
   let withdrawn = false;
   const add = (name: string, value: string): void => {
+    // A late value stays private to its owner and the process redactor.
+    if (withdrawn) {
+      state.learnedAfterClose = true;
+      return;
+    }
     const key = `${name}\0${value}`;
-    // Withdrawal is terminal: a secret provider that resolves after close must not repopulate shared secrets.
-    if (withdrawn || mine.has(key)) return;
+    if (mine.has(key)) return;
     mine.add(key);
     const held = state.values.get(key);
     if (held !== undefined) {
@@ -284,15 +288,11 @@ const besideStatic: SecretsBeside = {
  */
 export const processSecrets = new SecretLedger([], processSecretsBeside);
 
-/** Keep the fact that an app secret was learned across copies of core, even if its owner already closed. */
-function registerProcessSecret(name: string, value: string): void {
-  if (value.length > 0) shared().hasSeenAppSecret = true;
-  processSecrets.register(name, value);
-}
-
-/** Whether the process has ever learned an app secret. Model provider keys are separate. */
+/** Whether this process has learned any app secret, independently of model provider keys. */
 export function processHasSeenAppSecret(): boolean {
-  return shared().hasSeenAppSecret;
+  const state = shared();
+  // Every copy of core advances the revision on the first shared value. Closing its owner never resets it.
+  return state.revision !== 0 || state.learnedAfterClose === true;
 }
 
 /**
@@ -374,7 +374,7 @@ function seedProcess(secrets: ResolvedConfig['allSecrets']): SecretList {
   // A key exported since the process started, by a config file or a setup step.
   registerProviderKeys(process.env);
   const entries = staticSecretLedger(secrets).entries();
-  for (const [name, value] of entries) registerProcessSecret(name, value);
+  for (const [name, value] of entries) processSecrets.register(name, value);
   return entries;
 }
 
@@ -413,7 +413,7 @@ const sharingByLedger = new WeakMap<SecretLedger, Sharing>();
  */
 function learn(ledger: SecretLedger, name: string, value: string): void {
   if (ledger.register(name, value)) sharingByLedger.get(ledger)?.add(name, value);
-  registerProcessSecret(name, value);
+  processSecrets.register(name, value);
 }
 
 /**
