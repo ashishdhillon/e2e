@@ -92,6 +92,12 @@ it('rejects a recording replaced while FFmpeg reads it', async () => {
   await expect(preparePair(reference, candidate, 200, true)).rejects.toThrow('altered recording');
 });
 
+it.each(['private diagnostic', '{"frames": private diagnostic', ''])('keeps malformed probe output out of the error (%#)', async output => {
+  outputs(output, output);
+  await expect(preparePair(reference, candidate, 200, true)).rejects.toThrow(/^compareVideos: ffprobe returned invalid JSON\.$/);
+  expect(execute).toHaveBeenCalledTimes(2);
+});
+
 it('identifies a missing executable without disclosing its path', async () => {
   const missing = Object.assign(new Error('/private/recording'), { code: 'ENOENT' });
   outputs(missing, missing);

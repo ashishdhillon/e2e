@@ -57,7 +57,14 @@ async function inspect({ videos, startMs: start }: VideoWindow, durationMs: numb
     '-v', 'error', '-select_streams', 'v', '-show_entries', 'frame=best_effort_timestamp_time:stream=width,height',
     '-of', 'json', ...input(file),
   ]);
-  const parsed = metadata.safeParse(JSON.parse(bytes.toString()));
+  let data: unknown;
+  try {
+    data = JSON.parse(bytes.toString());
+  } catch {
+    // JSON.parse can echo part of the tool's output in the syntax error.
+    throw new Error('compareVideos: ffprobe returned invalid JSON.');
+  }
+  const parsed = metadata.safeParse(data);
   if (!parsed.success) throw new Error('compareVideos requires one video stream up to 1280x720 and at most 500 frames.');
   const { streams: [stream], frames } = parsed.data;
   const times = frames.map(frame => Math.round(frame.best_effort_timestamp_time * 1000));
