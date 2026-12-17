@@ -64,7 +64,7 @@ describe('DesktopSurface: launching', () => {
   it('says which app is missing when the bundle id names none, and takes nothing as its own', async () => {
     const theirs = standIn();
     const { surface } = await startedSurface({ launch: [failure('APP_NOT_FOUND', 'not_delivered', 'no installed app has the name or bundle id "dev.e2e.spike.form"')] });
-    await expect(surface.openApp(operation(), true)).rejects.toThrow(/no installed app has the name or bundle id "dev.e2e.spike.form"; check the target/);
+    await expect(surface.openApp(operation(), true)).rejects.toThrow(/no installed app has the name or bundle id "dev.e2e.spike.form"; check the engine/);
     await surface.close(signal, 5_000);
     expect(await gone(theirs, 300)).toBe(false);
   });
@@ -256,7 +256,7 @@ describe('DesktopSurface: launching', () => {
     // The next host's app is healthy: it launches and lists as it should.
     fake.lookupFails = false;
     fake.rescript({});
-    await surface.start({ projectRoot: process.cwd(), app: { declared: { bundleId: 'dev.e2e.spike.second' } }, env: {}, headed: false, signal, onEvent: () => undefined });
+    await surface.start({ projectRoot: process.cwd(), app: { bundleId: 'dev.e2e.spike.second' }, env: {}, headed: false, signal, onEvent: () => undefined });
     await surface.openApp(operation(), true);
     expect(last(fake, 'launch')).toMatchObject({ bundleId: 'dev.e2e.spike.second' });
   });
@@ -462,7 +462,7 @@ describe('DesktopSurface: attaching to a running copy', () => {
 
   it('says which app is missing when the bundle id names none', async () => {
     const { surface } = await startedSurface({ runningCopies: [failure('APP_NOT_FOUND', 'not_delivered', 'no installed app has the name or bundle id "dev.e2e.spike.form"')] }, attach);
-    await expect(surface.openApp(operation(), true)).rejects.toMatchObject({ code: 'ENGINE_FAILURE', message: expect.stringMatching(/check the target's app\.bundleId or app\.appPath$/) });
+    await expect(surface.openApp(operation(), true)).rejects.toMatchObject({ code: 'ENGINE_FAILURE', message: expect.stringMatching(/check the engine's app\.bundleId or app\.appPath$/) });
   });
 });
 

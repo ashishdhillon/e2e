@@ -14,12 +14,11 @@ keywords: [browser, Chromium, Firefox, WebKit, Safari]
 
 ## Starting your app
 
-Set your app's URL in the target's `app`. `screen.navigate('/path')` resolves
-against it:
+Pass your app's URL to `web()` in `app.url`. `screen.navigate('/path')`
+resolves against it:
 
 ```ts title="Target fragment"
-engine: web(),
-app: { url: process.env.APP_URL ?? 'http://localhost:3000' },
+engine: web({ app: { url: process.env.APP_URL ?? 'http://localhost:3000' } }),
 ```
 
 A URL without a scheme uses HTTPS, or HTTP for a loopback host. Plain HTTP
@@ -28,72 +27,60 @@ works only on a loopback host. A `file:` URL opens
 
 ### Let the runner start it
 
-Add `app.command` and e2e starts your dev server, waits until `app.url`
-responds, and shuts it down when the run ends (even on failures or Ctrl-C):
+Declare your dev server as a [`server()`](/reference/config#server) service
+and open it with `app: { service }`. e2e starts it on a free port, waits until
+it responds, and shuts it down when the run ends (even on failures or Ctrl-C):
 
 ```ts title="e2e.config.ts"
-import type { E2EConfig } from 'e2e';
+import { defineConfig, server } from 'e2e';
 import { web } from '@e2e-dev/web';
 
-export default {
-  targets: [{
-    engine: web(),
-    app: {
-      url: process.env.APP_URL ?? 'http://localhost:3000',
-      command: {
-        executable: 'npm',
-        args: ['run', 'dev'],
-        reuseExisting: true,
-        log: '.e2e/logs/app.log',
-      },
-    },
-  }],
-} satisfies E2EConfig;
+export default defineConfig({
+  services: {
+    app: server({
+      executable: 'npm',
+      args: ({ port }) => ['run', 'dev', '--', '--port', String(port)],
+      log: '.e2e/logs/app.log',
+    }),
+  },
+  targets: [{ engine: web({ app: { service: 'app' } }) }],
+});
 ```
 
 ```text
- ✓ target "web" command at http://localhost:3000/ ready 1.20s
+ ✓ service "app" ready 1.20s
 ```
 
 | Option | Purpose |
 | --- | --- |
-| `reuseExisting: true` | Reuse a server on a fixed port, such as one started by an [MCP session](/reference/mcp#running-tests-beside-a-session). In CI, e2e ignores this option and fails if the readiness URL already answers. For multiple checkouts, [let the runner pick the port](#let-the-runner-pick-the-port). |
+| `args`, `env` | Pass the port to the app, from a function of `{ port }`. `env` can also read your [services](/services). |
+| `port` | Use a fixed port, for an app that can't take one. Without it, every run picks a free port, so several checkouts run at once. |
+| `reuseExisting: true` | With a fixed `port`, reuse a server that already answers there, such as one started by an [MCP session](/reference/mcp#running-tests-beside-a-session). In CI, e2e ignores this option and fails if the readiness URL already answers. |
 | `log` | Save stdout and stderr to a project-relative file. On a startup timeout or unexpected exit, e2e quotes recent output with limited redaction. The saved file is unredacted. |
-| `env` | Pass variables to the app, or return them from a function that reads your [services](/services). |
 | `inheritEnv` | e2e doesn't pass the full host environment. Copy set variables by name or prefix: `['DATABASE_URL', 'STRIPE_*']`. `env` wins. |
+| `readyPath` | The path e2e polls until it answers, such as a health endpoint. The default is `/`. |
 | `startupTimeout` | Increase how long e2e waits for a slow app to respond. |
-| `app.readyUrl` | Set beside `command` to probe a health endpoint instead of `app.url`. |
 
-See the [command reference](/reference/config#command) for execution rules,
+See the [`server()` reference](/reference/config#server) for execution rules,
 the default environment and timeouts, and what log excerpts include and redact.
 
 <Note>
 To start a database, an API mock, or another dependency before the app, add
-it as a [service](/services).
+it as a [service](/services) too.
 </Note>
 
-### Let the runner pick the port
+### Several checkouts at once
 
-Use port `0` to run multiple checkouts without port conflicts. e2e picks an
-open port and substitutes `{port}` in `args` and `env`:
+<a id="let-the-runner-pick-the-port" />
 
-```ts title="Target fragment"
-engine: web(),
-app: {
-  url: 'http://127.0.0.1:0',
-  command: { executable: 'pnpm', args: ['dev', '--port', '{port}'], env: { PORT: '{port}' } },
-},
-```
+A `server()` without `port` gets a free port every run, so checkouts never
+collide. Replay cache entries key on `service:app`, not the port, so they
+stay shared.
 
-- Write `127.0.0.1` or `[::1]`, the address the command binds.
-  `localhost:0` is rejected.
-- Tests read the URL with the real port from `app.baseUrl`.
-- Cache entries stay valid when the port changes.
-- `reuseExisting` doesn't work with port `0`.
 - A Next.js dev server needs an `allowedDevOrigins` entry for the host. See
   [Next.js](/frameworks/nextjs#fix-next-js-problems).
 
-See [free ports](/reference/config#free-ports).
+See [ports](/reference/config#free-ports).
 
 ## Protected previews
 
@@ -101,15 +88,13 @@ Use `headers` to open a protected preview or skip a tunnel's warning page.
 For example, a Vercel preview takes a protection bypass header:
 
 ```ts title="Target fragment"
+identity: 'storefront',
 engine: web({
+  app: { url: process.env.PREVIEW_URL ?? 'http://localhost:3000' },
   headers: {
     'x-vercel-protection-bypass': process.env.VERCEL_AUTOMATION_BYPASS_SECRET ?? '',
   },
 }),
-app: {
-  url: process.env.PREVIEW_URL ?? 'http://localhost:3000',
-  identity: 'storefront',
-},
 ```
 
 The browser sends `headers` only on requests that start at `app.url`'s
@@ -117,7 +102,7 @@ origin, and keeps them on redirects to any origin. To include another
 origin, like an API host behind the same gate, list it in
 `credentialOrigins` (see
 [request credentials](/reference/security#request-credentials)). For ngrok,
-use `'ngrok-skip-browser-warning': '1'`. Setting `app.identity` keeps replay
+use `'ngrok-skip-browser-warning': '1'`. Setting the target's `identity` keeps replay
 cache keys stable when preview URLs change.
 
 <Note>
@@ -127,30 +112,30 @@ workers.
 
 For HTTP basic auth, set `app.basicAuth`. It answers a `401` from `app.url` and
 any origin in `credentialOrigins` (on WebKit, from any origin if one of them
-uses a default port or an IPv6 host). Declare the password under `secrets`
-and pass `secrets.get(name)` so e2e keeps it out of reports, logs, and model
+uses a default port or an IPv6 host). The password is a plain string. Declare
+the same value under `secrets` so e2e keeps it out of reports, logs, and model
 input:
 
 ```ts title="e2e.config.ts"
 import type { E2EConfig } from 'e2e';
-import { secrets } from 'e2e';
 import { web } from '@e2e-dev/web';
+
+const previewPassword = process.env.PREVIEW_PASSWORD ?? '';
 
 export default {
   targets: [
     {
-      engine: web(),
-      app: {
-        url: 'https://staging.example.com',
-        basicAuth: { username: 'preview', password: secrets.get('previewPassword') },
-      },
+      engine: web({
+        app: {
+          url: 'https://staging.example.com',
+          basicAuth: { username: 'preview', password: previewPassword },
+        },
+      }),
     },
   ],
-  secrets: { previewPassword: () => process.env.PREVIEW_PASSWORD ?? '' },
+  secrets: { previewPassword },
 } satisfies E2EConfig;
 ```
-
-A plain string password works too, and is redacted the same way.
 
 ## Viewports
 
@@ -171,9 +156,9 @@ const app = { url: 'http://localhost:3000' };
 
 export default {
   targets: [
-    { name: 'desktop', engine: web(), app },
-    { name: 'tablet', engine: web({ viewport: { width: 820, height: 1180 } }), app },
-    { name: 'phone', engine: web({ browser: 'webkit', viewport: { width: 390, height: 844 } }), app },
+    { name: 'desktop', engine: web({ app }) },
+    { name: 'tablet', engine: web({ app, viewport: { width: 820, height: 1180 } }) },
+    { name: 'phone', engine: web({ app, browser: 'webkit', viewport: { width: 390, height: 844 } }) },
   ],
 } satisfies E2EConfig;
 ```
@@ -184,7 +169,7 @@ Every retry starts at the target's size.
 
 - Run one size with `npx e2e run --target phone`. List the test-target
   pairs with `npx e2e list`.
-- Targets that declare the same `app.command` share one dev server.
+- Targets that open the same `app: { service }` share one dev server.
 - A device target can sit in the same list. See the
   [Mobile engine reference](/reference/mobile).
 
@@ -195,7 +180,7 @@ page renders as on a Retina display, and saved screenshots are twice the
 viewport's size on each side:
 
 ```ts title="Target fragment"
-{ name: 'retina', engine: web({ deviceScaleFactor: 2 }), app }
+{ name: 'retina', engine: web({ app, deviceScaleFactor: 2 }) }
 ```
 
 The factor does not change the image the model reads or the one
@@ -209,7 +194,7 @@ with a hosted browser whose live view would show a 1280 by 720 page in one
 corner:
 
 ```ts title="Target fragment"
-{ name: 'window', engine: web({ viewport: null }), app }
+{ name: 'window', engine: web({ app, viewport: null }) }
 ```
 
 A local headed launch opens a small window. A hosted browser uses the
@@ -282,15 +267,14 @@ whole screen instead.
 
 Headless Chromium refuses a permission the target doesn't grant, so
 `navigator.clipboard.writeText` fails even after a click. To let
-the app use the clipboard, grant it on the target:
+the app use the clipboard, grant it in `web({ app })`:
 
 ```ts
 {
-  engine: web(),
-  app: {
+  engine: web({ app: {
     url: 'http://localhost:3000',
     permissions: { 'clipboard-read': 'grant', 'clipboard-write': 'grant' },
-  },
+  } }),
 }
 ```
 

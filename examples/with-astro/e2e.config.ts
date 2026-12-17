@@ -1,4 +1,4 @@
-import type { E2EConfig } from 'e2e';
+import { server, type E2EConfig } from 'e2e';
 import { web } from '@e2e-dev/web';
 import { gateway } from 'ai';
 
@@ -11,15 +11,12 @@ export default {
       system: 'You are a thorough QA agent. Verify every outcome.',
     },
   },
+  services: {
+    // The runner starts the Astro dev server and waits for it to answer.
+    // Outside CI, a server you already started on that port is reused.
+    app: server({ executable: 'npm', args: ['run', 'dev'], port: 4321, host: 'localhost', reuseExisting: true }),
+  },
   targets: [
-    {
-      engine: web(),
-      app: {
-        url: 'http://localhost:4321',
-        // The runner starts the Astro dev server and waits for the URL to answer.
-        // Outside CI, a server you already started on that port is reused.
-        command: { executable: 'npm', args: ['run', 'dev'], reuseExisting: true },
-      },
-    },
+    { engine: web({ app: { service: 'app' } }) },
   ],
 } satisfies E2EConfig;

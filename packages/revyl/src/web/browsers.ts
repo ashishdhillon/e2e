@@ -28,7 +28,7 @@ export interface RevylBrowsersOptions {
   /**
    * `http(s)` URL each session opens on, registered as a build of `app`.
    * Revyl checks it loads before the session is ready, and the test then
-   * goes to the target's `app.url` as on any browser.
+   * goes to the engine's `app.url` as on any browser.
    */
   readonly url: string;
   /** CSS viewport each session opens with, 1280 by 800 (Revyl's default) when absent. The browser keeps it for the session. */

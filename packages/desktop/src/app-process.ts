@@ -235,7 +235,7 @@ export class AppProcess {
   /** The engine error for a failed launch, naming what to fix where the driver says what went wrong; `launchArguments` is whether the target declared any. */
   private launchFailure(cause: unknown, target: LaunchTarget, launchArguments: boolean): Error {
     if (cause instanceof DriverFailure && cause.notDelivered) {
-      if (cause.code === 'APP_NOT_FOUND') return new EngineError('ENGINE_FAILURE', `${cause.message}; check the target's app.bundleId or app.appPath`, { retryable: false, cause });
+      if (cause.code === 'APP_NOT_FOUND') return new EngineError('ENGINE_FAILURE', `${cause.message}; check the engine's app.bundleId or app.appPath`, { retryable: false, cause });
       if (cause.details.kind === 'not_started') return new EngineError('ENGINE_FAILURE', `launch ${target.label}: ${cause.message}${secondCopyClause('; ', cause.runningBefore, launchArguments)}`, { retryable: false, cause });
     }
     if (cause instanceof DriverFailure && cause.details.kind === 'unclaimed') {

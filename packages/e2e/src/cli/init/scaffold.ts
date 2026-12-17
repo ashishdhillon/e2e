@@ -49,32 +49,43 @@ export interface ScaffoldApp {
 const CI_CONSTANT = `// e2e reads CI the same way: unset, '', '0', and 'false' mean a local run.
 const ci = !['', '0', 'false'].includes(process.env.CI?.trim().toLowerCase() ?? '');`;
 
-/** An `app.command` that runs a package.json script with the project's package manager. */
-function scriptCommand(manager: PackageManager, script: string, reuse: boolean): string {
-  return `{ executable: '${manager}', args: ['run', '${script}']${reuse ? ', reuseExisting: true' : ''} }`;
+/** The name of the service that serves a detected app. */
+const APP_SERVICE = 'app';
+
+/** `server()` options that run a package.json script with the project's package manager on the app's port. */
+function scriptServer(manager: PackageManager, script: string, url: URL, reuse: boolean): string {
+  const host = url.hostname === '127.0.0.1' ? '' : `, host: '${url.hostname}'`;
+  const readyPath = url.pathname === '/' ? '' : `, readyPath: '${url.pathname}'`;
+  return `{ executable: '${manager}', args: ['run', '${script}'], port: ${url.port || '80'}${host}${readyPath}${reuse ? ', reuseExisting: true' : ''}, autoStart: false }`;
 }
 
 /**
- * The web target for a detected app: its URL, and the command that starts
- * it. Locally the runner starts the dev server or reuses one already on the
+ * The `services` field for a detected app: the server that starts it.
+ * Locally the runner starts the dev server or reuses one already on the
  * port; in CI, when the project has a production build, it serves the build
  * the pipeline made.
  */
-function appTarget({ app, manager }: ScaffoldApp): string {
-  const dev = scriptCommand(manager, app.dev, true);
-  const command = app.production === undefined
+function appServices({ app, manager }: ScaffoldApp): string {
+  const url = new URL(app.url);
+  const dev = scriptServer(manager, app.dev, url, true);
+  const service = app.production === undefined
     ? [
       `    // The runner starts the ${app.framework} dev server, or uses one you already started on that port.`,
-      `    command: ${dev},`,
+      `    ${APP_SERVICE}: server(${dev}),`,
     ]
     : [
       `    // ${app.framework}: the dev server here, or one you already started on that port.`,
       `    // CI serves the production build: run \`${manager} run ${app.production.build}\` before \`e2e run\`.`,
-      '    command: ci',
-      `      ? ${scriptCommand(manager, app.production.start, false)}`,
-      `      : ${dev},`,
+      `    ${APP_SERVICE}: server(ci`,
+      `      ? ${scriptServer(manager, app.production.start, url, false)}`,
+      `      : ${dev}),`,
     ];
-  return ['{', '  engine: web(),', '  app: {', `    url: '${app.url}',`, ...command, '  },', '}'].join('\n');
+  return ['  services: {', ...service, '  },'].join('\n');
+}
+
+/** The web target for a detected app, which opens the app its service serves. */
+function appTarget(): string {
+  return ['{', `  engine: web({ app: { service: '${APP_SERVICE}' } }),`, '}'].join('\n');
 }
 
 /** Every line of `text` after the first indented by `prefix`, for a block nested one level deeper. */
@@ -88,7 +99,7 @@ function indentTail(text: string, prefix: string): string {
  * is written once.
  */
 function targetsConfig(engines: NonEmpty<EnginePreset>, app: ScaffoldApp | undefined): string {
-  const target = (preset: EnginePreset): string => (preset.id === 'web' && app !== undefined ? appTarget(app) : preset.target);
+  const target = (preset: EnginePreset): string => (preset.id === 'web' && app !== undefined ? appTarget() : preset.target);
   const [engine, ...others] = engines;
   const settings = [...new Set(engines.flatMap((preset) => preset.settings))];
   if (others.length === 0) {
@@ -154,17 +165,18 @@ export function createScaffold(engineIds: NonEmpty<EngineId>, model: ScaffoldMod
   const [first, ...rest] = engineIds;
   const engines: NonEmpty<EnginePreset> = [getEnginePreset(first), ...rest.map(getEnginePreset)];
   const gateway = model?.gateway;
+  // Only the web target reads the detected app, and only one with a production build switches on CI.
+  const webApp = engines.some((engine) => engine.id === 'web') ? app : undefined;
   const imports = [
-    "import { defineConfig } from 'e2e';",
+    webApp === undefined ? "import { defineConfig } from 'e2e';" : "import { defineConfig, server } from 'e2e';",
     ...engines.flatMap((engine) => engine.imports),
     ...(gateway === undefined ? [] : [gateway.import]),
   ];
   const configFields = [
     ...(model === undefined ? [] : [agentConfig(model)]),
-    targetsConfig(engines, app),
+    ...(webApp === undefined ? [] : [appServices(webApp)]),
+    targetsConfig(engines, webApp),
   ];
-  // Only the web target reads the detected app, and only one with a production build switches on CI.
-  const webApp = engines.some((engine) => engine.id === 'web') ? app : undefined;
   const preamble = webApp?.app.production === undefined ? '' : `${CI_CONSTANT}\n\n`;
 
   return {

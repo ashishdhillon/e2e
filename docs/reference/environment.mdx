@@ -88,7 +88,7 @@ Turns on CI mode:
 - `retries` defaults to 1 and `workers` to 1.
 - `cache` defaults to `read-only`.
 - A focused test is `ONLY_IN_CI`.
-- `reuseExisting` on an app command is ignored.
+- `reuseExisting` on a `server()` service is ignored.
 
 ### Replay cache
 
@@ -216,10 +216,11 @@ simulator sessions with. See [Expo Simulators](/integrations/eas).
 
 ## What app processes inherit
 
-An app `command` receives `PATH`, `HOME`, `TMPDIR`, `TMP`, `TEMP`,
-`SystemRoot`, and `COMSPEC`, plus the variables `command.inheritEnv` matches
-and whatever `command.env` sets.
+A [`server()`](/reference/config#server) process receives `PATH`, `HOME`,
+`TMPDIR`, `TMP`, `TEMP`, `SystemRoot`, and `COMSPEC`, plus the variables its
+`inheritEnv` matches and whatever its `env` sets.
 
 The generic web scaffold reads `APP_URL`, not the runner. When `e2e init`
-can start a detected Next.js or Vite app, it writes a literal `app.url` instead.
-If the dev server needs `APP_URL`, pass it through `command.env`.
+can start a detected Next.js or Vite app, it writes an `app` `server()`
+service instead. If the dev server needs `APP_URL`, pass it through the
+service's `env`.

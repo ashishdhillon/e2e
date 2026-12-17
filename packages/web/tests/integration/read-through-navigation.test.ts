@@ -18,7 +18,7 @@ import { webkit, type Page } from 'playwright-core';
 import { EngineError } from '@e2e-dev/core/engine';
 import { missingBrowserLibraries } from '../../src/install.ts';
 import { readThroughNavigation, throughNavigation } from '../../src/navigation-reads.ts';
-import { appAt, call, openHandle, startWorker, type OpenedHandle, type AnyWorker, playwrightOf } from '../helpers/harness.ts';
+import { call, openHandle, startWorker, type OpenedHandle, type AnyWorker, playwrightOf } from '../helpers/harness.ts';
 
 let hasWebKit = existsSync(webkit.executablePath());
 if (hasWebKit && process.platform === 'linux') {
@@ -91,7 +91,7 @@ describe.runIf(hasWebKit)('readThroughNavigation', () => {
 
   beforeAll(async () => {
     ({ server, origin } = await startServer());
-    ({ worker } = await startWorker({ browser: 'webkit', viewport: { width: 320, height: 200 } }, { app: appAt(`${origin}/`) }));
+    ({ worker } = await startWorker({ browser: 'webkit', app: { url: `${origin}/` }, viewport: { width: 320, height: 200 } }));
   });
 
   beforeEach(async () => {

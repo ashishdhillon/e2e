@@ -43,7 +43,7 @@ Next, we register the API key with `registerProviderKey` so e2e redacts it
 from reports, traces, and model input:
 
 ```ts title="e2e.config.ts"
-import { defineConfig } from 'e2e';
+import { defineConfig, server } from 'e2e';
 import { registerProviderKey } from 'e2e/agent';
 import { web } from '@e2e-dev/web';
 
@@ -51,26 +51,20 @@ registerProviderKey('agentmail', process.env.AGENTMAIL_API_KEY);
 
 export default defineConfig({
   projectId: 'dev.example.signup',
-  targets: [
-    {
-      name: 'web',
-      engine: web(),
-      app: {
-        url: 'http://127.0.0.1:0',
-        command: {
-          executable: 'node',
-          args: ['app/server.mjs'],
-          env: { PORT: '{port}' },
-        },
-      },
-    },
-  ],
+  services: {
+    app: server({
+      executable: 'node',
+      args: ['app/server.mjs'],
+      env: ({ port }) => ({ PORT: String(port) }),
+    }),
+  },
+  targets: [{ name: 'web', engine: web({ app: { service: 'app' } }) }],
 });
 ```
 
 Our app still sends the email through its own provider. If it reads that
 provider's key from the environment, we pass the key to it with
-[`inheritEnv`](/reference/config#command) on `app.command` and register it with `registerProviderKey` too.
+[`inheritEnv`](/reference/config#server) on the app's `server()` and register it with `registerProviderKey` too.
 
 ## Create an inbox and read the email
 

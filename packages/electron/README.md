@@ -35,7 +35,7 @@ import type { E2EConfig } from 'e2e';
 import { electron } from '@e2e-dev/electron';
 
 export default {
-  targets: [{ name: 'electron', engine: electron(), app: { appPath: '.' } }],
+  targets: [{ name: 'electron', engine: electron({ app: { appPath: '.' } }) }],
 } satisfies E2EConfig;
 ```
 

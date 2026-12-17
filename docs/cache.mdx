@@ -93,7 +93,7 @@ and agent. A cache miss happens if you:
 - rename the test, its `describe` block, or the target, or move the test file,
 - change the instruction text or a normal param,
 - switch to a different agent or change its `context` / `agentContext`,
-- switch engines, or change `projectId`, `app.identity` or `app.environment`.
+- switch engines, or change `projectId` or the target's `identity` or `environment`.
 
 Switching models or upgrading the engine does **not** invalidate your cache.
 Use `--no-cache` when you want to test how a new model performs.
@@ -116,9 +116,9 @@ that step. For how `unique()` matches in a read-only project tool's output,
 see [Cached runs](/tools#cached-runs).
 
 For preview URLs that change on every deploy, set a stable
-[`app.identity`](/reference/config#identity). To reuse recordings from
-`localhost`, use the same identity locally and set
-[`app.environment`](/reference/config#environment) to `'test'` on the preview.
+[`identity`](/reference/config#identity) on the target. To reuse recordings
+from `localhost`, use the same identity locally and set
+[`environment`](/reference/config#environment) to `'test'` on the preview.
 If both runs share a cache, use [`cache: 'read-only'`](#modes) on the preview
 so it can't overwrite or delete local recordings.
 
@@ -174,7 +174,7 @@ route, while `?tab=notes` vs `?tab=billing` or `/products/a` vs
 `/products/b` are treated as different routes.
 
 Pages on your app's own origin are compared by path only, so recordings work
-across preview URLs that share an `app.identity` and `app.environment`.
+across preview URLs that share an `identity` and `environment`.
 </Accordion>
 
 <Accordion title="How the end check verifies the screen">

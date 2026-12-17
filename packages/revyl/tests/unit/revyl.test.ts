@@ -99,12 +99,12 @@ describe('revyl()', () => {
     expect(mocks.acquire).not.toHaveBeenCalled();
   });
 
-  it("refuses the target's app.appPath beside `app`, since Revyl installs `app`", async () => {
-    await expect(revyl(options).acquire(request({ appPath: join(ROOT, 'build', 'app.apk') }))).rejects.toThrow("Revyl installs the app from `app`; leave the target's `app.appPath` out, or leave `app` out to install that build instead");
+  it("refuses the engine's app.appPath beside `app`, since Revyl installs `app`", async () => {
+    await expect(revyl(options).acquire(request({ appPath: join(ROOT, 'build', 'app.apk') }))).rejects.toThrow("Revyl installs the app from `app`; leave the engine's `app.appPath` out, or leave `app` out to install that build instead");
     expect(mocks.acquire).not.toHaveBeenCalled();
   });
 
-  it("without `app`, starts the device with no app and has the lease install the target's app.appPath", async () => {
+  it("without `app`, starts the device with no app and has the lease install the engine's app.appPath", async () => {
     await revyl({ device: 'Pixel 7' }).acquire(request({ appPath: join(ROOT, 'build', 'app.apk') }));
     expect(leased().selectors).toEqual({ device: 'Pixel 7' });
     expect(leased().installAppPath).toBe(true);

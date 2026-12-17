@@ -41,12 +41,10 @@ export function getEnginePresets() {
       dependencies: siblingDependency('@e2e-dev/web'),
       imports: ["import { web } from '@e2e-dev/web';"],
       target: `{
-  engine: web(),
-  app: {
-    url: process.env.APP_URL ?? 'http://localhost:3000',
-    // Or let the runner start the dev server:
-    // command: { executable: 'npm', args: ['run', 'dev'] },
-  },
+  engine: web({ app: { url: process.env.APP_URL ?? 'http://localhost:3000' } }),
+  // Or let the runner start the dev server: declare
+  // services: { app: server({ executable: 'npm', args: ['run', 'dev'], port: 3000 }) }
+  // and open it with web({ app: { service: 'app' } }).
 }`,
       settings: [],
       file: 'web',
@@ -73,8 +71,8 @@ export function getEnginePresets() {
       imports: ["import { mobile } from '@e2e-dev/mobile';"],
       targetComment: ios ? "Replace Settings with your app's bundle id." : "Replace com.android.settings with your app's package name.",
       target: ios
-        ? "{ name: 'ios', engine: mobile({ platform: 'ios' }), app: { bundleId: 'Settings' } }"
-        : "{ name: 'android', engine: mobile({ platform: 'android' }), app: { bundleId: 'com.android.settings' } }",
+        ? "{ name: 'ios', engine: mobile({ platform: 'ios', app: { bundleId: 'Settings' } }) }"
+        : "{ name: 'android', engine: mobile({ platform: 'android', app: { bundleId: 'com.android.settings' } }) }",
       settings: ['  workers: 1,'],
       file: 'mobile',
       example: (options: string) => `test('Settings opens', ${options}async ({ app, screen }) => {
@@ -108,7 +106,7 @@ export function getEnginePresets() {
       dependencies: siblingDependency('@e2e-dev/electron'),
       imports: ["import { electron } from '@e2e-dev/electron';"],
       targetComment: "appPath is your app's directory or main script.",
-      target: "{ name: 'electron', engine: electron(), app: { appPath: '.' } }",
+      target: "{ name: 'electron', engine: electron({ app: { appPath: '.' } }) }",
       settings: [],
       file: 'electron',
       example: (options: string) => `test('app opens', ${options}async ({ app, context }) => {
@@ -124,7 +122,7 @@ export function getEnginePresets() {
 // });
 `,
       needsAppUrl: false,
-      pointAtApp: 'point app.appPath in e2e.config.ts at your Electron app',
+      pointAtApp: 'point the electron engine\'s app.appPath in e2e.config.ts at your Electron app',
       platform: 'electron',
     },
     {
@@ -135,7 +133,7 @@ export function getEnginePresets() {
       dependencies: siblingDependency('@e2e-dev/desktop'),
       imports: ["import { desktop } from '@e2e-dev/desktop';"],
       targetComment: "Replace com.apple.calculator with your app's bundle id, or set appPath to a built .app.",
-      target: "{ name: 'macos', engine: desktop(), app: { bundleId: 'com.apple.calculator' } }",
+      target: "{ name: 'macos', engine: desktop({ app: { bundleId: 'com.apple.calculator' } }) }",
       settings: [],
       file: 'desktop',
       example: (options: string) => `test('Calculator opens', ${options}async ({ app, screen }) => {

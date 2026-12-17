@@ -113,8 +113,8 @@ import { defineTool } from 'e2e/agent';
 import { mobile, type DeviceSessionClient, type MobileContext } from '@e2e-dev/mobile';
 import { unstable_deviceSession } from '@e2e-dev/mobile/tools';
 
-const iphone = mobile({ platform: 'ios' });
-const pixel = mobile({ platform: 'android' });
+const iphone = mobile({ platform: 'ios', app: { bundleId: 'com.apple.Preferences' } });
+const pixel = mobile({ platform: 'android', app: { bundleId: 'com.android.settings' } });
 export const mobileData = defineTool(tool({
   description: 'Turn cellular mobile data on or off. Wi-Fi is not affected.',
   inputSchema: z.object({ on: z.boolean() }),
@@ -150,9 +150,9 @@ import type { E2EConfig } from 'e2e';
 
 export default {
   targets: [
-    { name: 'web', engine: web() },
-    { name: 'ios', engine: mobile({ platform: 'ios' }) },
-    { name: 'mac', engine: desktop() },
+    { name: 'web', engine: web({ app: { url: 'http://localhost:3000' } }) },
+    { name: 'ios', engine: mobile({ platform: 'ios', app: { bundleId: 'com.apple.Preferences' } }) },
+    { name: 'mac', engine: desktop({ app: { bundleId: 'com.apple.calculator' } }) },
   ],
 } satisfies E2EConfig;
 `);
@@ -206,7 +206,11 @@ export default {
       }),
     );
     writeFileSync(join(coreOnly, 'main-entries.mjs'), `
-for (const [name, factory, options] of [['@e2e-dev/web', 'web', undefined], ['@e2e-dev/mobile', 'mobile', { platform: 'ios' }], ['@e2e-dev/desktop', 'desktop', undefined]]) {
+for (const [name, factory, options] of [
+  ['@e2e-dev/web', 'web', { app: { url: 'http://localhost:3000' } }],
+  ['@e2e-dev/mobile', 'mobile', { platform: 'ios', app: { bundleId: 'com.apple.Preferences' } }],
+  ['@e2e-dev/desktop', 'desktop', { app: { bundleId: 'com.apple.calculator' } }],
+]) {
   const entry = await import(name);
   entry[factory](options);
   try {

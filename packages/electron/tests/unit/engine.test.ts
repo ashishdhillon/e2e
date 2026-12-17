@@ -1,7 +1,7 @@
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import type { EngineAppDeclaration, EngineSessionHandle, EngineValidateOptions, EngineRuntime, Screen } from '@e2e-dev/core/engine';
+import type { EngineSessionHandle, EngineRuntime, Screen } from '@e2e-dev/core/engine';
 import { describe, expect, it, onTestFinished } from 'vitest';
 import { electron } from '../../src/engine.ts';
 import type { ElectronApp, ElectronExtension } from '../../src/fixtures.ts';
@@ -14,7 +14,7 @@ describe('electron()', () => {
   /** A runtime over the running Node binary, disposed with the test. */
   async function startRuntime(): Promise<EngineRuntime<ElectronExtension>> {
     const root = mkdtempSync(path.join(tmpdir(), 'e2e-electron-runtime-'));
-    const runtime = await electron({ executablePath: process.execPath }).start!({ app: { declared: {} }, projectRoot: root, headed: false, signal, onEvent: () => undefined });
+    const runtime = await electron({ executablePath: process.execPath }).start!({ projectRoot: root, headed: false, signal, onEvent: () => undefined });
     onTestFinished(async () => {
       await runtime.dispose({ signal });
       rmSync(root, { recursive: true, force: true });
@@ -27,10 +27,15 @@ describe('electron()', () => {
     return (handle.extend!(testSteps(1_000), {} as Screen).app as ElectronApp).userDataDir;
   }
 
+  it('uses the normalized app path for identity when present', () => {
+    expect(electron({ app: { appPath: './build/../main.js' } }).appIdentity).toBe('main.js');
+    expect(electron({ executablePath: process.execPath }).appIdentity).toBeUndefined();
+  });
+
   it('checks the executable without reserving resources or limiting concurrency', async () => {
     const engine = electron({ executablePath: process.execPath });
     await expect(engine.provision?.({
-      runId: 'run', targetName: 'electron', app: { declared: {} },
+      runId: 'run', targetName: 'electron',
       projectRoot: process.cwd(), headed: false, demand: 4, signal, onEvent: () => undefined,
     })).resolves.toEqual({});
   });
@@ -82,21 +87,18 @@ describe('electron()', () => {
     expect(await handle.info!({ signal, timeoutMs: 1_000, origin: 'test' })).toEqual({});
   });
 
-  it('needs app.appPath unless a packaged app names its own, and names the app by it', () => {
-    expect(() => electron().validate?.({}, {})).toThrow(/needs app\.appPath/);
-    expect(electron().validate?.({ appPath: './app/' }, {})).toEqual({ appIdentity: 'app/' });
-    expect(electron().validate?.({ appPath: `apps${path.sep}desktop${path.sep}.${path.sep}main.js` }, {})).toEqual({ appIdentity: 'apps/desktop/main.js' });
-    // A packaged app's executable path is where this machine installed it, not the app.
-    expect(electron({ executablePath: '/Applications/My App.app/Contents/MacOS/My App' }).validate?.({}, {})).toEqual({});
-    // The core fields it has a use for pass.
-    expect(electron().validate?.({ appPath: '.', identity: 'desktop', environment: 'staging', launchArguments: ['--lang=de'] }, {})).toEqual({ appIdentity: '.' });
+  it('needs app.appPath unless a packaged executable can locate the app', () => {
+    expect(() => electron()).toThrow(/needs app\.appPath/);
+    expect(() => electron({ app: { appPath: './app/' } })).not.toThrow();
+    expect(() => electron({ executablePath: '/Applications/My App.app/Contents/MacOS/My App' })).not.toThrow();
+    expect(() => electron({ app: { appPath: '.', launchArguments: ['--lang=de'] } })).not.toThrow();
   });
 
   it('refuses app fields an Electron app has no use for, and a file for its URL', () => {
-    const refused = (app: EngineAppDeclaration, message: RegExp, options: EngineValidateOptions = {}): void =>
-      expect(() => electron().validate?.(app, options)).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG', message: expect.stringMatching(message) }));
+    const refused = (app: object, message: RegExp): void =>
+      expect(() => electron({ app })).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG', message: expect.stringMatching(message) }));
     refused({ appPath: '.', url: 'http://localhost:3000' }, /loads its own pages/);
-    refused({ appPath: '.', url: 'file:///tmp/index.html' }, /loads its own pages/, { fileApp: true });
+    refused({ appPath: '.', url: 'file:///tmp/index.html' }, /loads its own pages/);
     refused({ appPath: '.', basicAuth: { username: 'a', password: 'b' } }, /app\.basicAuth/);
     refused({ appPath: '.', linkBase: 'myapp://' }, /app\.linkBase/);
     refused({ bundleId: 'com.example.app' }, /app\.bundleId/);
@@ -109,8 +111,8 @@ describe('electron()', () => {
   });
 
   it('refuses an app key it does not know, naming the nearest one', () => {
-    expect(() => electron().validate?.({ appPth: '.' }, {})).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG', message: expect.stringMatching(/app has unknown key "appPth".*appPath/) }));
-    expect(() => electron().validate?.({ appPath: '.', deviceName: 'iPhone' }, {})).toThrow(/app has unknown key "deviceName"/);
+    expect(() => electron({ app: { appPth: '.' } as never })).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG', message: expect.stringMatching(/app has unknown key "appPth".*appPath/) }));
+    expect(() => electron({ app: { appPath: '.', deviceName: 'iPhone' } as never })).toThrow(/app has unknown key "deviceName"/);
   });
 
   it('opens handles that each launch an app of their own, on a user-data directory of their own', async () => {
@@ -160,7 +162,7 @@ describe('resolveOptions', () => {
 
   it('refuses unknown keys and values of the wrong shape at config load', () => {
     expect(() => resolveOptions({ headless: true } as never)).toThrow(/headless/);
-    // Removed options: launch switches are the target's app.launchArguments, and app.open() takes the config's timeout.
+    // Removed options: launch switches are the engine's app.launchArguments, and app.open() takes the config's timeout.
     expect(() => resolveOptions({ args: ['--disable-gpu'] } as never)).toThrow(/args/);
     expect(() => resolveOptions({ launchTimeout: 1000 } as never)).toThrow(/launchTimeout/);
     expect(() => resolveOptions({ dialogs: 'accept' } as never)).toThrow(/dialogs/);
@@ -245,7 +247,7 @@ describe('checkLaunchOptions', () => {
       '-remote-debugging-port=9222',
       '--REMOTE-DEBUGGING-PIPE',
     ]) {
-      expect(() => electron().validate?.({ appPath: '.', launchArguments: [flag] }, {}), flag).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG' }));
+      expect(() => electron({ app: { appPath: '.', launchArguments: [flag] } }), flag).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG' }));
       expect(() => checkLaunchArguments([flag]), flag).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG' }));
       expect(() => checkLaunchOptions({ launchArguments: [flag] }, root), flag).toThrow(expect.objectContaining({ code: 'INVALID_ARGUMENT' }));
     }

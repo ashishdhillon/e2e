@@ -50,19 +50,15 @@ must follow the [semantic tree rules](#nodes-and-refs).
 ```ts title="src/index.ts" expandable
 import { ConfigurationError, defineEngine, resolveExpression } from '@e2e-dev/core/engine';
 
-export function hyperdrive(options: { device: string }) {
+export function hyperdrive(options: { device: string; app: { bundleId: string } }) {
+  const { bundleId } = options.app;
+  if (typeof bundleId !== 'string' || bundleId === '') throw new ConfigurationError('INVALID_CONFIG', 'hyperdrive() needs app.bundleId');
   return defineEngine({
     name: 'hyperdrive',
     version: '1.0.0',
     platform: 'ios',
-    validate(app, { fileApp }) {
-      if (fileApp) throw new ConfigurationError('INVALID_CONFIG', 'hyperdrive cannot open a local file');
-      if (typeof app['bundleId'] !== 'string') throw new ConfigurationError('INVALID_CONFIG', 'app.bundleId is required');
-      return { appIdentity: app['bundleId'] };
-    },
-    async start({ app, signal }) {
+    async start({ signal }) {
       const device = await connectDevice(options.device, { signal });
-      const bundleId = String(app.declared['bundleId']);
       return {
         async launch({ signal, onEvent }) {
           const session = await device.createSession({ signal });
@@ -103,7 +99,7 @@ export function hyperdrive(options: { device: string }) {
 ```
 
 ```ts title="e2e.config.ts"
-targets: [{ name: 'phone', engine: hyperdrive({ device: 'iPhone 16' }), app: { bundleId: 'com.example.app' } }],
+targets: [{ name: 'phone', engine: hyperdrive({ device: 'iPhone 16', app: { bundleId: 'com.example.app' } }) }],
 ```
 
 - `version` is required. Reports name it, and a saved session restores only
@@ -119,10 +115,11 @@ targets: [{ name: 'phone', engine: hyperdrive({ device: 'iPhone 16' }), app: { b
   instead of the handle is `INVALID_CONFIG` at config load.
 - `locate` answers `screen` queries. The exported `resolveExpression`
   applies the standard query rules to a semantic tree.
-- The app under test is the target's `app`, not an engine option.
-  `validate` checks it at config load, and the runner prefixes its errors
-  with the target's name. `provision` and `start` receive it as `app`, with
-  the fields you checked under `app.declared`.
+- The factory takes the app under test in its `app` option and checks it
+  when called, so a config with an app the engine can't drive fails at
+  load. The target's `identity`, `environment`, and `needs` never reach the
+  engine. To open an app a `server()` service runs, name the service in
+  `service` and read its `url` from `services` in `start`.
 
 ## Capabilities
 
@@ -139,9 +136,9 @@ these:
 | `navigate`, `back`, `resize`, `openApp`, `closeApp`, `reset` | `screen.navigate()`, `screen.back()`, `app.open()`, `app.close()`, `context.storage.clear()`, and the agent's `navigate`, `back`, and `resize_viewport` verbs |
 | `info(call)` | Facts about the device or browser on the trace page, such as `{ device: 'iPhone 16' }` |
 
-`validate(app, options)` sits on the engine, not the handle: a config-load
-check of the target's `app`. Throw `INVALID_CONFIG` for a field the platform
-needs or can't drive.
+A handle that opens URLs declares `baseUrl`, the app's URL: the runner keys
+replay cache and saved sessions on its origin and base path unless the target
+sets `identity`. See [App](/reference/engine#app).
 
 Pointer actions, `keyboard`, `screens`, `storage`, `artifacts`, and
 `extend` are optional handle members too. `perform`, `locate`,
@@ -154,7 +151,8 @@ Agent and locator actions both reach `perform` as a `LocatorAction`. When
 one node can't do a declared action, throw `UNSUPPORTED_CAPABILITY`.
 
 `navigate` receives `{ url }` as written by the test or agent; the engine
-resolves relative paths against `app.base` (or its own link base) and
+resolves relative paths against its app's URL, with `resolveNavigationUrl`
+(or against its own link base), and
 enforces its platform's URL scheme rules.
 
 Implement `openApp(options, call)` and `closeApp(call)`
@@ -263,12 +261,11 @@ securely, or throw
 `UNSUPPORTED_CAPABILITY`. Screenshots after it still go to the model, with
 [secure fields masked](/reference/security#screenshots-after-a-secret-fill).
 
-When the target's `app` declares `basicAuth`, `launch` receives it as
-`basicAuth: { username, password }`, already resolved. The runner has
-registered the password and the base64 forms of `username:password` for
-redaction, so send them to the app as they are. The contract gives an
-engine no other way to resolve a `secrets.get()` handle: refuse one in an
-engine option with `isSecret` and `INVALID_CONFIG`.
+Credentials your factory takes, such as an app's HTTP Basic password, are
+plain strings. The runner redacts only what the user declares in
+`config.secrets`, so keep them out of events, errors, and notices yourself.
+The contract gives an engine no way to resolve a `secrets.get()` handle:
+refuse one in an engine option with `isSecret` and `INVALID_CONFIG`.
 
 ## Storage is a credential
 

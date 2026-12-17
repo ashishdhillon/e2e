@@ -50,7 +50,7 @@ import { AttemptGuestSessions } from './guests.ts';
 import { runSerialUnit, type SerialAttemptStart, type SerialHost, type SharedSerialSession } from './serial.ts';
 import { interruptedInPhase, interruptedSkip, pairKey, unitResult, unstartedResult } from './units.ts';
 import { carriedSecrets, processSecrets, redactForSession, sessionLedger, staticSecretLedger } from '@e2e-dev/core/lib/run/secrecy';
-import { replayIdentity, targetIdentity, type SessionIdentity } from '@e2e-dev/core/lib/run/sessions';
+import { replayIdentity, targetIdentity } from '@e2e-dev/core/lib/run/sessions';
 import { SessionStaging, type SessionStore } from './sessions.ts';
 import { isOwnStep, StepRecorder, type StepHoldRequest } from '@e2e-dev/core/lib/run/steps';
 import { reportProgress, type StepProgress } from './records.ts';
@@ -125,6 +125,8 @@ export interface TargetExecutorOptions extends EngineHostOptions {
   readonly runId: string;
   readonly sessionStore: SessionStore;
   readonly services?: Readonly<Record<string, unknown>> | undefined;
+  /** Started services visible to another target, for cross-target `launch({ target })`. */
+  readonly servicesForTarget?: ((targetName: string) => Readonly<Record<string, unknown>>) | undefined;
   readonly noticeLabel?: string;
   readonly artifactsRoot: string;
   /**
@@ -216,7 +218,6 @@ export class TargetExecutor implements SerialHost {
   readonly runId: string;
   readonly runErrors: RunError[] = [];
   private readonly config: ResolvedConfig;
-  private readonly sessionIdentity: SessionIdentity;
   private readonly services: Readonly<Record<string, unknown>>;
 
   get artifactStore(): ArtifactStore | undefined {
@@ -247,7 +248,6 @@ export class TargetExecutor implements SerialHost {
     this.runId = options.runId;
     this.interruptSignal = options.interruptSignal;
     this.services = options.services ?? {};
-    this.sessionIdentity = targetIdentity(options.target);
     this.engine = this.createEngineHost();
     this.artifactsRoot = options.artifactsRoot;
     this.writtenScreenshots = new WrittenScreenshots(options.artifactsRoot);
@@ -318,7 +318,7 @@ export class TargetExecutor implements SerialHost {
       traced: plan.recordings.trace !== undefined,
       video: plan.recordings.video?.policy,
       onVideoUnavailable: () => this.videoUnavailable(plan.recordings.video?.source),
-      session: session === undefined ? undefined : () => this.options.sessionStore.load(session, this.sessionIdentity),
+      session: session === undefined ? undefined : (opened) => this.options.sessionStore.load(session, targetIdentity(this.target, opened.baseUrl)),
     }, artifactsDir, signal, (cause) => {
       record.cleanup = 'failed';
       record.secondaryErrors.push(serializeError(classifyError(cause), { phase: 'cleanup', projectRoot: this.config.projectRoot, redact: processSecrets.redact }));
@@ -550,7 +550,7 @@ export class TargetExecutor implements SerialHost {
         await this.realms.leave(realm);
         if (attempt.status === 'passed') {
           for (const [name, saved] of staging.entries()) {
-            await this.options.sessionStore.save(name, this.sessionIdentity, saved);
+            await this.options.sessionStore.save(name, saved.identity, saved);
           }
         }
         return attempt;
@@ -780,8 +780,6 @@ export class TargetExecutor implements SerialHost {
         ownStep: isOwnStep(steps.all().findLast((step) => step.status !== 'passed') ?? {}),
         ledger: sessionLedger(openSession, this.config.allSecrets),
         config: this.config,
-        appOrigin: this.target.app.base?.origin,
-        appBase: this.target.app.base,
         artifacts: artifacts.sink,
         operation: (signal, timeoutMs) => ({ signal, timeoutMs, origin: 'test' }),
         interrupt: this.interruptSignal,
@@ -807,18 +805,6 @@ export class TargetExecutor implements SerialHost {
     };
 
     try {
-      if (inMemory === undefined && this.config.cache.mode !== 'off') {
-        contextRecordings = new ContextRecordings({
-          cache: this.config.cache,
-          projectRoot: this.config.projectRoot,
-          projectId: this.config.projectId,
-          testId: pair.test.id,
-          target: replayIdentity(this.target),
-          replay: attemptIndex === 0,
-          recordings: this.storedRecordings,
-        });
-      }
-      const cache = contextRecordings?.cache();
       // Before the session launches: a fixture rule the test breaks fails the
       // attempt with nothing set up. What the body and these hooks name
       // decides which fixtures of the test's own chain the attempt sets up.
@@ -832,6 +818,19 @@ export class TargetExecutor implements SerialHost {
       openSession = session;
       // Whether the session reports errors is known once its handle opens: a test that fails on them needs one that does.
       requireAppErrors(pair, this.target, session);
+      // Replays key on the URL the handle opened unless the target names its identity.
+      if (inMemory === undefined && this.config.cache.mode !== 'off') {
+        contextRecordings = new ContextRecordings({
+          cache: this.config.cache,
+          projectRoot: this.config.projectRoot,
+          projectId: this.config.projectId,
+          testId: pair.test.id,
+          target: replayIdentity(this.target, undefined, session.baseUrl),
+          replay: attemptIndex === 0,
+          recordings: this.storedRecordings,
+        });
+      }
+      const cache = contextRecordings?.cache();
       // A serial group's session serves one member at a time; what the app
       // logs from here is this attempt's.
       session.appLog.route((event, at) => {
@@ -856,8 +855,8 @@ export class TargetExecutor implements SerialHost {
           traceScreen(observation, {
             ledger: sessionLedger(session, this.config.allSecrets),
             maxBytes: this.config.limits.maxObservationBytes,
-            appOrigin: this.target.app.base?.origin,
-            appBase: this.target.app.base,
+            appOrigin: session.baseUrl?.origin,
+            appBase: session.baseUrl,
           }),
         );
       });
@@ -886,6 +885,7 @@ export class TargetExecutor implements SerialHost {
                 name,
                 state,
                 carriedSecrets(sessionLedger(session, this.config.allSecrets), this.config.allSecrets),
+                targetIdentity(this.target, session.baseUrl),
               );
             };
       const onEvent = this.options.onEvent;
@@ -921,10 +921,11 @@ export class TargetExecutor implements SerialHost {
             secondaryErrors.push(error);
           },
           sessions: consumedSessions(pair.options),
-          restore: (name) => this.options.sessionStore.load(name, this.sessionIdentity),
+          restore: (name, guestSession) => this.options.sessionStore.load(name, targetIdentity(this.target, guestSession.baseUrl)),
           recordings: contextRecordings,
           engine,
           failOnAppError: failsOnAppError(pair, this.target),
+          servicesForTarget: this.options.servicesForTarget,
           ...(notice === undefined ? {} : { notice }),
         }),
       });
@@ -947,8 +948,8 @@ export class TargetExecutor implements SerialHost {
         const screens = {
           ledger: sessionLedger(session, this.config.allSecrets),
           maxBytes: this.config.limits.maxObservationBytes,
-          appOrigin: this.target.app.base?.origin,
-          appBase: this.target.app.base,
+          appOrigin: session.baseUrl?.origin,
+          appBase: session.baseUrl,
         };
 
         holds = holdAttemptSteps({

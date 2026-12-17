@@ -14,10 +14,9 @@ export default {
   targets: [
     {
       name: 'android',
-      engine: mobile({ platform: 'android' }),
       // applicationId in app/build.gradle.kts. Build and install the app first
       // with `./gradlew installDebug`; the tests open the installed app.
-      app: { bundleId: 'dev.e2e.examples.compose' },
+      engine: mobile({ platform: 'android', app: { bundleId: 'dev.e2e.examples.compose' } }),
     },
   ],
   workers: 1,

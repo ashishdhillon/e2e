@@ -5,8 +5,7 @@ export default {
   targets: [
     {
       name: 'mac',
-      engine: desktop(),
-      app: { appPath: 'build/MyApp.app' },
+      engine: desktop({ app: { appPath: 'build/MyApp.app' } }),
     },
   ],
   credentials: {

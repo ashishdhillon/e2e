@@ -587,16 +587,17 @@ describe('reading an existing config', () => {
     expect(configUsesLocalModel("        // baseURL: 'http://127.0.0.1:11434/v1',")).toBe(false);
   });
 
-  it('tells a command the runner starts from a commented-out one', () => {
-    expect(configStartsApp("    command: { executable: 'npm', args: ['run', 'dev'] },")).toBe(true);
-    expect(configStartsApp("    // command: { executable: 'npm', args: ['run', 'dev'] },")).toBe(false);
+  it('tells a server the runner starts from a commented-out one', () => {
+    expect(configStartsApp("    app: server({ executable: 'npm', args: ['run', 'dev'] }),")).toBe(true);
+    expect(configStartsApp("    // app: server({ executable: 'npm', args: ['run', 'dev'] }),")).toBe(false);
+    expect(configStartsApp("    command: { executable: 'npm', args: ['run', 'dev'] },")).toBe(false);
   });
 
-  it('finds a package.json script the config runs as a command, outside comments', () => {
+  it('finds a package.json script the config runs as a server, outside comments', () => {
     expect(configRunsScript("      ? { executable: 'npm', args: ['run', 'start'] }", 'start')).toBe(true);
     expect(configRunsScript('      ? { executable: "pnpm", args: [ "run", "start" ] }', 'start')).toBe(true);
     expect(configRunsScript("      ? { executable: 'npm', args: ['run', 'start:prod'] }", 'start')).toBe(false);
     expect(configRunsScript("      : { executable: 'npm', args: ['run', 'dev'], reuseExisting: true },", 'start')).toBe(false);
-    expect(configRunsScript("    // command: { executable: 'npm', args: ['run', 'start'] },", 'start')).toBe(false);
+    expect(configRunsScript("    // app: server({ executable: 'npm', args: ['run', 'start'] }),", 'start')).toBe(false);
   });
 });

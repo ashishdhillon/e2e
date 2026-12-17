@@ -13,7 +13,7 @@ vi.mock('../../src/chromium/launch.ts', async (importOriginal) => ({
 
 let workers: AnyWorker[] = [];
 
-async function launchedSandbox(options: WebOptions): Promise<unknown> {
+async function launchedSandbox(options: Omit<WebOptions, 'app'>): Promise<unknown> {
   acquire.mockReset();
   acquire.mockResolvedValue({ close: async () => undefined } as unknown as LaunchedChromium);
   const { worker } = await startWorker(options);

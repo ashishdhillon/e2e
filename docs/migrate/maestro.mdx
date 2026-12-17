@@ -14,7 +14,7 @@ export const migrationPrompt = `Migrate this project's Maestro flows to e2e, one
 3. e2e tests are TypeScript. If the project has no \`package.json\`, as in a native iOS or Android project, create the test project in an \`e2e/\` folder beside the app.
 4. For a new config, run \`npx e2e init --yes --gateway <id> --engine mobile\` in the test project (or the pnpm or bun equivalent). Choose \`<id>\` from \`e2e init --help\` or \`--gateway none\` for locators only. Adapt or remove the generated example.
 5. Follow the e2e skill (\`.agents/skills/e2e/SKILL.md\`, \`.claude/skills/e2e/SKILL.md\` or \`node_modules/e2e/skills/e2e/SKILL.md\`). For a new provider, configure it and show any required login command. Wait for me to sign in if prompted.
-6. Port the flows' \`appId\` and \`.maestro/config.yaml\` into the e2e config: one target per platform with \`mobile({ platform })\`, \`app: { bundleId }\` on each target, and tags as \`{ tags }\` on tests. Move passwords and tokens from \`env\` into \`credentials\` or \`secrets\`.
+6. Port the flows' \`appId\` and \`.maestro/config.yaml\` into the e2e config: one target per platform with \`mobile({ platform, app: { bundleId } })\`, and tags as \`{ tags }\` on tests. Move passwords and tokens from \`env\` into \`credentials\` or \`secrets\`.
 7. Install dependencies, then run \`npx e2e doctor\` (e2e 0.23.0 or newer) and fix what it reports.
 8. List the flows and ask me which one to move first. Suggest one whose \`optional\` steps and \`runFlow: { when }\` branches often need updating.
 9. Rewrite that flow as a \`.e2e.ts\` test under \`tests/\` (e2e runs \`tests/**/*.e2e.ts\` by default), with one awaited call per command. Start each test with \`await app.open()\`. Follow the guide's "Rewrite selectors" and "What differs on purpose" sections: e2e matches the whole string, fails on several matches, and grants no permission the config does not name. Check "What e2e doesn't have yet" before you port a flow: for a command listed there, use its "Use today" workaround, or leave that flow in Maestro and tell me why.
@@ -40,7 +40,7 @@ For a migration that spans several sessions, install the [`e2e` skill](/migrate#
 
 | Maestro | e2e |
 | --- | --- |
-| `appId` at the top of every flow | `app: { bundleId: 'com.example.app' }` on the target, the app each test launches |
+| `appId` at the top of every flow | `mobile({ platform, app: { bundleId: 'com.example.app' } })`, the app each test launches |
 | a different `appId` per flow, or a second one mid-flow | `app.open({ app: id })` in the test, or one config per app |
 | `--platform`, `--device` | `mobile({ platform: 'ios', device: 'iPhone 17' })`, one target per platform; a `device` list is a pool. For one run, `e2e run --target ios --device 'iPhone 17'` |
 | `.maestro/config.yaml` `flows`, `'!helper.yaml'` | `tests: ['tests/**/*.e2e.ts', '!tests/helpers/**']` |
@@ -105,8 +105,8 @@ The device calls on `context` run only on a device, so a test that uses them dec
 | `launchApp` | `app.open()` (first call in a test launches fresh; pass `{ restart: true }` to relaunch mid-test) |
 | `clearState`, `launchApp: { clearState: true }` | `await context.storage.clear()`, then `await app.open()` |
 | `launchApp: { stopApp: false }` | `app.open()` |
-| `launchApp: { arguments }` | `app.launchArguments` on the target, with the same keys, or a list of strings for an iOS app that reads `ProcessInfo.processInfo.arguments` (an object is spelled for `UserDefaults`: `NO` for `false`, quotes around `a b` or `-1`); `app.open({ restart: true, launchArguments })` for one launch |
-| `launchApp: { permissions }`, `setPermissions` | `app.permissions` on the target, or `app.open({ restart: true, permissions })` for one launch; `grant`, `deny`, `reset` for `allow`, `deny`, `unset`. `context.setPermission(name, state)` before the app launches |
+| `launchApp: { arguments }` | `app.launchArguments` in `mobile()`, with the same keys, or a list of strings for an iOS app that reads `ProcessInfo.processInfo.arguments` (an object is spelled for `UserDefaults`: `NO` for `false`, quotes around `a b` or `-1`); `app.open({ restart: true, launchArguments })` for one launch |
+| `launchApp: { permissions }`, `setPermissions` | `app.permissions` in `mobile()`, or `app.open({ restart: true, permissions })` for one launch; `grant`, `deny`, `reset` for `allow`, `deny`, `unset`. `context.setPermission(name, state)` before the app launches |
 | `permissions: { all: allow }` | `app.permissions: 'all'` |
 | `stopApp`, `killApp` | `app.close()`, a force stop; `app.open({ restart: true })` to stop the app and launch it again |
 | `openLink` | `screen.navigate(url)` |

@@ -16,7 +16,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { Report1Document } from '../../src/report/build.ts';
 import type { RunOptions } from '../../src/run/runner.ts';
 import type { E2EConfig, TestFilter, TestFilterCandidate } from '../../src/run-types.ts';
-import { createFakeEngine, FAKE_APP } from '../helpers/fake-engine.ts';
+import { createFakeEngine } from '../helpers/fake-engine.ts';
 import { commitFiles, initRepo, runGit } from '../helpers/git-repo.ts';
 import { assertValidReport } from '../helpers/report-schema.ts';
 import { createProject, listExisting, runExisting, runExistingWithConfigFile, type FixtureProject } from '../helpers/run-project.ts';
@@ -124,11 +124,11 @@ function edit(project: FixtureProject, file: string, content: string): void {
 
 /** A file-backed config on the fake engine, one worker, for the built CLI. */
 const CLI_CONFIG = `import type { E2EConfig } from 'e2e';
-import { createFakeEngine, FAKE_APP } from '../../helpers/fake-engine.ts';
+import { createFakeEngine } from '../../helpers/fake-engine.ts';
 
 export default {
   tests: 'tests/**/*.e2e.ts',
-  targets: [{ name: 'fake', engine: createFakeEngine({ storage: true }).engine, app: FAKE_APP }],
+  targets: [{ name: 'fake', engine: createFakeEngine({ storage: true }).engine }],
   workers: 1,
   cache: 'off',
 } satisfies E2EConfig;
@@ -197,7 +197,7 @@ describe('--since-last-run', () => {
 
   it('runs every test again once failOnAppError turns on for its target, though a run with it off passed them', async () => {
     const project = fixture();
-    const target = (failOnAppError?: boolean) => ({ targets: [{ name: 'fake', engine: createFakeEngine({ errors: true }).engine, app: FAKE_APP, ...(failOnAppError === undefined ? {} : { failOnAppError }) }] });
+    const target = (failOnAppError?: boolean) => ({ targets: [{ name: 'fake', engine: createFakeEngine({ errors: true }).engine, ...(failOnAppError === undefined ? {} : { failOnAppError }) }] });
     expect(executed((await run(project, target())).report)).toEqual(['alpha', 'beta', 'gamma']);
     expect(executed((await run(project, target(false))).report)).toEqual([]);
 
@@ -455,7 +455,7 @@ describe('--since-last-run', () => {
           if (fault) throw new Error('cleanup broke');
         },
       });
-      const config = { targets: [{ name: 'fake', engine, app: FAKE_APP }] } satisfies E2EConfig;
+      const config = { targets: [{ name: 'fake', engine }] } satisfies E2EConfig;
       const setup = "import { test } from 'e2e';\ntest.setup('seed', { sessions: ['seeded'] }, async ({ session }) => {\n  await session.save('seeded');\n  (globalThis as { failNextCleanup?: boolean }).failNextCleanup = true;\n});\n";
       const consumer = "import { test } from 'e2e';\ntest('consumer', { session: 'seeded' }, async () => {});\n";
       const project = fixture({ 'tests/auth.setup.e2e.ts': setup, 'tests/consumer.e2e.ts': consumer, 'tests/alpha.e2e.ts': testFile('alpha') });
@@ -493,7 +493,7 @@ describe('--since-last-run', () => {
         return {};
       },
     };
-    const config = { targets: [{ name: 'fake', engine, app: FAKE_APP }] } satisfies E2EConfig;
+    const config = { targets: [{ name: 'fake', engine }] } satisfies E2EConfig;
     const project = fixture();
     expect(executed((await run(project, config)).report)).toEqual(['alpha', 'beta', 'gamma']);
     const report = readFileSync(path.join(project.dir, '.e2e', 'report.json'), 'utf8');
@@ -588,7 +588,7 @@ describe('--since-last-run', () => {
 
   it('lists what a run would leave out without moving the record, through the public list() and run()', async () => {
     const project = fixture();
-    const config = { targets: [{ name: 'fake', engine: createFakeEngine({ storage: true }).engine, app: FAKE_APP }] } satisfies E2EConfig;
+    const config = { targets: [{ name: 'fake', engine: createFakeEngine({ storage: true }).engine }] } satisfies E2EConfig;
     const ran = await publicRunner.run({ cwd: project.dir, config, sinceLastRun: true });
     expect(ran.exitCode).toBe(0);
     const file = path.join(project.dir, '.e2e', 'since-last-run.json');

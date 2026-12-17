@@ -18,7 +18,7 @@ import { devin } from '@e2e-dev/acp';
 import { web } from '@e2e-dev/web';
 
 export default {
-  targets: [{ engine: web(), app: { url: 'http://localhost:3000' } }],
+  targets: [{ engine: web({ app: { url: 'http://localhost:3000' } }) }],
   agents: {
     default: {
       executor: devin({ model: 'swe' }),

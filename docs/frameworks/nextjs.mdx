@@ -55,12 +55,13 @@ Found Next.js: the web target starts npm run dev on http://localhost:3000, and n
 
 ## Start the app from the config
 
-`app.command` starts your app and waits until `app.url` responds. `init`
-generates a target using your package manager and dev port. If you're adding
+A [`server()`](/reference/config#server) service starts your app and waits until
+it responds, and the target opens it with `app: { service }`. `init` generates
+the service using your package manager and dev port. If you're adding
 this to an existing config, keep your `agents` entry:
 
 ```ts title="e2e.config.ts"
-import type { E2EConfig } from 'e2e';
+import { server, type E2EConfig } from 'e2e';
 import { web } from '@e2e-dev/web';
 
 // e2e reads CI the same way: unset, '', '0', and 'false' mean a local run.
@@ -68,16 +69,13 @@ const ci = !['', '0', 'false'].includes(process.env.CI?.trim().toLowerCase() ?? 
 
 export default {
   // Keep the `agents` entry that `init` wrote.
-  targets: [{
-    engine: web(),
-    app: {
-      url: 'http://localhost:3000',
-      // CI serves the production build: run `next build` before `e2e run`.
-      command: ci
-        ? { executable: 'npm', args: ['run', 'start'] }
-        : { executable: 'npm', args: ['run', 'dev'], reuseExisting: true },
-    },
-  }],
+  services: {
+    // CI serves the production build: run `next build` before `e2e run`.
+    app: server(ci
+      ? { executable: 'npm', args: ['run', 'start'], port: 3000, host: 'localhost' }
+      : { executable: 'npm', args: ['run', 'dev'], port: 3000, host: 'localhost', reuseExisting: true }),
+  },
+  targets: [{ engine: web({ app: { service: 'app' } }) }],
 } satisfies E2EConfig;
 ```
 
@@ -85,8 +83,8 @@ export default {
   when `reuseExisting: true` is set).
 - **In CI**, e2e runs `next start` against your production build (and ignores
   `reuseExisting`).
-- **Port matching:** Both `dev` and `start` need to listen on the port in
-  `app.url` (3000 by default). If your `package.json` has no `start` script
+- **Port matching:** Both `dev` and `start` need to listen on the service's
+  `port` (3000 by default). If your `package.json` has no `start` script
   or uses different ports, `init` falls back to `next dev` everywhere.
 
 Then run the tests:
@@ -105,7 +103,7 @@ bunx e2e run
 ```
 </CodeGroup>
 
-For the other `command` options, such as `log`, `env`, and port `0`, see
+For the other `server()` options, such as `log` and `env`, see
 [Starting your app](/web#starting-your-app).
 
 ## Run in CI
@@ -144,13 +142,12 @@ To test each Vercel preview deployment instead, see
 <AccordionGroup>
 <Accordion title="The page renders but never hydrates">
 Next.js 16 blocks cross-origin requests to its dev resources. When the
-target opens `127.0.0.1` or `[::1]`, as
-[port `0`](/web#let-the-runner-pick-the-port) does, `next dev` still
-identifies as `localhost`. The page renders, locators resolve, and clicks
+target opens `127.0.0.1` or `[::1]`, `next dev` still identifies as
+`localhost`. The page renders, locators resolve, and clicks
 land, but no React handler runs.
 
 Add the host the target opens to `allowedDevOrigins`. Use `'[::1]'` when
-`app.url` opens `http://[::1]:0`:
+`app.url` opens `http://[::1]:3000`:
 
 ```ts title="next.config.ts"
 import type { NextConfig } from 'next';

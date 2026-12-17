@@ -30,13 +30,13 @@ import { mobile } from '@e2e-dev/mobile';
 import { mobileTools } from '@e2e-dev/mobile/tools';
 import { gateway } from 'ai';
 
-const iphone = mobile({ platform: 'ios' });
-const pixel = mobile({ platform: 'android' });
+const iphone = mobile({ platform: 'ios', app: { bundleId: 'Settings' } });
+const pixel = mobile({ platform: 'android', app: { bundleId: 'com.android.settings' } });
 
 export default {
   targets: [
-    { name: 'iphone', engine: iphone, app: { bundleId: 'Settings' } },
-    { name: 'pixel', engine: pixel, app: { bundleId: 'com.android.settings' } },
+    { name: 'iphone', engine: iphone },
+    { name: 'pixel', engine: pixel },
   ],
   workers: 1,
   agents: {
@@ -53,8 +53,7 @@ targets unchanged. Only a check that names a platform label (`General` on iOS,
 `Network & internet` on Android) needs `platforms: ['ios']` or
 `platforms: ['android']` on the test.
 
-The app under test is the target's `app`; the engine only drives it. A
-device target needs `bundleId` or `appPath`:
+`mobile({ app })` takes the app under test, with `bundleId` or `appPath`:
 
 | Key | Meaning |
 | --- | --- |
@@ -63,8 +62,10 @@ device target needs `bundleId` or `appPath`:
 | `launchArguments` | Arguments every fresh launch of the pinned app carries (`app.open()`, the first `screen.navigate()`): the process arguments on iOS, `am start` arguments on Android. The warm-up passes none. |
 | `permissions` | Permissions the pinned app holds on every fresh launch, `{ camera: 'grant', location: 'deny', notifications: 'reset' }`, set before the app starts and put back after `context.storage.clear()` reset them. |
 
-`app.url` is not supported on a device target yet, and `mobile({ app })` and
-the other old app options are `INVALID_CONFIG` naming their key under `app`.
+`app.linkBase` is the base a path given to `screen.navigate()` joins: a
+universal or App Link base, or a custom scheme such as `shopapp://`. Cache and
+saved-session entries key on the target's `identity`; give targets that pin
+different apps on the same engine their own.
 
 `mobile()` options:
 
@@ -117,7 +118,7 @@ toolbar on Android. The app identity is part of the location, so two apps with
 a "General" screen never share an anchor. A step recorded on
 `com.apple.Preferences / General` replays only when that app is on that
 screen again, and a flow that stays within tap, type, and scroll replays with
-zero model calls. Declare `app.bundleId`, so every test launches the app fresh and steps start on
+zero model calls. Pass `app.bundleId`, so every test launches the app fresh and steps start on
 the same screen, and
 prefer the grammar over the `open_app` tool inside a step: a tool call is a
 replay gap.
@@ -175,7 +176,7 @@ over cellular; `setAirplaneMode(true)` (Android 11 or later) takes it
 offline.
 
 `app.install(appPath, { app, reinstall })` puts a build on the device from a
-test, for upgrade and fresh-install paths the target's `app.appPath` cannot
+test, for upgrade and fresh-install paths the engine's `app.appPath` cannot
 express.
 A plain install replaces the binary and keeps its data. With `reinstall: true`,
 the engine removes `app` first, defaulting to the pinned app. The result

@@ -10,6 +10,9 @@ import { describeValue, optionalBoolean, timerMs } from '@e2e-dev/core/lib/confi
 import { didYouMean } from '@e2e-dev/core/lib/internal/suggest';
 import type { ResolvedService } from '../run/services.ts';
 import type { Service } from '../types/services.ts';
+import { checkLog } from './command.ts';
+import { serverSpec, type ServerSpec } from './server.ts';
+import type { ResolvedTarget } from './targets.ts';
 import { BUILTIN_REPORTER_LIST, builtinReporter } from '../report/builtin.ts';
 import { BUILTIN_REPORTERS, builtinMark, isBuiltinReporter } from '../report/builtin-id.ts';
 import { ellipsize } from '../report/format.ts';
@@ -49,10 +52,10 @@ export function resolveConfig(
   },
 ): ResolvedRunConfig {
   const resolved = resolveProjectConfig(raw, options);
-  const configured = resolveServices(raw.services);
+  const configured = resolveServices(raw.services, options.projectRoot);
   const names = new Map<unknown, string>();
 
-  for (const [name, service] of configured) {
+  for (const { name, service } of configured) {
     const other = names.get(service);
 
     if (other !== undefined) {
@@ -66,12 +69,18 @@ export function resolveConfig(
   }
 
   const services = startupOrder(
-    configured.map(([name, service]) => ({ name, service, needs: neededNames(`service "${name}"`, service.needs, names, raw.services) })),
+    configured.map(({ name, service, server }) => ({
+      name,
+      service,
+      needs: neededNames(`service "${name}"`, service.needs, names, raw.services),
+      server,
+    })),
   );
 
   for (const target of resolved.targets) {
     neededNames(`target "${target.name}"`, raw.targets[target.index]?.needs, names, raw.services);
   }
+  checkTargetEngineServices(resolved.targets, services);
 
   return {
     ...resolved,
@@ -83,26 +92,26 @@ export function resolveConfig(
 }
 
 /**
- * Resolves `services` from a map of names to `defineService` entries.
- * Entries are checked structurally rather than with `instanceof` because
- * the config may import a different copy of `e2e`.
+ * Resolves `services` from a map of names to `server()` and `defineService`
+ * entries. Entries are checked structurally rather than with `instanceof`
+ * because the config may import a different copy of `e2e`.
  */
-function resolveServices(raw: E2EConfig['services']): readonly (readonly [string, Service<object, boolean>])[] {
+function resolveServices(raw: E2EConfig['services'], projectRoot: string): readonly { readonly name: string; readonly service: Service<object, boolean>; readonly server: ServerSpec | undefined }[] {
   if (raw === undefined) {
     return [];
   }
 
   if (!isPlainObject(raw)) {
-    throw new ConfigurationError('INVALID_CONFIG', 'services must be a plain object keyed by name, like services: { email: defineService({ ... }) }');
+    throw new ConfigurationError('INVALID_CONFIG', 'services must be a plain object keyed by name, like services: { frontend: server({ ... }) }');
   }
 
-  return Object.entries(raw).flatMap(([name, service]): (readonly [string, Service<object, boolean>])[] => {
+  return Object.entries(raw).flatMap(([name, service]): { readonly name: string; readonly service: Service<object, boolean>; readonly server: ServerSpec | undefined }[] => {
     if (service === undefined) {
       return [];
     }
 
     if (!isPlainObject(service) || typeof service['start'] !== 'function') {
-      throw new ConfigurationError('INVALID_CONFIG', `services.${name} must be a service from defineService({ async *start() { ... } })`);
+      throw new ConfigurationError('INVALID_CONFIG', `services.${name} must be a service from server({ executable }) or defineService({ async *start() { ... } })`);
     }
 
     rejectUnknownKeys(`services.${name}`, service, ['start', 'autoStart', 'needs', 'startupTimeout', 'shutdownTimeout']);
@@ -114,8 +123,10 @@ function resolveServices(raw: E2EConfig['services']): readonly (readonly [string
 
     timerMs(service.startupTimeout, `services.${name}.startupTimeout`);
     timerMs(service.shutdownTimeout, `services.${name}.shutdownTimeout`);
+    const server = serverSpec(service);
+    checkLog(server?.log, `services.${name}`, projectRoot);
 
-    return [[name, service]];
+    return [{ name, service, server }];
   });
 }
 
@@ -145,7 +156,7 @@ function neededNames(owner: string, needs: Readonly<Record<string, unknown>> | u
     }
 
     if (!isPlainObject(service) || typeof service['start'] !== 'function') {
-      throw new ConfigurationError('INVALID_CONFIG', `${owner} needs.${key} must be a service from defineService, got ${describeValue(service)}`);
+      throw new ConfigurationError('INVALID_CONFIG', `${owner} needs.${key} must be a service from defineService or server(), got ${describeValue(service)}`);
     }
 
     if (registered) {
@@ -198,6 +209,28 @@ function cycleOf(waiting: readonly ResolvedService[]): string {
   }
 
   return (next === undefined ? path : [...path.slice(path.indexOf(next)), next]).join(' -> ');
+}
+
+/**
+ * Each target's engine `service` must name a configured service that starts
+ * something, so a typo fails at load instead of mid-run.
+ */
+function checkTargetEngineServices(targets: readonly ResolvedTarget[], services: readonly ResolvedService[]): void {
+  const names = services.map((service) => service.name);
+  const known = new Set(names);
+
+  for (const target of targets) {
+    const { service } = target.engine;
+    if (service !== undefined && !known.has(service)) {
+      const configured = names.length === 0 ? 'the config has no services' : `services are ${names.join(', ')}`;
+      throw new ConfigurationError('INVALID_CONFIG', `target "${target.name}" engine app.service names service "${service}", which isn't configured; ${configured}${didYouMean(service, names)}`);
+    }
+  }
+}
+
+/** Names of the services `target` directly depends on: its engine's `app.service` and its `needs`. */
+export function targetServiceNames(target: Pick<ResolvedTarget, 'engine' | 'needs'>): readonly string[] {
+  return [...new Set([...(target.engine.service === undefined ? [] : [target.engine.service]), ...target.needs])];
 }
 
 /**

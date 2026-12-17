@@ -213,7 +213,7 @@ const KEY_CONTEXT_WORDS: Readonly<Record<keyof TraceKeyContext, { readonly name:
   project: { name: 'the projectId', shown: false },
   platform: { name: 'the platform', shown: true },
   engineName: { name: 'the engine', shown: true },
-  appIdentity: { name: "the app's identity (app.identity, else its URL) or environment", shown: false },
+  appIdentity: { name: "the target's identity (explicit, else the engine's app, else the handle's base URL) or environment", shown: false },
   agentContextDigest: { name: "the agent's context (its context, or the test's agentContext)", shown: false },
 };
 

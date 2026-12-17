@@ -31,7 +31,7 @@ import { gateway, tool } from 'ai';
 import { z } from 'zod';
 
 export default {
-  targets: [{ engine: web(), app: { url: 'http://localhost:3000' } }],
+  targets: [{ engine: web({ app: { url: 'http://localhost:3000' } }) }],
   agents: {
     default: {
       model: gateway('openai/gpt-6-luna-fast'),
@@ -135,7 +135,7 @@ const scripted: StepExecutor = {
 };
 
 export default {
-  targets: [{ engine: web(), app: { url: 'http://localhost:3000' } }],
+  targets: [{ engine: web({ app: { url: 'http://localhost:3000' } }) }],
   agents: { default: { executor: scripted } },
 } satisfies E2EConfig;
 ```

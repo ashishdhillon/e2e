@@ -12,7 +12,6 @@ import type {
   ContextBase,
   EngineExtensionOf,
   Engine,
-  EngineAppDeclaration,
   EngineCall,
   EngineDisposeOptions,
   EngineEvent,
@@ -24,6 +23,7 @@ import type {
   EngineStepFactory,
   EngineStorageData,
   EngineRuntime,
+  NormalizedBaseUrl,
   LocatorAction,
   LocatorActionKind,
   LocatorExpression,
@@ -125,7 +125,23 @@ export interface RecordedSessionCall {
 /** What the test's actions asked the engine to do, with their payloads. */
 export type RecordedCall = RecordedPerform | RecordedPointerAction | RecordedKey | RecordedSessionCall;
 
+/** The app a fake engine drives, as a real engine's factory takes it. */
+export interface FakeApp {
+  /** The handle's base URL: `app.open()` opens it and relative navigation resolves against it. */
+  readonly url?: string;
+  /** With `device` and `links`, the base a path navigation joins. */
+  readonly linkBase?: string;
+  /** A runner service whose `url` becomes the handle's base URL, as `web({ app: { service } })` reads it. */
+  readonly service?: string;
+}
+
 export interface FakeEngineBehavior {
+  /** The app under test; default `FAKE_APP`, or no URL for a `device`. */
+  app?: FakeApp;
+  /** What each handle declares as `allowPixels`; undeclared by default, which core reads as allowed. */
+  allowPixels?: boolean;
+  /** Why an observation withholds its screen (`EngineSnapshot.withheld`); undefined for none. */
+  withheld?(index: number): string | undefined;
   /** Declares `prepare`, handing over this many worker entries (`FakeResource`); without it the engine has no `prepare`. */
   preparedWorkers?: number;
   /** Throw to fail the run's `prepare`; only with `preparedWorkers`. */
@@ -158,6 +174,8 @@ export interface FakeEngineBehavior {
    * pixels is a screenshot the engine withheld.
    */
   pixels?(options: EngineObserveOptions, index: number): { readonly pixels?: ObservationPixels; readonly maskedRegionCount?: number } | undefined;
+  /** Returns `pixels` on every observation, asked for or not, as an engine that always captures the screen does. */
+  unaskedPixels?: boolean;
   /**
    * A scripted screen, built once per handle with a stage for timed
    * mutations: `observe` reports it, `locate` resolves over it with the
@@ -199,9 +217,7 @@ export interface FakeEngineBehavior {
   version?: string;
   /**
    * A device with a pinned app: no `navigate`, and `restart` relaunches the
-   * app, opening the scene at the fake's location. Its `validate` pins the
-   * app `app.bundleId` or `app.appPath` names, as a device engine's does.
-   * Overrides `navigation`.
+   * app, opening the scene at the fake's location. Overrides `navigation`.
    */
   device?: boolean;
   /** With `device`, declares `navigate` for links: every call is a `session` record, and the app opens at the link; a path needs `app.linkBase`. */
@@ -239,8 +255,14 @@ export interface FakeEngineBehavior {
 /** The app URL the fake serves: every observation reports it as its location. */
 export const FAKE_APP_URL = 'http://127.0.0.1:4599';
 
-/** The target app a fake engine's target declares, so `app.open()` has somewhere to go. */
-export const FAKE_APP = { url: FAKE_APP_URL } as const;
+/** The app a fake engine drives unless told otherwise, so `app.open()` has somewhere to go. */
+export const FAKE_APP: FakeApp = { url: FAKE_APP_URL };
+
+/** The base URL core normalizes an http(s) `url` to. */
+function fakeBase(url: string): NormalizedBaseUrl {
+  const parsed = new URL(url);
+  return { href: parsed.href, origin: parsed.origin, basePath: parsed.pathname };
+}
 
 /** The storage bytes the fake captures: `{"ok":true}`. */
 export const FAKE_STORAGE: Uint8Array<ArrayBuffer> = new TextEncoder().encode('{"ok":true}');
@@ -357,6 +379,10 @@ export function createFakeEngine(behavior: FakeEngineBehavior = {}): FakeEngineH
   };
 
   const tree = behavior.tree ?? FAKE_NODE;
+  const app = behavior.app ?? (behavior.device === true ? {} : FAKE_APP);
+  /** The base URL handles declare: `app.url`, or the URL the app's service yielded once `start` read it. */
+  let appUrl = app.url;
+  let base = appUrl === undefined ? undefined : fakeBase(appUrl);
   const location = `${FAKE_APP_URL}/`;
   const { preparedWorkers } = behavior;
   const screens = behavior.screens === undefined ? undefined : createFakeScreens({ opens: behavior.screens.open === true, record });
@@ -435,10 +461,12 @@ export function createFakeEngine(behavior: FakeEngineBehavior = {}): FakeEngineH
         }
         await behavior.observe?.(call, index);
         const scene = sceneOf(handle, call);
-        const captured = options.pixels === true ? behavior.pixels?.(options, index) : undefined;
+        const captured = options.pixels === true || behavior.unaskedPixels === true ? behavior.pixels?.(options, index) : undefined;
         const listed = screens?.list() ?? [];
         const active = listed.findIndex((screen) => screen.id === screenOf(call)?.id);
+        const withheld = behavior.withheld?.(index);
         return {
+          ...(withheld === undefined ? {} : { withheld }),
           location: scene?.location ?? location,
           root: scene?.root() ?? shownOn(call, tree),
           viewport: FAKE_VIEWPORT,
@@ -464,7 +492,7 @@ export function createFakeEngine(behavior: FakeEngineBehavior = {}): FakeEngineH
                   async navigate({ url }: { readonly url: string }, call: EngineCall) {
                     record('navigate', handle, call);
                     // As a device engine refuses it: a path with no link base to join is the target's mistake.
-                    if (!/^[A-Za-z][A-Za-z0-9+.-]*:/.test(url) && starts.at(-1)?.app.declared.linkBase === undefined) {
+                    if (!/^[A-Za-z][A-Za-z0-9+.-]*:/.test(url) && app.linkBase === undefined) {
                       throw new ConfigurationError('APP_URL_REQUIRED', `navigation to a path needs app.linkBase; the target declares none`);
                     }
                     calls.push({ kind: 'session', handle: index, method: 'navigate', url });
@@ -481,14 +509,13 @@ export function createFakeEngine(behavior: FakeEngineBehavior = {}): FakeEngineH
                 calls.push({ kind: 'session', handle: index, method: 'restart' });
                 sceneOf(handle, call)?.close();
               }
-              const base = starts.at(-1)?.app.base;
               await this.navigate!({ url: base?.href ?? '' }, call);
             },
             async navigate({ url, options }: { readonly url: string; readonly options?: unknown }, call: EngineCall) {
               if (options !== undefined && Object.keys(options as Record<string, unknown>).length > 0) {
                 throw new TestError('INVALID_ARGUMENT', `screen.navigate() has unknown option "${Object.keys(options as Record<string, unknown>)[0]}"`);
               }
-              const resolved = resolveNavigationUrl(url, starts.at(-1)?.app.base).url;
+              const resolved = resolveNavigationUrl(url, base).url;
               record(`navigate(${resolved})`, handle, call);
               // With every screen closed, opening the app opens one, which is the first from then on.
               if (screens !== undefined && screens.list().length === 0) screens.add('Main');
@@ -624,6 +651,8 @@ export function createFakeEngine(behavior: FakeEngineBehavior = {}): FakeEngineH
     const handleOperations = operationsOf(index, options);
     const handle: EngineSessionHandle = {
       ...handleOperations,
+      ...(appUrl === undefined ? {} : { baseUrl: appUrl }),
+      ...(behavior.allowPixels === undefined ? {} : { allowPixels: behavior.allowPixels }),
       ...(extend === undefined && behavior.gadget !== true
         ? {}
         : {
@@ -660,18 +689,11 @@ export function createFakeEngine(behavior: FakeEngineBehavior = {}): FakeEngineH
     return handle;
   };
 
-  const engine = defineEngine<FakeResource, string, FakeExtension>({
+  const engine = defineEngine<FakeResource, string, FakeExtension, object, EngineRuntime<FakeExtension>>({
     name: 'fake',
     version: behavior.version ?? '1.0.0',
     platform: behavior.platform ?? 'fake',
-    ...(behavior.device === true
-      ? {
-          validate: (declared: EngineAppDeclaration) => {
-            const pinned = declared.bundleId ?? declared.appPath;
-            return typeof pinned === 'string' ? { appIdentity: pinned } : {};
-          },
-        }
-      : {}),
+    ...(app.service === undefined ? {} : { service: app.service, appIdentity: `service:${app.service}` }),
     ...(preparedWorkers === undefined
       ? {}
       : {
@@ -690,6 +712,13 @@ export function createFakeEngine(behavior: FakeEngineBehavior = {}): FakeEngineH
     async start(options) {
       events.push('start');
       starts.push(options);
+      if (app.service !== undefined) {
+        const value = options.services?.[app.service];
+        const url = typeof value === 'object' && value !== null ? Reflect.get(value, 'url') : undefined;
+        if (typeof url !== 'string') throw new Error(`the fake engine needs service "${app.service}" to yield a url`);
+        appUrl = url;
+        base = fakeBase(url);
+      }
       notice = (message) => options.onEvent({ type: 'notice', message });
       await behavior.onStart?.(options);
       return {

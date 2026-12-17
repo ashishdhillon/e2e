@@ -33,7 +33,7 @@ needs the AI SDK: `npm install ai`.
 import { launch } from '@e2e-dev/core';
 import { web } from '@e2e-dev/web/engine';
 
-await using context = await launch(web(), { app: { url: 'https://shop.example.com' } });
+await using context = await launch(web({ app: { url: 'https://shop.example.com' } }));
 await context.screen.navigate('/products/A-1001');
 console.log(await context.screen.getByTestId('sale-price').textContent());
 ```
@@ -64,8 +64,7 @@ Each launch gets its own cookies and local storage.
 import { launch, prepare } from '@e2e-dev/core';
 import { web } from '@e2e-dev/web/engine';
 
-const app = { url: 'https://shop.example.com' };
-await using browser = prepare(web(), { app });
+await using browser = prepare(web({ app: { url: 'https://shop.example.com' } }));
 await using alice = await launch(browser, { name: 'alice' });
 await using bob = await launch(browser, { name: 'bob', overrides: { locale: 'de-DE' } });
 ```
@@ -80,9 +79,9 @@ Closing the prepared engine closes all remaining contexts.
 import { launch } from '@e2e-dev/core';
 import { mobile } from '@e2e-dev/mobile/engine';
 
-await using context = await launch(mobile({ platform: 'ios' }), {
-  app: { bundleId: 'com.example.shop', linkBase: 'https://shop.example.com' },
-});
+await using context = await launch(
+  mobile({ platform: 'ios', app: { bundleId: 'com.example.shop', linkBase: 'https://shop.example.com' } }),
+);
 await context.screen.navigate('/products/A-1001');
 ```
 
@@ -94,8 +93,8 @@ await context.screen.navigate('/products/A-1001');
 ```ts
 import { launch, secrets } from '@e2e-dev/core';
 
-await using context = await launch(web(), {
-  app: { url: 'https://shop.example.com' },
+const shop = web({ app: { url: 'https://shop.example.com' } });
+await using context = await launch(shop, {
   secrets: { SHOP_PASSWORD: process.env.SHOP_PASSWORD ?? '' },
 });
 await context.screen.navigate('/login');
@@ -103,7 +102,7 @@ await context.screen.getByLabel('Password').fill(secrets.get('SHOP_PASSWORD'));
 await context.screen.getByRole('button', 'Sign in').tap();
 await context.screen.getByRole('button', 'Sign out').waitFor();
 const storage = await context.storage.get();
-await using next = await launch(web(), { app: { url: 'https://shop.example.com' }, storage });
+await using next = await launch(shop, { storage });
 ```
 
 ## Let the agent act
@@ -111,9 +110,8 @@ await using next = await launch(web(), { app: { url: 'https://shop.example.com' 
 ```ts
 import { gateway } from 'ai';
 
-await using context = await launch(web(), {
+await using context = await launch(web({ app: { url: 'https://shop.example.com' } }), {
   name: 'add-to-cart',
-  app: { url: 'https://shop.example.com' },
   agents: { default: { model: gateway('anthropic/claude-sonnet-5-5') } },
   cache: { dir: '.shop-bot/cache' },
 });
@@ -145,7 +143,8 @@ rest to `prepare(engine, options)`.
 | --- | --- | --- |
 | `name` | unnamed | Separates replay recordings by flow |
 | `overrides` | engine defaults | Per-client settings. Web accepts `viewport`, `locale`, `timezoneId` and local `dedicatedProcess`. Local mobile targets accept `device` |
-| `app` | - | `url` for `web()`; `bundleId` or `appPath` for `mobile()`, and `linkBase` for `screen.navigate(path)` |
+| `identity` | the handle's base URL | Stable identity that keys replay recordings and storage, for an engine with no URL or an origin that changes per deploy |
+| `environment` | `'test'` | `test`, `staging`, or `production`; keeps recordings and storage of one environment apart from another's |
 | `secrets` | - | Values by name, read with `secrets.get(name)` and redacted from errors and the agent |
 | `storage` | - | A `Blob` from `context.storage.get()`, restored into the new context. The same `Blob` object carries its secrets, engine and app, and expiry in-process; bytes reloaded from disk carry none |
 | `agents` | - | The agents `context.agent` runs: `{ default: { model } }` |

@@ -1,7 +1,6 @@
 /** report-1 document construction. */
 
 import path from 'node:path';
-import { isFileApp } from '@e2e-dev/core/lib/config/app';
 import { BLOCKABLE_CODES } from '@e2e-dev/core/lib/agent/executor';
 import { DEFAULT_LIMITS } from '@e2e-dev/core/lib/config/agent';
 import type { ResolvedConfig, ResolvedLimits, ResolvedTarget } from '../config/project.ts';
@@ -10,6 +9,7 @@ import type { ErrorCategory, ErrorDetails, ErrorPhase, HookScope, SerializedErro
 import { resultId, timestamp } from '@e2e-dev/core/lib/internal/ids';
 import { obj } from '@e2e-dev/core/lib/internal/objects';
 import { projectRelativePath } from '@e2e-dev/core/lib/internal/source';
+import { processSecrets } from '@e2e-dev/core/lib/run/secrecy';
 import type { CiInfo } from '../internal/ci.ts';
 import type { GitInfo } from '../internal/git-info.ts';
 import { machineInfo, runnerInfo, type RunnerInfo } from './run-context.ts';
@@ -418,7 +418,9 @@ export interface ReportTarget {
   id: string;
   index: number;
   platform: string;
-  /** Origin of the target's declared app URL; absent for a surface without one. */
+  /** The app the target ran against: its `identity`, else its engine's app identity. Shards of one run must agree on it. */
+  appIdentity?: string;
+  /** The app origin of an older report, before `appIdentity`; read when merging such shards, never written. */
   baseOrigin?: string;
   environment: string;
   engine: { name: string; version: string };
@@ -713,14 +715,15 @@ function expectedFailureField(result: ResultRecord): Pick<ReportResult, 'expecte
 }
 
 function serializeTarget(target: ResolvedTarget): ReportTarget {
+  const rawIdentity = target.identity ?? target.engine.appIdentity;
+  const appIdentity = rawIdentity === undefined ? undefined : processSecrets.redact(rawIdentity);
   return {
     ...obj({
       id: target.name,
       index: target.index,
       platform: target.platform,
-      // A file has no origin: the field is left out, as for a target with no URL.
-      baseOrigin: isFileApp(target.app) ? undefined : target.app.base?.origin,
-      environment: target.app.environment,
+      appIdentity,
+      environment: target.environment,
     }),
     engine: { name: target.engine.name, version: target.engine.version },
   };

@@ -12,7 +12,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { FIRST_SCREEN, type EngineCall, type EngineSessionHandle, type EngineRuntime } from '@e2e-dev/core/engine';
 import { createHandleSession } from '@e2e-dev/core/lib/engine/session';
 import type { TargetSession } from '@e2e-dev/core/lib/engine/surface';
-import { testPage, appAt, call, startWorker, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
+import { testPage, call, startWorker, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
 import type { WebEngine } from '../../src/engine.ts';
 
 const PAGES: Readonly<Record<string, string>> = {
@@ -47,7 +47,7 @@ describe('observation tabs', () => {
     });
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-    ({ engine, worker } = await startWorker({}, { app: appAt(`${url}/`) }));
+    ({ engine, worker } = await startWorker({ app: { url: `${url}/` } }));
   });
 
   afterAll(async () => {

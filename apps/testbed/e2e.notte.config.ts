@@ -16,5 +16,5 @@ if (url === undefined || url === '') throw new Error('Set E2E_NOTTE_APP_URL to a
 export default {
   ...base,
   filters: [],
-  targets: base.targets.map((target) => ({ ...target, name: 'notte', engine: web({ browser: notte() }), app: { url } })),
+  targets: [{ name: 'notte', engine: web({ browser: notte(), app: { url } }) }],
 } satisfies E2EConfig;

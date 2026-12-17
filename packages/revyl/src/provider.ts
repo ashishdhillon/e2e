@@ -28,9 +28,9 @@ export interface RevylOptions {
   /**
    * `https` URL Revyl downloads the build from when it starts each device: an
    * iOS simulator build (`.app` zipped) or an Android `.apk`. A local path is
-   * refused, since Revyl cannot read it; name a local build with the target's
+   * refused, since Revyl cannot read it; name a local build with the engine's
    * `app.appPath` instead. Absent, the device starts with no app, and the
-   * target's `app.appPath`, when it has one, is installed on it.
+   * engine's `app.appPath`, when it has one, is installed on it.
    */
   readonly app?: string | undefined;
   /** Device model as Revyl lists it: `iPhone 17 Pro Max`, `Pixel 7`. */
@@ -68,7 +68,7 @@ export function revyl(options: RevylOptions): DeviceProvider {
     async acquire(request: DeviceRequest): Promise<DeviceLease> {
       plugin.assertVersion(request.agentDeviceVersion);
       if (request.appPath !== undefined && app !== undefined) {
-        throw new Error("Revyl installs the app from `app`; leave the target's `app.appPath` out, or leave `app` out to install that build instead");
+        throw new Error("Revyl installs the app from `app`; leave the engine's `app.appPath` out, or leave `app` out to install that build instead");
       }
       const credentials = revylCredentials(request.env);
       const selectors = {

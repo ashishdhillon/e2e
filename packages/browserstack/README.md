@@ -19,8 +19,8 @@ export default {
       engine: mobile({
         platform: 'android',
         device: browserstack({ device: 'Google Pixel 9', osVersion: '16.0', app: 'bs://<app-id>', appiumVersion: '3.2.0' }),
+        app: { bundleId: 'com.example.app' },
       }),
-      app: { bundleId: 'com.example.app' },
     },
   ],
   workers: 2,

@@ -113,8 +113,8 @@ install your dependencies and start the client in the project directory:
 </Tabs>
 
 Trust the project in Codex, and start a new session in any client. If your
-target defines an `app.command`, the session starts your app and prints its
-URL and port. The config reads the MCP server's environment, not your
+app is a [`server()`](/reference/config#server) service, the session starts
+it and prints its URL. The config reads the MCP server's environment, not your
 agent's shell.
 
 See [Setup](/reference/mcp#setup) for `claude mcp add`, other package
@@ -239,7 +239,7 @@ beside e2e while you port one slice at a time. See
 With `e2e mcp` registered (through the plugin or your client config), an agent
 can operate a native app on your computer with no e2e project or config, such
 as "open the calculator and compute 12 x 34". The MCP server instructions tell
-the agent to call `open_session {engine: "@e2e-dev/desktop", app: {bundleId: "<app>"}}`,
+the agent to call `open_session {engine: {package: "@e2e-dev/desktop", options: {app: {bundleId: "<app>"}}}}`,
 read controls as text from the accessibility tree, and act on them while your
 pointer and keyboard stay free in most apps. It runs where the
 [desktop engine](/desktop) does, and the first session tells the agent to

@@ -1,4 +1,4 @@
-import type { E2EConfig } from 'e2e';
+import { server, type E2EConfig } from 'e2e';
 import { web } from '@e2e-dev/web';
 import { gateway } from 'ai';
 
@@ -11,15 +11,12 @@ export default {
       system: 'You are a thorough QA agent. Verify every outcome.',
     },
   },
+  services: {
+    // The runner starts the Next.js dev server and waits for it to answer.
+    // A server you already started on that port is reused.
+    app: server({ executable: 'npm', args: ['run', 'dev'], port: 3100, host: 'localhost', reuseExisting: true }),
+  },
   targets: [
-    {
-      engine: web(),
-      app: {
-        url: 'http://localhost:3100',
-        // The runner starts the Next.js dev server and waits for the URL to answer.
-        // A server you already started on that port is reused.
-        command: { executable: 'npm', args: ['run', 'dev'], reuseExisting: true },
-      },
-    },
+    { engine: web({ app: { service: 'app' } }) },
   ],
 } satisfies E2EConfig;

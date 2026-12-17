@@ -23,7 +23,7 @@ import {
 } from '@e2e-dev/core/engine';
 import { locatorInternals } from '@e2e-dev/core/lib/locator/screen';
 import type { WebScreen } from '../../src/index.ts';
-import { appAt, driverOf, call, drive, startWorker, testStep, type Driver, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
+import { driverOf, call, drive, startWorker, testStep, type Driver, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
 
 const PAGES: Readonly<Record<string, string>> = {
   '/opener': `<!doctype html><title>Opener</title><h1>Opener</h1>
@@ -102,7 +102,7 @@ describe('screens', () => {
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
     projectRoot = mkdtempSync(path.join(tmpdir(), 'e2e-screens-'));
-    ({ worker } = await startWorker({}, { projectRoot, app: appAt(`${url}/`) }));
+    ({ worker } = await startWorker({ app: { url: `${url}/` } }, { projectRoot }));
   });
 
   afterAll(async () => {

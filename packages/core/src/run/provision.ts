@@ -1,5 +1,4 @@
 /** Provision engine resources for one or more runtimes. */
-import { engineApp } from '../config/app.ts';
 import type { ResolvedTarget } from '../config/resolve.ts';
 import { EngineError } from '../engine/contract.ts';
 import type { EngineDisposable } from '../engine/index.ts';
@@ -7,6 +6,7 @@ import { ConfigurationError, InfrastructureError, translateProvisioningError } f
 import { Deadline, MAX_TIMER_MS } from '../internal/time.ts';
 
 export interface ProvisionScope {
+  readonly services?: Readonly<Record<string, unknown>> | undefined;
   readonly runId: string;
   /** The config's directory, where an engine resolves a relative option (a build path). */
   readonly projectRoot: string;
@@ -65,8 +65,8 @@ export class EngineResources {
       const reservedResources = [...(scope.reservedResources ?? []), ...this.reservedResources(engine.name)];
       const result = await engine.provision({
         runId: scope.runId,
+        services: scope.services,
         targetName: target.name,
-        app: engineApp(target.app),
         projectRoot: scope.projectRoot,
         headed: scope.headed,
         ...(reservedResources.length === 0 ? {} : { reservedResources }),

@@ -1,7 +1,7 @@
 import type { E2EConfig } from 'e2e';
 import { web } from '@e2e-dev/web';
 import { moli } from '@e2e-dev/moli';
-import base from './e2e.config.ts';
+import base, { TESTBED_APP } from './e2e.config.ts';
 
 const endpoint = process.env.MOLI_CDP_URL?.trim() || undefined;
 
@@ -16,6 +16,6 @@ export default {
   targets: base.targets.map((target) => ({
     ...target,
     name: 'moli',
-    engine: web(endpoint === undefined ? { browser: moli() } : { connect: { cdpEndpoint: () => endpoint } }),
+    engine: web(endpoint === undefined ? { browser: moli(), app: TESTBED_APP } : { connect: { cdpEndpoint: () => endpoint }, app: TESTBED_APP }),
   })),
 } satisfies E2EConfig;

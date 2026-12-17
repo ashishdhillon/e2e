@@ -16,16 +16,14 @@ export default {
   targets: [
     {
       name: 'ios',
-      engine: mobile({ platform: 'ios' }),
       // PRODUCT_BUNDLE_IDENTIFIER in the Xcode project. Build and install the app
       // first with Xcode's Run command; the tests open the installed app.
-      app: { bundleId: 'dev.e2e.examples.swiftui' },
+      engine: mobile({ platform: 'ios', app: { bundleId: 'dev.e2e.examples.swiftui' } }),
     },
     {
       name: 'macos',
-      engine: desktop(),
       // Built by `npm run build:macos`, which `npm run test:e2e:macos` runs first.
-      app: { appPath: '../build/Build/Products/Debug/HelloApp.app' },
+      engine: desktop({ app: { appPath: '../build/Build/Products/Debug/HelloApp.app' } }),
     },
   ],
   workers: 1,

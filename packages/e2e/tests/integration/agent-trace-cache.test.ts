@@ -1046,7 +1046,7 @@ describe('trace cache: a navigate on the app replays where the app runs now', ()
   const options = (app: FixtureApp, record: ExecutorRecord, strictCache: boolean) => ({
     config: {
       tests: 'tests/**/*.e2e.ts',
-      targets: [{ ...webTarget('web', app.url), app: { url: app.url, identity: 'fixture-app' } }],
+      targets: [{ ...webTarget('web', app.url), identity: 'fixture-app' }],
       agents: { default: { executor: aboutLinkExecutor(record) } },
       cache: 'read-write' as const,
     },

@@ -6,8 +6,7 @@ export default {
   targets: [
     {
       name: 'android',
-      engine: mobile({ platform: 'android', device: e2b() }),
-      app: { bundleId: 'com.example.app', appPath: 'build/app-debug.apk' },
+      engine: mobile({ platform: 'android', device: e2b(), app: { bundleId: 'com.example.app', appPath: 'build/app-debug.apk' } }),
     },
   ],
   workers: 4,

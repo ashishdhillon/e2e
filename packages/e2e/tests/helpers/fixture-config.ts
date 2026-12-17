@@ -2,9 +2,8 @@
 
 import type { Engine } from '@e2e-dev/core/lib/engine/index';
 import type { E2EConfig } from '../../src/index.ts';
-import { FAKE_APP } from './fake-engine.ts';
 
-/** A config whose one target is `engine` on the fake app; `extra` overrides the rest. */
+/** A config whose one target is `engine`; `extra` overrides the rest. */
 export function engineConfig(engine: Engine, extra: Partial<E2EConfig> = {}): Partial<E2EConfig> {
-  return { targets: [{ name: 'fake', engine, app: FAKE_APP }], ...extra };
+  return { targets: [{ name: 'fake', engine }], ...extra };
 }

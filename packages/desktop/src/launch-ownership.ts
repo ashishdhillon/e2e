@@ -95,7 +95,7 @@ export function sleep(ms: number, signal: AbortSignal): Promise<void> {
 }
 
 /**
- * What `init` needs of a target's `appPath` on this OS: a `.app` bundle on
+ * What `init` needs of an engine's `app.appPath` on this OS: a `.app` bundle on
  * macOS (`checkBundle`), an `.exe` on Windows (`checkExecutable`). Answers
  * the label the engine names the app by until it reports its own name.
  */

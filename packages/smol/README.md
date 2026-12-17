@@ -22,16 +22,16 @@ npm install --save-dev @e2e-dev/smol smolmachines
 ## Usage
 
 ```ts title="e2e.config.ts"
-import type { E2EConfig } from 'e2e';
+import { server, type E2EConfig } from 'e2e';
 import { web } from '@e2e-dev/web';
 import { smol } from '@e2e-dev/smol';
 
 export default {
+  services: {
+    app: server({ executable: 'npm', args: ['run', 'dev'], port: 3000, host: 'localhost' }),
+  },
   targets: [
-    {
-      engine: web({ browser: smol({ hostPorts: [3000] }) }),
-      app: { url: 'http://localhost:3000', command: { executable: 'npm', args: ['run', 'dev'] } },
-    },
+    { engine: web({ browser: smol({ hostPorts: [3000] }), app: { service: 'app' } }) },
   ],
   workers: 4,
 } satisfies E2EConfig;

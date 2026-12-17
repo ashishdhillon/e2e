@@ -70,7 +70,7 @@ await writeFile(
     'export default {',
     '  tests: "acp.e2e.ts",',
     '  cache: "read-write",',
-    `  targets: [{ engine: web(), app: { url: ${JSON.stringify(appUrl)} } }],`,
+    `  targets: [{ engine: web({ app: { url: ${JSON.stringify(appUrl)} } }) }],`,
     `  credentials: { admin: { username: "Ada", password: ${JSON.stringify(password)} } },`,
     `  agents: { default: { executor: ${preset}(${JSON.stringify(model === '' ? {} : { model })}) } },`,
     '};',

@@ -23,7 +23,6 @@ function slowProject(): FixtureProject {
   const project = createProject({
     'e2e.config.ts': `import { writeFileSync } from 'node:fs';
 import { defineEngine } from '../../../src/engine/index.ts';
-import { FAKE_APP } from '../../helpers/fake-engine.ts';
 
 const slow = defineEngine({
   name: 'slow',
@@ -41,7 +40,7 @@ const slow = defineEngine({
     ),
 });
 
-export default { tests: 'tests/**/*.e2e.ts', targets: [{ name: 'slow', engine: slow, app: FAKE_APP }] };
+export default { tests: 'tests/**/*.e2e.ts', targets: [{ name: 'slow', engine: slow }] };
 `,
   });
   projects.push(project);

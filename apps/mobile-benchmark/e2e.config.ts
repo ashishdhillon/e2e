@@ -9,7 +9,7 @@ import { htmlReport } from '@e2e-dev/html-reporter';
  * each test taps into its own scenario first. The app must already be on the
  * device (`pnpm ios` / `pnpm android` build and install it), or point
  * `E2E_MOBILE_BENCHMARK_IOS_APP` / `E2E_MOBILE_BENCHMARK_ANDROID_APP` at a
- * simulator `.app` or an `.apk`: the target takes it as `app.appPath` and the
+ * simulator `.app` or an `.apk`: the engine takes it as `app.appPath` and the
  * `build` fixture in `tests/fixtures.ts` installs it once per device.
  * CI does exactly that in `.github/workflows/mobile.yml`, one target per job,
  * and pins the iOS target to the simulator it booted through
@@ -35,6 +35,7 @@ export const ios = mobile({
   platform: 'ios',
   device: iosDevices === undefined || iosDevices.length !== 1 ? iosDevices : iosDevices[0],
   session: 'e2e-mobile-benchmark-ios',
+  app: { bundleId: APP_ID, appPath: process.env.E2E_MOBILE_BENCHMARK_IOS_APP },
   // A control that just moved waits this long to come to rest before a tap;
   // an unmoved one is tapped at once, so the budget costs only after a
   // scroll. iOS reports a row's final frame from the first frame of a fling,
@@ -46,6 +47,7 @@ export const ios = mobile({
 export const android = mobile({
   platform: 'android',
   session: 'e2e-mobile-benchmark-android',
+  app: { bundleId: APP_ID, appPath: process.env.E2E_MOBILE_BENCHMARK_ANDROID_APP },
   // A control that arrived with the last action is found again once this
   // budget has passed, so the budget only has to outlast the transition: the
   // Modal Flow's modal slides in from below for about 700 ms on the emulator,
@@ -60,12 +62,12 @@ export default {
     {
       name: 'ios-simulator',
       engine: ios,
-      app: { bundleId: APP_ID, appPath: process.env.E2E_MOBILE_BENCHMARK_IOS_APP, identity: `${APP_ID}-ios` },
+      identity: `${APP_ID}-ios`,
     },
     {
       name: 'android-emulator',
       engine: android,
-      app: { bundleId: APP_ID, appPath: process.env.E2E_MOBILE_BENCHMARK_ANDROID_APP, identity: `${APP_ID}-android` },
+      identity: `${APP_ID}-android`,
     },
   ],
   // One worker per simulator in the pool; an engine with fewer devices

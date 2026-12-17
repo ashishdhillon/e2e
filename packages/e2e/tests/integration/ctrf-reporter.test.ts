@@ -18,14 +18,14 @@ afterEach(() => {
   for (const project of projects.splice(0)) project.cleanup();
 });
 
-/** A config on the fake engine, with `app` as the target's app. */
-function fakeConfig(app = 'FAKE_APP'): string {
-  return `import type { E2EConfig } from 'e2e';
-import { createFakeEngine, FAKE_APP } from '../../helpers/fake-engine.ts';
+/** A config on the fake engine, with `fields` spread into its target. */
+function fakeConfig(fields = '', top = ''): string {
+  return `import { server, type E2EConfig } from 'e2e';
+import { createFakeEngine } from '../../helpers/fake-engine.ts';
 
 export default {
-  tests: 'tests/**/*.e2e.ts',
-  targets: [{ name: 'fake', engine: createFakeEngine({}).engine, app: ${app} }],
+  tests: 'tests/**/*.e2e.ts',${top}
+  targets: [{ name: 'fake', engine: createFakeEngine({}).engine${fields} }],
   workers: 1,
   cache: 'off',
 } satisfies E2EConfig;
@@ -125,7 +125,7 @@ describe('ctrf reporter at the process boundary', () => {
   it('writes no ctrf.json, like junit.xml, for a run that stopped before its tests, and the exit code says it failed', () => {
     const { project, exitCode, output } = run(
       {
-        'e2e.config.ts': fakeConfig(`{ ...FAKE_APP, command: { executable: process.execPath, args: ['-e', 'process.exit(7)'] } }`),
+        'e2e.config.ts': fakeConfig('', `\n  services: { app: server({ executable: process.execPath, args: ['-e', 'process.exit(7)'] }) },`),
         'tests/cart.e2e.ts': `import { test } from 'e2e';\ntest('never runs', () => {});\n`,
       },
       ['--reporter', 'list,junit,ctrf'],

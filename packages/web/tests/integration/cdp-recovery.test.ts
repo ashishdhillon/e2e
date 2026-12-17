@@ -5,11 +5,11 @@ import path from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { chromium } from 'playwright-core';
 import { FIRST_SCREEN, type EngineCall, type EngineEvent } from '@e2e-dev/core/engine';
-import { web, type WebConnectOptions, type WebEngine, type WebOptions } from '../../src/index.ts';
+import type { WebConnectOptions, WebEngine, WebOptions } from '../../src/index.ts';
 import { closeRemoteChrome, launchRemoteChrome, type RemoteChrome } from '../helpers/cdp-host.ts';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
 import { decodePng } from '../helpers/png.ts';
-import { appAt, driverOf, call, openHandle, startWorker, testStep, type Driver, type AnySurface, chromiumOf, testPage, drive, focusOpened } from '../helpers/harness.ts';
+import { driverOf, call, openHandle, startWorker, testStep, type Driver, type AnySurface, chromiumOf, testPage, drive, focusOpened } from '../helpers/harness.ts';
 
 /** One operation's budget, independent of model calls or the runner's test timeout. */
 function operation(timeoutMs = 10_000, signal = new AbortController().signal): EngineCall {
@@ -67,8 +67,8 @@ describe('CDP session recovery', () => {
   const connectionOf = (handle: AnySurface) => chromiumOf(handle).target(undefined).page.connection;
 
   /** Starts a worker against a host-provisioned browser and opens one context on the app's login page. */
-  async function start(connect: WebConnectOptions, options: Omit<WebOptions, 'connect'> = {}): Promise<Started> {
-    const { engine, worker } = await startWorker(web({ ...options, connect }), { app: appAt(app.url) });
+  async function start(connect: WebConnectOptions, options: Omit<WebOptions, 'connect' | 'app'> = {}): Promise<Started> {
+    const { engine, worker } = await startWorker({ app: { url: app.url }, ...options, connect });
     let handle: AnySurface;
     let events: EngineEvent[];
     try {

@@ -265,8 +265,9 @@ describe('assert evidence under a custom executor', () => {
     version: '1',
     async runStep(context: StepExecutorContext) {
       seen.push(context.step.instruction);
+      // Evidence is kept only once the executor has observed the screen.
+      const observation = await context.observe();
       if (context.step.instruction.includes('sign in')) {
-        const observation = await context.observe();
         await context.actions.typeSecret({ id: nodeIdFor(observation.text, /textbox "Password"/) }, 'admin.password');
         return { status: 'passed', summary: 'filled the password' };
       }

@@ -40,7 +40,7 @@ Xcode, or Android SDK. Build your app separately, as a zipped iOS simulator
 
 Set `device: revyl({ app, device })` on the mobile engine. `app` is the build's
 `https` URL, and `device` is a model from Revyl's catalog. To test a local
-build instead, leave `app` out and set the target's `app.appPath`.
+build instead, leave `app` out and set the engine's `app.appPath`.
 
 ```ts title="e2e.config.ts"
 import type { E2EConfig } from 'e2e';
@@ -54,8 +54,8 @@ export default {
       engine: mobile({
         platform: 'ios',
         device: revyl({ app: 'https://builds.example.com/MyApp-simulator.zip', device: 'iPhone 17 Pro Max', osVersion: 'iOS 27.0' }),
+        app: { bundleId: 'com.example.app' },
       }),
-      app: { bundleId: 'com.example.app' },
     },
     {
       name: 'android',
@@ -63,8 +63,8 @@ export default {
         platform: 'android',
         coordinates: 'px',
         device: revyl({ app: 'https://builds.example.com/app.apk', device: 'Pixel 7' }),
+        app: { bundleId: 'com.example.app' },
       }),
-      app: { bundleId: 'com.example.app' },
     },
   ],
   workers: 2,
@@ -76,15 +76,14 @@ Revyl installs `app` when it starts each device, so leave `app.appPath` off
 the target. For Android, `bundleId` is the app's package name.
 
 Without `app`, each device starts with no app, and the device provider uploads
-the target's `app.appPath` to it and installs it there: a zipped iOS
+the engine's `app.appPath` to it and installs it there: a zipped iOS
 simulator `.app` or an Android `.apk`. Do not also call `app.install()`
 for that build, because that uploads it a second time.
 
 ```ts title="e2e.config.ts"
 {
   name: 'android-local',
-  engine: mobile({ platform: 'android', coordinates: 'px', device: revyl({ device: 'Pixel 7' }) }),
-  app: { appPath: './build/app-debug.apk', bundleId: 'com.example.app' },
+  engine: mobile({ platform: 'android', coordinates: 'px', device: revyl({ device: 'Pixel 7' }), app: { appPath: './build/app-debug.apk', bundleId: 'com.example.app' } }),
 }
 ```
 
@@ -112,7 +111,7 @@ test('opens the cart', async ({ app, screen }) => {
 
 | Option | Default | Purpose |
 | --- | --- | --- |
-| `app` | none, so the target's `app.appPath` is installed | `https` URL of the build. A local path is refused, since Revyl cannot read it; use `app.appPath` for a local build. |
+| `app` | none, so the engine's `app.appPath` is installed | `https` URL of the build. A local path is refused, since Revyl cannot read it; use `app.appPath` for a local build. |
 | `device` | required | Device model as Revyl lists it, such as `iPhone 17 Pro Max` or `Pixel 7`. |
 | `osVersion` | Revyl's default for the model | OS version as Revyl lists it, such as `iOS 27.0` or `Android 14`. |
 
@@ -204,8 +203,8 @@ export default {
       engine: web({
         browser: revylBrowsers({ app: '<Revyl Web app id>', url: 'https://staging.example.com', viewport: { width: 1280, height: 800 } }),
         viewport: null,
+        app: { url: 'https://staging.example.com' },
       }),
-      app: { url: 'https://staging.example.com' },
     },
   ],
 } satisfies E2EConfig;

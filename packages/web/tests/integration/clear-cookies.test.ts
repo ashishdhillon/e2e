@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { CookieFilter } from '../../src/browser.ts';
-import { testPage, type TestPage, appAt, driverOf, openHandle, startWorker, type OpenedHandle, type Driver, type AnyWorker } from '../helpers/harness.ts';
+import { testPage, type TestPage, driverOf, openHandle, startWorker, type OpenedHandle, type Driver, type AnyWorker } from '../helpers/harness.ts';
 
 /** Answers every path with an empty page. */
 function startServer(): Promise<{ server: Server; port: number }> {
@@ -37,7 +37,7 @@ describe('context.clearCookies', () => {
     const started = await startServer();
     server = started.server;
     origin = `http://127.0.0.1:${started.port}`;
-    ({ worker } = await startWorker({}, { projectRoot, app: appAt(`${origin}/`) }));
+    ({ worker } = await startWorker({ app: { url: `${origin}/` } }, { projectRoot }));
   });
 
   beforeEach(async () => {

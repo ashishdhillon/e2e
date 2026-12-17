@@ -13,7 +13,7 @@ export const migrationPrompt = `Migrate this project's Detox tests to e2e, one s
 2. Keep my chosen or configured provider. If I haven't chosen, ask which login to use (Claude Code, Codex, GitHub Copilot or another subscription) before offering a local model or API access. Stop and wait for my reply before setup or writing tests. Use locators only on explicit request, even without an API key.
 3. For a new config, run \`npx e2e init --yes --gateway <id> --engine mobile\` in the test project (or the pnpm or bun equivalent). Choose \`<id>\` from \`e2e init --help\` or \`--gateway none\` for locators only. Adapt or remove the generated example.
 4. Follow the e2e skill (\`.agents/skills/e2e/SKILL.md\`, \`.claude/skills/e2e/SKILL.md\` or \`node_modules/e2e/skills/e2e/SKILL.md\`). For a new provider, configure it and show any required login command. Wait for me to sign in if prompted.
-5. Port \`.detoxrc.js\` into the e2e config: one target per platform with \`mobile({ platform })\`, the app's \`bundleId\` and \`appPath\` on the target, and the device type as \`mobile({ device })\`. e2e uses the normal debug or release build, with no Detox framework.
+5. Port \`.detoxrc.js\` into the e2e config: one target per platform with \`mobile({ platform, app: { bundleId, appPath } })\`, and the device type as \`mobile({ device })\`. e2e uses the normal debug or release build, with no Detox framework.
 6. Install dependencies, then run \`npx e2e doctor\` (e2e 0.23.0 or newer) and fix what it reports.
 7. List the Detox specs and ask me which one to move first. Suggest a flow that needs frequent maintenance.
 8. Check each Detox call in that spec against "What e2e doesn't have yet". Use the "Use today" or "Use instead" entry, or leave the spec in Detox and say why. Then rewrite the spec as a \`.e2e.ts\` file under \`tests/\` (e2e runs \`tests/**/*.e2e.ts\` by default), not in the Detox folder, with the guide's mapping tables. Start each test with \`await app.open()\`. Narrow queries that match several nodes.
@@ -39,13 +39,13 @@ For a migration that spans several sessions, install the [`e2e` skill](/migrate#
 
 | Detox (`.detoxrc.js`) | e2e |
 | --- | --- |
-| `apps.<name>.binaryPath`, `bundleId` | `app: { appPath, bundleId }` on the target |
+| `apps.<name>.binaryPath`, `bundleId` | `mobile({ app: { appPath, bundleId } })` |
 | `devices.<name>.device.type` | `mobile({ device: 'iPhone 17' })` |
 | `configurations` | `targets`, one engine per platform |
 | Jest `maxWorkers` | `workers`, one per device |
 | Jest `globalSetup`, `globalTeardown` | [Services](/services), or start dependencies before the run |
-| `apps.<name>.launchArgs` | `app.launchArguments` on the target. Use an object with the same keys, or a list of strings for each platform. On Android, each key is a separate typed extra on the launch intent. Detox puts all keys as strings in one `launchArgs` bundle extra, so change code that reads `getIntent().getBundleExtra("launchArgs")`. On iOS, each key is a `UserDefaults` argument: `false` becomes `NO`, and a string such as `a b` or `-1` gets quotes. If the app reads `ProcessInfo.processInfo.arguments`, use the list format. Nested objects are not supported |
-| `launchApp({ permissions })` | `app.permissions` on the target: `grant`, `deny`, `reset` for `YES`, `NO`, `unset`. More names are [planned](#planned) |
+| `apps.<name>.launchArgs` | `app.launchArguments` in `mobile()`. Use an object with the same keys, or a list of strings for each platform. On Android, each key is a separate typed extra on the launch intent. Detox puts all keys as strings in one `launchArgs` bundle extra, so change code that reads `getIntent().getBundleExtra("launchArgs")`. On iOS, each key is a `UserDefaults` argument: `false` becomes `NO`, and a string such as `a b` or `-1` gets quotes. If the app reads `ProcessInfo.processInfo.arguments`, use the list format. Nested objects are not supported |
+| `launchApp({ permissions })` | `app.permissions` in `mobile()`: `grant`, `deny`, `reset` for `YES`, `NO`, `unset`. More names are [planned](#planned) |
 
 ```ts title="e2e.config.ts"
 import type { E2EConfig } from 'e2e';
@@ -55,21 +55,25 @@ export default {
   targets: [
     {
       name: 'ios',
-      engine: mobile({ platform: 'ios' }),
-      app: {
-        bundleId: 'com.example.app',
-        appPath: 'ios/build/MyApp.app',
-        launchArguments: ['-mockServer', 'http://localhost:9001'],
-      },
+      engine: mobile({
+        platform: 'ios',
+        app: {
+          bundleId: 'com.example.app',
+          appPath: 'ios/build/MyApp.app',
+          launchArguments: ['-mockServer', 'http://localhost:9001'],
+        },
+      }),
     },
     {
       name: 'android',
-      engine: mobile({ platform: 'android' }),
-      app: {
-        bundleId: 'com.example.app',
-        appPath: 'android/app/build/outputs/apk/debug/app-debug.apk',
-        launchArguments: ['--es', 'mockServer', 'http://localhost:9001'],
-      },
+      engine: mobile({
+        platform: 'android',
+        app: {
+          bundleId: 'com.example.app',
+          appPath: 'android/app/build/outputs/apk/debug/app-debug.apk',
+          launchArguments: ['--es', 'mockServer', 'http://localhost:9001'],
+        },
+      }),
     },
   ],
   workers: 1,

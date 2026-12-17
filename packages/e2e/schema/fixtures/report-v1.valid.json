@@ -93,7 +93,7 @@
         "id": "web",
         "index": 0,
         "platform": "web",
-        "baseOrigin": "https://example.test",
+        "appIdentity": "https://example.test/",
         "environment": "test",
         "engine": {
           "name": "playwright",

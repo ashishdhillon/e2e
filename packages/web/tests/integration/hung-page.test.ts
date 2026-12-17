@@ -8,7 +8,7 @@ import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { EngineError, type EngineCall, type LocatorExpression, type NodeRef } from '@e2e-dev/core/engine';
-import { appAt, openHandle, startWorker, type OpenedHandle, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
+import { openHandle, startWorker, type OpenedHandle, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
 
 const BUDGET_MS = 1_000;
 /** How long past its budget a call may still be pending before the test calls it unbounded. */
@@ -92,7 +92,7 @@ describe('operations on a hung page', () => {
 
   /** Boots a fresh engine and opens a context. */
   async function start(): Promise<void> {
-    ({ worker } = await startWorker({}, { app: appAt(`${origin}/`) }));
+    ({ worker } = await startWorker({ app: { url: `${origin}/` } }));
     opened = await openHandle(worker);
     handle = opened.handle;
   }

@@ -598,7 +598,7 @@ describe('engine targets in config', () => {
     expect(resolveEngine({ name: 'x', version: '1', platform: 'toy', start: 'nope' })).toThrow('engine "x": start must be a function');
   });
 
-  it('resolves an engine target on any platform without an app url', () => {
+  it('resolves an engine target on any platform without an app', () => {
     const engine = defineEngine(bareEngine({ platform: 'ios' }));
     const config = resolveConfig(
       { targets: [{ name: 'ios-simulator', engine }] },
@@ -607,7 +607,8 @@ describe('engine targets in config', () => {
     const target = config.targets[0];
     expect(target?.engine?.name).toBe('toy');
     expect(target?.platform).toBe('ios');
-    expect(target?.app).toMatchObject({ base: undefined, site: undefined, identity: undefined });
+    expect(target).toMatchObject({ environment: 'test', needs: [] });
+    expect(target).not.toHaveProperty('identity');
   });
 
   it('accepts agent options alongside an executor', () => {

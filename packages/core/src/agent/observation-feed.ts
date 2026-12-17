@@ -111,6 +111,8 @@ export class ObservationFeed {
   private visionDegraded: VisionDegradation | undefined;
   /** True once pixels this feed cleared were handed to the executor as model input. */
   private pixelsSent = false;
+  /** True only when the most recent observation attempt succeeded and passed screen policy. */
+  private evidencePermitted = false;
   /** Whether any semantic observation in this step stopped at a capture or byte limit. */
   private observationTruncated = false;
   /** Whether any screen in this step listed a field marked as taking a one-time code. */
@@ -146,6 +148,11 @@ export class ObservationFeed {
   /** True once a screenshot went to the model in this step; text drawn in it is not in `shownText`. */
   get pixelsShown(): boolean {
     return this.pixelsSent;
+  }
+
+  /** True only when the latest observation succeeded and passed screen policy. */
+  get allowsEvidence(): boolean {
+    return this.evidencePermitted;
   }
 
   /**
@@ -224,7 +231,7 @@ export class ObservationFeed {
       text: observation.text,
       truncated: observation.truncated,
       ...(observation.keyboardVisible === undefined ? {} : { keyboardVisible: observation.keyboardVisible }),
-      ...(options.tree === true ? { tree: projectTree(observation.tree, this.runtime.app.base?.origin) } : {}),
+      ...(options.tree === true ? { tree: projectTree(observation.tree, this.runtime.engine.session.baseUrl?.origin) } : {}),
       ...pixels,
     };
   }
@@ -504,6 +511,8 @@ export class ObservationFeed {
   /** One raw observation capture: retried at the engine, then redacted and bounded. */
   private async capture(pixels: boolean, diagnostic = false): Promise<AgentObservation> {
     this.opening = undefined;
+    // Invalidate before every attempt so a failed or denied read can never reuse an earlier screen's clearance.
+    this.evidencePermitted = false;
     const raw = await retryingObserve({
       capture: () => {
         const operation = this.accounting.operation();
@@ -512,7 +521,7 @@ export class ObservationFeed {
       guard: (cause) => this.accounting.checkpoint(cause),
       signal: this.runtime.engine.signal,
     });
-    checkObservedLocation(raw.location, this.runtime.app.base);
+    checkObservedLocation(raw.location, this.runtime.engine.session.baseUrl, raw.withheld);
     if (raw.kind === 'pixels') {
       this.semanticHistory = false;
       this.newest = undefined;
@@ -523,8 +532,9 @@ export class ObservationFeed {
       redactCut: this.runtime.redactCut,
       maxBytes: this.byteBudget(pixels || raw.kind === 'pixels'),
       pixelsAllowed: this.options.pixelsAllowed,
-      appOrigin: this.runtime.app.base?.origin,
+      appOrigin: this.runtime.engine.session.baseUrl?.origin,
     });
+    this.evidencePermitted = true;
     return prepared;
   }
 

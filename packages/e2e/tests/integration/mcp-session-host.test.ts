@@ -17,7 +17,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
-import { createFakeEngine, FAKE_APP, type FakeEngineBehavior, type FakeEngineHandle } from '../helpers/fake-engine.ts';
+import { createFakeEngine, FAKE_APP_URL, type FakeEngineBehavior, type FakeEngineHandle } from '../helpers/fake-engine.ts';
 import { freePort } from '../helpers/free-port.ts';
 import { gate } from '../helpers/gate.ts';
 import { createProject } from '../helpers/run-project.ts';
@@ -26,7 +26,8 @@ import type { EngineSession } from '../../src/mcp/config.ts';
 import type { HeldTestAttachment } from '../../src/run/step-attachment-wire.ts';
 import type { McpSessionSummary } from '../../src/mcp/usage.ts';
 import type { RecordingMode } from '../../src/types/project.ts';
-import type { TargetApp } from '../../src/types/project.ts';
+import type { Target } from '../../src/types/project.ts';
+import type { ServerOptions } from '../../src/types/services.ts';
 
 const sessionModule = new URL('../../dist/mcp/session.js', import.meta.url).href;
 const { SessionHost } = (await import(sessionModule)) as typeof import('../../src/mcp/session.ts');
@@ -36,6 +37,8 @@ const secretsModule = '@e2e-dev/core/lib/secrets';
 const { credentials, secrets } = (await import(secretsModule)) as typeof import('@e2e-dev/core/lib/secrets');
 const agentModule = '@e2e-dev/core/lib/agent/public';
 const { defineTool } = (await import(agentModule)) as typeof import('@e2e-dev/core/lib/agent/public');
+const serverModule = new URL('../../dist/config/server.js', import.meta.url).href;
+const { server } = (await import(serverModule)) as typeof import('../../src/config/server.ts');
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -64,8 +67,8 @@ describe('SessionHost', { timeout: 60_000 }, () => {
     readonly maxSessions?: number;
     readonly maxSteps?: number;
     readonly video?: RecordingMode;
-    /** The target's app; the fake's own URL by default. */
-    readonly app?: TargetApp;
+    /** The target's own settings beside its engine: the services it needs, and its identity. */
+    readonly target?: Pick<Target, 'needs' | 'identity'>;
     /** Holds every config load until it settles. */
     readonly loaded?: Promise<void>;
     /** Runs while a config file evaluates, as its top-level code would. */
@@ -96,7 +99,7 @@ describe('SessionHost', { timeout: 60_000 }, () => {
         options.evaluate?.(configPath);
         const config = resolveConfig(
           {
-            targets: [{ name: 'kiosk', engine: engine().engine, app: options.app ?? FAKE_APP }],
+            targets: [{ name: 'kiosk', engine: engine().engine, ...options.target }],
             credentials: { admin: { username: 'admin', password: 'kiosk-pw' } },
             ...(options.secrets === undefined ? {} : { secrets: options.secrets }),
             ...(options.services === undefined ? {} : { services: options.services }),
@@ -109,7 +112,7 @@ describe('SessionHost', { timeout: 60_000 }, () => {
       },
       loadEngineConfig: async (session) => {
         options.onEngineSession?.(session);
-        return resolveConfig({ targets: [{ engine: engine().engine, ...(session.app === undefined ? {} : { app: session.app }) }] } as never, { projectRoot: dir, env: {} });
+        return resolveConfig({ targets: [{ engine: engine().engine }] } as never, { projectRoot: dir, env: {} });
       },
       env: {},
       headed: options.headed ?? false,
@@ -132,6 +135,13 @@ describe('SessionHost', { timeout: 60_000 }, () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
+
+  /** Host options for a target that needs one `server()` service named app. */
+  const needsApp = (options: ServerOptions) => {
+    const app = server(options);
+    return { services: { app }, target: { needs: { app } } } as const;
+  };
+
   it('boots the engine headed when asked and headless otherwise', async () => {
     const fake = createFakeEngine();
     const headed = host(() => fake, { headed: true });
@@ -146,9 +156,9 @@ describe('SessionHost', { timeout: 60_000 }, () => {
     expect(fake.stats()).toMatchObject({ opens: 2, closes: 2, disposes: 2 });
   });
 
-  it('opens an app.url through openApp when the handle cannot navigate', async () => {
-    const fake = createFakeEngine({ device: true });
-    const reader = host(() => fake, { app: { url: 'https://example.test/store/' } });
+  it('opens the base URL through openApp when the handle cannot navigate', async () => {
+    const fake = createFakeEngine({ device: true, app: { url: 'https://example.test/store/' } });
+    const reader = host(() => fake);
     try {
       expect(await reader.open({})).toContain('Screen: revision');
       expect(fake.operations.map(({ method }) => method).filter((name) => name === 'restart' || name === 'observe').slice(0, 2)).toEqual(['restart', 'observe']);
@@ -158,7 +168,7 @@ describe('SessionHost', { timeout: 60_000 }, () => {
   });
 
   it('drafts the configured URL on a handle with navigate and no openApp', async () => {
-    const browser = host(engines({ navigateOnly: true }).next, { app: { url: 'https://example.test/store/' } });
+    const browser = host(engines({ navigateOnly: true, app: { url: 'https://example.test/store/' } }).next);
     const id = sessionId(await browser.open({}));
     const draft = await browser.call(id, 'test_lines', {}, { signal: new AbortController().signal });
     expect(draft.content).toEqual([expect.objectContaining({ text: expect.stringContaining('await screen.navigate("/store/");') })]);
@@ -167,18 +177,18 @@ describe('SessionHost', { timeout: 60_000 }, () => {
 
   it('says how the engine opened the pinned app when it logged that, not that it launched it fresh', async () => {
     const fake = createFakeEngine({ device: true, restartLog: 'attached to the copy of Greeter the user already runs (process 42)' });
-    const device = host(() => fake, { app: { bundleId: 'com.example.greeter' } });
+    const device = host(() => fake);
     const text = await device.open({});
-    expect(text).toContain('App: com.example.greeter; attached to the copy of Greeter the user already runs (process 42).\n');
+    expect(text).toContain('App: the app engine fake launches; attached to the copy of Greeter the user already runs (process 42).\n');
     expect(text).not.toContain('launched fresh');
     await device.close('done');
   });
 
   it("launches a device target's pinned app before the first observation", async () => {
     const fake = createFakeEngine({ device: true, scene: () => [{ id: 'greet', role: 'button', name: 'Greet' }] });
-    const device = host(() => fake, { app: { bundleId: 'com.example.greeter' } });
+    const device = host(() => fake);
     const text = await device.open({});
-    expect(text).toContain('App: com.example.greeter, launched fresh.');
+    expect(text).toContain('App: the app engine fake launches, launched fresh.');
     expect(text).toMatch(/\n\nScreen: revision \S+, path \/, \d+ nodes, not listed\..*$/);
     const methods = fake.operations.map((operation) => operation.method);
     expect(methods.indexOf('restart')).toBeGreaterThan(-1);
@@ -186,9 +196,9 @@ describe('SessionHost', { timeout: 60_000 }, () => {
     await device.close('done');
   });
 
-  it("opens a path on a device target through its app.linkBase, after the pinned app launched", async () => {
-    const fake = createFakeEngine({ device: true, links: true, scene: () => [{ id: 'greet', role: 'button', name: 'Greet' }] });
-    const device = host(() => fake, { app: { bundleId: 'com.example.greeter', linkBase: 'greeter://' } });
+  it("opens a path on a device target through its linkBase, after the pinned app launched", async () => {
+    const fake = createFakeEngine({ device: true, links: true, app: { linkBase: 'greeter://' }, scene: () => [{ id: 'greet', role: 'button', name: 'Greet' }] });
+    const device = host(() => fake);
     const text = await device.open({ path: '/orders/42' });
     expect(text).toContain('Session ');
     const methods = fake.operations.map((operation) => operation.method);
@@ -197,13 +207,13 @@ describe('SessionHost', { timeout: 60_000 }, () => {
     await device.close('done');
   });
 
-  it('refuses a path on a device target with neither app.url nor app.linkBase, and tears the attempt down', async () => {
+  it('refuses a path on a device target with neither a base URL nor a linkBase, and tears the attempt down', async () => {
     const fake = createFakeEngine({ device: true, links: true, scene: () => [{ id: 'greet', role: 'button', name: 'Greet' }] });
-    const device = host(() => fake, { app: { bundleId: 'com.example.greeter' } });
+    const device = host(() => fake);
     await expect(device.open({ path: '/orders/42' })).rejects.toMatchObject({ code: 'APP_URL_REQUIRED' });
     expect(fake.stats()).toMatchObject({ opens: 1, closes: 1, disposes: 1 });
     // The host is ready for the next session.
-    expect(await device.open({})).toContain('App: com.example.greeter, launched fresh.');
+    expect(await device.open({})).toContain('App: the app engine fake launches, launched fresh.');
     await device.close('done');
   });
 
@@ -411,10 +421,10 @@ describe('SessionHost', { timeout: 60_000 }, () => {
   it('opens sessions on a named engine without a config file, apart from sessions on one', async () => {
     const asked: EngineSession[] = [];
     const bare = host(engines().next, { maxSessions: 3, onEngineSession: (session) => asked.push(session) });
-    const text = await bare.open({ engine: { package: '@acme/kiosk', options: { lane: 2 } }, app: FAKE_APP });
+    const text = await bare.open({ engine: { package: '@acme/kiosk', options: { lane: 2 } } });
     expect(text).toContain('), headless; no config file: one target on @acme/kiosk, every other setting at its default.');
-    expect(text).toContain(`App: ${FAKE_APP.url}/`);
-    expect(asked).toEqual([{ package: '@acme/kiosk', options: { lane: 2 }, app: FAKE_APP }]);
+    expect(text).toContain(`App: ${FAKE_APP_URL}/`);
+    expect(asked).toEqual([{ package: '@acme/kiosk', options: { lane: 2 } }]);
     // Engine sessions hold no secrets, so a second one opens beside the first; a config's session does not.
     const second = sessionId(await bare.open({ engine: '@acme/other' }));
     await expect(bare.open({})).rejects.toMatchObject({ code: 'CONFIG_IN_USE', message: expect.stringContaining('is open on engine defaults, with no config file;') });
@@ -427,7 +437,6 @@ describe('SessionHost', { timeout: 60_000 }, () => {
     [{ engine: '@acme/kiosk', target: 'kiosk' }, 'target names part of a config file'],
     [{ engine: '@acme/kiosk', config: 'e2e.config.ts' }, 'config names part of a config file'],
     [{ engine: '@acme/kiosk', test: 'tests/a.e2e.ts' }, 'test names part of a config file'],
-    [{ app: FAKE_APP }, 'app describes the session engine opens'],
   ])('refuses %j before anything loads', async (args, message) => {
     const fake = createFakeEngine();
     await expect(host(() => fake).open(args)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT', message: expect.stringContaining(message) });
@@ -453,11 +462,11 @@ describe('SessionHost', { timeout: 60_000 }, () => {
     await mixed.close('done');
   });
 
-  it('starts one app process for sessions on the same command and stops it after the last one closes', async () => {
+  it('starts one server for sessions that need it and stops it after the last one closes', async () => {
     const port = await freePort();
     const url = `http://127.0.0.1:${port}`;
     writeStartupScripts(dir);
-    const shared = host(engines().next, { maxSessions: 3, app: { url, command: { executable: process.execPath, args: ['server.cjs', String(port)] } } });
+    const shared = host(engines().next, { maxSessions: 3, ...needsApp({ executable: process.execPath, args: ['server.cjs', String(port)], port }) });
     const [first, second] = (await Promise.all([shared.open({}), shared.open({})])).map(sessionId) as [string, string];
     expect(startupLog(dir)).toBe('app\n');
     await shared.close('done', first);
@@ -466,21 +475,22 @@ describe('SessionHost', { timeout: 60_000 }, () => {
     await expect(fetch(url)).rejects.toThrow();
   });
 
-  it('names the app command it started and the port it assigned, without args or env values', async () => {
+  it('names the server it started, without args or env values', async () => {
     writeStartupScripts(dir);
-    const command = {
+    const port = await freePort();
+    const started = host(engines().next, needsApp({
       executable: process.execPath,
-      args: ['server.cjs', '{port}', '--token=arg-secret-5678'],
+      args: ['server.cjs', String(port), '--token=arg-secret-5678'],
       env: { DATABASE_URL: 'postgres://app:db-pass-1234@127.0.0.1:55432/app' },
       inheritEnv: ['STRIPE_*'],
       log: 'app log.txt',
-    };
-    const started = host(engines().next, { app: { url: 'http://127.0.0.1:0', readyUrl: 'http://127.0.0.1:{port}/health?token=query-secret-42', command } });
+      port,
+      readyUrl: `http://127.0.0.1:${port}/health?token=query-secret-42`,
+    }));
     const text = await started.open({});
-    const port = /App: http:\/\/127\.0\.0\.1:(\d+)\/ \(port \1, assigned for the declared port 0\)\./.exec(text)?.[1];
-    expect(port, text).toBeDefined();
+    expect(text).toContain(`App: ${FAKE_APP_URL}/.`);
     expect(text).toContain(
-      `Process: app.command ${JSON.stringify(process.execPath)} (ready at http://127.0.0.1:${port}/health; env DATABASE_URL; inherits STRIPE_*; log app log.txt). e2e starts no other app process for this session;`,
+      `Services: app, server ${JSON.stringify(process.execPath)} (at http://127.0.0.1:${port}/; env DATABASE_URL; inherits STRIPE_*; log app log.txt). Every session open on this config file that uses one of them shares it.`,
     );
     expect(text).not.toContain('db-pass-1234');
     expect(text).not.toContain('arg-secret-5678');
@@ -488,16 +498,16 @@ describe('SessionHost', { timeout: 60_000 }, () => {
     await started.close('done');
 
     const external = host(engines().next);
-    expect(await external.open({})).toContain('Process: none; the target declares no app.command, so the app runs outside e2e.');
+    expect(await external.open({})).toContain('Services: none; the app and anything it calls run outside e2e.');
     await external.close('done');
   });
 
   it('names an env function as one, without listing its variables', async () => {
     writeStartupScripts(dir);
-    const command = { executable: process.execPath, args: ['server.cjs', '{port}'], env: () => ({ DATABASE_URL: 'postgres://app:db-pass-1234@127.0.0.1:55432/app' }) };
-    const started = host(engines().next, { app: { url: 'http://127.0.0.1:0', command } });
+    const port = await freePort();
+    const started = host(engines().next, needsApp({ executable: process.execPath, args: ['server.cjs', String(port)], port, env: () => ({ DATABASE_URL: 'postgres://app:db-pass-1234@127.0.0.1:55432/app' }) }));
     const text = await started.open({});
-    expect(text).toMatch(/Process: app\.command \S+ \(ready at [^;)]+; env from a function\)/);
+    expect(text).toMatch(/Services: app, server \S+ \(at [^;)]+; env from a function\)/);
     expect(text).not.toContain('DATABASE_URL');
     await started.close('done');
   });
@@ -522,13 +532,13 @@ describe('SessionHost', { timeout: 60_000 }, () => {
     expect(fakes.made.map((fake) => fake.stats())).toEqual([expect.objectContaining({ opens: 0 })]);
   });
 
-  it('stops the app command a hung start left running when the request is cancelled', async () => {
+  it('stops the server a hung start left running when the request is cancelled', async () => {
     const port = await freePort();
     const url = `http://127.0.0.1:${port}`;
     writeStartupScripts(dir);
     // The server answers, but the readiness probe never does: the start hangs with the process up.
     const cancelling = host(engines().next, {
-      app: { url, readyUrl: 'http://127.0.0.1:1/', command: { executable: process.execPath, args: ['server.cjs', String(port)], startupTimeout: 600_000 } },
+      ...needsApp({ executable: process.execPath, args: ['server.cjs', String(port)], port, readyUrl: 'http://127.0.0.1:1/', startupTimeout: 600_000 }),
     });
     const request = new AbortController();
     const opening = cancelling.open({}, request.signal);
@@ -594,7 +604,7 @@ describe('SessionHost', { timeout: 60_000 }, () => {
   it('opens a session on an engine instance a launch() host in the process drives, each on a worker scope of its own', async () => {
     const fake = createFakeEngine();
     const { launch } = await import('@e2e-dev/core');
-    const owner = await launch(fake.engine, { app: FAKE_APP, cwd: dir });
+    const owner = await launch(fake.engine, { cwd: dir });
     const shared = host(() => fake);
     try {
       expect(await shared.open({})).toContain('\n\nScreen: revision ');
@@ -855,7 +865,7 @@ test('runs on its own attempt', async () => {
     const shared = globalThis as unknown as { nestedSuite?: unknown };
     shared.nestedSuite = {
       cwd: nested.dir,
-      config: { targets: [{ name: 'fake', engine: createFakeEngine({ platform: 'test' }).engine, app: FAKE_APP }], assertionTimeout: 150 },
+      config: { targets: [{ name: 'fake', engine: createFakeEngine({ platform: 'test' }).engine }], assertionTimeout: 150 },
     };
     const coded = host(engines().next);
     try {
@@ -964,7 +974,7 @@ test('runs on its own attempt', async () => {
     expect(summaries[0]).toMatchObject({ toolCalls: new Map([['tap', 1]]), failedCalls: 1 });
   });
 
-  it('logs a warning with recent output when a shared app command exits and restarts it for the next session', async () => {
+  it('logs a warning with recent output when a shared server exits and restarts it for the next session', async () => {
     writeStartupScripts(dir);
     writeFileSync(path.join(dir, 'crashing.cjs'), `
 const fs = require('node:fs');
@@ -977,16 +987,15 @@ setInterval(() => {
 require('./server.cjs');
 `);
     const port = await freePort();
-    const url = `http://127.0.0.1:${port}`;
     const shared = host(engines().next, {
       maxSessions: 2,
-      app: { url, command: { executable: process.execPath, args: ['crashing.cjs', String(port)], log: 'app.log' } },
+      ...needsApp({ executable: process.execPath, args: ['crashing.cjs', String(port)], port, log: 'app.log' }),
     });
     const first = sessionId(await shared.open({}));
     try {
       writeFileSync(path.join(dir, 'crash'), '');
       await expect.poll(
-        () => logs.find((entry) => entry.startsWith('warning: app:') && entry.includes('exited with code 1 after becoming ready')),
+        () => logs.find((entry) => entry.startsWith('warning: service: service "app" exited with code 1 after becoming ready')),
         { timeout: 5_000 },
       ).toContain('fatal: boom from shared app');
       rmSync(path.join(dir, 'crash'));
@@ -1031,8 +1040,8 @@ require('./server.cjs');
       await redirected.close('done', redirId);
     }
 
-    // Without app.url, configuration refusals (APP_URL_REQUIRED) must redact whitespace-padded, spaced, and userinfo paths too.
-    const noBase = host(engines().next, { app: {} });
+    // Without a base URL, configuration refusals (APP_URL_REQUIRED) must redact whitespace-padded, spaced, and userinfo paths too.
+    const noBase = host(engines({ app: {} }).next);
     for (const badPath of [' /reset?token=secret999#frag ', '/cb?q=a b&token=secret999', ' /user:secret999@sso.test/cb?code=xyz ']) {
       const refusal = await noBase.open({ path: badPath }).then(() => undefined, (cause: unknown) => cause as Error);
       expect(refusal).toMatchObject({ code: 'APP_URL_REQUIRED' });

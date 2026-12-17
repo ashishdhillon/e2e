@@ -45,7 +45,7 @@ Read `APP_URL` to test a deployment. Without it, this config starts your
 local app. Adapt the command and port:
 
 ```ts title="e2e.config.ts"
-import type { E2EConfig } from 'e2e';
+import { server, type E2EConfig } from 'e2e';
 import { web } from '@e2e-dev/web';
 import { gateway } from 'ai';
 
@@ -54,19 +54,18 @@ const bypassSecret = process.env.VERCEL_AUTOMATION_BYPASS_SECRET;
 
 export default {
   agents: { default: { model: gateway('openai/gpt-6-luna-fast') } },
+  // Without a preview URL, the runner starts the dev server.
+  services: {
+    app: server({ executable: 'npm', args: ['run', 'dev'], port: 3000, host: 'localhost', reuseExisting: true, autoStart: false }),
+  },
   targets: [
     {
-      engine: web(bypassSecret ? { headers: { 'x-vercel-protection-bypass': bypassSecret } } : {}),
-      app: {
-        identity: 'my-app',
-        environment: process.env.DEPLOYMENT_ENVIRONMENT === 'production' ? 'production' : 'test',
-        ...(appUrl
-          ? { url: appUrl }
-          : {
-              url: 'http://localhost:3000',
-              command: { executable: 'npm', args: ['run', 'dev'], reuseExisting: true },
-            }),
-      },
+      engine: web({
+        app: appUrl ? { url: appUrl } : { service: 'app' },
+        ...(bypassSecret ? { headers: { 'x-vercel-protection-bypass': bypassSecret } } : {}),
+      }),
+      identity: 'my-app',
+      environment: process.env.DEPLOYMENT_ENVIRONMENT === 'production' ? 'production' : 'test',
     },
   ],
 } satisfies E2EConfig;
@@ -182,7 +181,7 @@ Keep the status name in Vercel and the workflow identical. See
 ## Reuse agent recordings
 
 Commit [`.e2e/cache`](/cache#commit-the-replay-cache) to replay recorded
-`agent.act` steps in CI. The config's fixed `app.identity` and `test`
+`agent.act` steps in CI. The target's fixed `identity` and `test`
 environment let local and preview runs share recordings across URLs.
 Production uses its own cache entries because its environment differs.
 

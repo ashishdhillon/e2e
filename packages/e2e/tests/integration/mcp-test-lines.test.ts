@@ -26,7 +26,7 @@ const CONFIG = `import type { E2EConfig } from 'e2e';
 import { web } from '@e2e-dev/web';
 
 export default {
-  targets: [{ name: 'web', engine: web(), app: { url: process.env.APP_URL! } }],
+  targets: [{ name: 'web', engine: web({ app: { url: process.env.APP_URL! } }) }],
   credentials: { admin: { username: ${JSON.stringify(USERNAME)}, password: ${JSON.stringify(PASSWORD)} } },
 } satisfies E2EConfig;
 `;
@@ -81,7 +81,7 @@ describe('e2e mcp test lines', { timeout: 120_000 }, () => {
     project = createProject({
       'e2e.config.ts': CONFIG,
       'fixtures/report.txt': 'A test attachment',
-      'file.config.ts': "import { web } from '@e2e-dev/web';\n\nexport default { targets: [{ name: 'web', engine: web(), app: { url: new URL('./site/index.html', import.meta.url).href } }] };\n",
+      'file.config.ts': "import { web } from '@e2e-dev/web';\n\nexport default { targets: [{ name: 'web', engine: web({ app: { url: new URL('./site/index.html', import.meta.url).href } }) }] };\n",
       'site/index.html': '<!doctype html><title>Report</title><h1>Report</h1>',
     });
     const transport = new StdioClientTransport({

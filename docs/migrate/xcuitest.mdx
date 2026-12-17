@@ -41,10 +41,10 @@ For a migration that spans several sessions, install the [`e2e` skill](/migrate#
 | XCUITest / Xcode | e2e |
 | --- | --- |
 | UI Testing Bundle target (`*UITests.swift`) | `e2e/` folder with `tests/**/*.e2e.ts` |
-| `PRODUCT_BUNDLE_IDENTIFIER` | `app: { bundleId }` on the target |
+| `PRODUCT_BUNDLE_IDENTIFIER` | `mobile({ app: { bundleId } })` |
 | DerivedData `.app` build product | `app: { appPath }`, installed with `xcrun simctl install` or `app.install()` |
 | `-destination 'platform=iOS Simulator,name=iPhone 17'` | `mobile({ platform: 'ios', device: 'iPhone 17' })` |
-| `app.launchArguments` | `app.launchArguments` on the target: a list of strings for `ProcessInfo.processInfo.arguments`, or an object for `UserDefaults` arguments |
+| `app.launchArguments` | `app.launchArguments` in `mobile()`: a list of strings for `ProcessInfo.processInfo.arguments`, or an object for `UserDefaults` arguments |
 | Test Plan parallel execution (simulator clones) | `workers` with a `device: ['iPhone 17', 'iPhone 17 Pro']` pool |
 | Test Plan repetitions (retry on failure) | `retries` in `e2e.config.ts`, or `{ retries }` on a test |
 | Scheme Test pre-actions and post-actions | [Services](/services), or run setup scripts before `e2e run` |
@@ -57,13 +57,16 @@ export default {
   targets: [
     {
       name: 'ios',
-      engine: mobile({ platform: 'ios', device: 'iPhone 17' }),
-      app: {
-        bundleId: 'com.example.app',
-        appPath: '../build/Build/Products/Debug-iphonesimulator/MyApp.app',
-        launchArguments: ['-uitesting', '-mockServer', 'http://localhost:9001'],
-        permissions: { camera: 'grant', location: 'grant' },
-      },
+      engine: mobile({
+        platform: 'ios',
+        device: 'iPhone 17',
+        app: {
+          bundleId: 'com.example.app',
+          appPath: '../build/Build/Products/Debug-iphonesimulator/MyApp.app',
+          launchArguments: ['-uitesting', '-mockServer', 'http://localhost:9001'],
+          permissions: { camera: 'grant', location: 'grant' },
+        },
+      }),
     },
   ],
   workers: 1,

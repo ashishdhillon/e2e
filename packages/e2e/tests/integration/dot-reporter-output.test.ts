@@ -25,10 +25,10 @@ function runReporters(reporters: readonly BuiltinReporter[], outputAtEnd = '', o
 } = {}) {
   const project = createProject({
     'e2e.config.ts': `import type { E2EConfig } from 'e2e';
-import { createFakeEngine, FAKE_APP } from '../../helpers/fake-engine.ts';
+import { createFakeEngine } from '../../helpers/fake-engine.ts';
 export default {
   tests: 'tests/**/*.e2e.ts',
-  targets: [{ name: 'fake', engine: createFakeEngine({}).engine, app: FAKE_APP }],
+  targets: [{ name: 'fake', engine: createFakeEngine({}).engine }],
   workers: 1,
   cache: 'off',
   reporters: [

@@ -4,7 +4,6 @@ import path from 'node:path';
 import { discoverConfig, loadConfigModule, missingConfigError } from '../config/load.ts';
 import { resolveConfig, type ResolvedRunConfig } from '../config/resolve-run.ts';
 import { ConfigurationError } from '@e2e-dev/core/lib/internal/errors';
-import type { TargetApp } from '../types/project.ts';
 import { loadEngine, type EngineLookup, type FactoryRef } from './default-engine.ts';
 
 export interface ProjectOptions {
@@ -22,26 +21,18 @@ export function locateProjectConfig(options: ProjectOptions): string {
   if (configPath === undefined) {
     throw missingConfigError(
       options.cwd,
-      'pass engine to open_session to open a session without one: {engine: "@e2e-dev/web", app: {url: "<app URL>"}}, or {engine: {package: "@e2e-dev/mobile", options: {platform: "ios"}}, app: {bundleId: "<app>"}}',
+      'pass engine to open_session to open a session without one: {engine: {package: "@e2e-dev/web", options: {app: {url: "<app URL>"}}}}, or {engine: {package: "@e2e-dev/mobile", options: {platform: "ios", app: {bundleId: "<app>"}}}}',
     );
   }
   return configPath;
 }
 
-/** What `open_session` names to open a session where the project has no config file: the engine's factory call, and the app. */
-export interface EngineSession extends FactoryRef {
-  /**
-   * The target's app, as the call wrote it: any key of a config target's
-   * `app`. Unchecked here: `resolveConfig` checks it field by field, as it
-   * does a config file's.
-   */
-  readonly app?: Readonly<Record<string, unknown>> | undefined;
-}
+/** What `open_session` names to open a session where the project has no config file: the engine's factory call, its options holding the app. */
+export type EngineSession = FactoryRef;
 
 /**
  * The config of a session opened with `engine`: one target on that engine
- * package, with the app the call names and every other setting at its
- * default. The project root is `cwd`. Refused where a config file exists,
+ * package, with every other setting at its default. The project root is `cwd`. Refused where a config file exists,
  * since that file is what a session on the project loads.
  */
 export async function loadEngineConfig(
@@ -57,7 +48,7 @@ export async function loadEngineConfig(
   }
   const engine = await loadEngine(session, { cwd: options.cwd, enginesDir: options.enginesDir });
   return resolveConfig(
-    { targets: [{ engine, ...(session.app === undefined ? {} : { app: session.app as TargetApp }) }] },
+    { targets: [{ engine }] },
     { projectRoot: path.resolve(options.cwd), env: options.env },
   );
 }

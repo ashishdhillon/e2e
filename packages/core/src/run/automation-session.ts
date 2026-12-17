@@ -8,7 +8,7 @@ import { uuidv7 } from '../internal/ids.ts';
 import { Deadline, MAX_TIMER_MS, withTimeout } from '../internal/time.ts';
 import type { SecretLedger } from '../internal/redact.ts';
 import { AttemptBudget } from './budget.ts';
-import type { EngineHost, RestoredState, SessionPlan } from './engine-host.ts';
+import type { EngineHost, SessionPlan } from './engine-host.ts';
 import { createClient, preloadAgentIfNeeded, type ArtifactSink, type Client, type ClientEnvironment } from './client.ts';
 import { routeDownloads } from './downloads.ts';
 import { processSecrets, redactForSession, sessionLedger } from './secrecy.ts';
@@ -40,7 +40,7 @@ interface SessionOptions {
   output(options: SessionOutputOptions): SessionOutput;
   readonly models?: ModelAdapters;
   /** Bind replay only after the engine has accepted the launch. */
-  createCache?(): ClientEnvironment['cache'];
+  createCache?(session: TargetSession): ClientEnvironment['cache'];
   readonly agentContext?: string | undefined;
   /** An opened handle can leave a video even if client construction fails. */
   onSessionOpen?(): void;
@@ -57,8 +57,8 @@ interface SessionOptions {
   };
   /** Classifies and redacts the errors the session's operations throw; see `StepRecorderOptions.redactThrown`. */
   readonly redactThrown?: boolean;
-  /** A state an earlier session captured, restored at launch. */
-  readonly state?: RestoredState | undefined;
+  /** A state an earlier session captured, or a deferred loader resolved after the handle opens. */
+  readonly state?: SessionPlan['session'];
   /** The video this session records; absent records none. Kept always: a session's close records it as passed. */
   readonly video?: SessionPlan['video'] | undefined;
 }
@@ -163,7 +163,7 @@ export async function launchSession(
   let environment: ClientEnvironment;
   let acquired: Client;
   try {
-    const cache = options.createCache?.();
+    const cache = options.createCache?.(opened);
     environment = {
       config, target, session: opened, steps, runId, attemptId, attempt, artifacts,
       priorSteps: () => steps.completed(), agent: options.agent, budget, agentContext: options.agentContext,

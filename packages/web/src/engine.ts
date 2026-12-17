@@ -9,7 +9,7 @@
 import type { BrowserContext, Page } from 'playwright-core';
 import { ConfigurationError, rejectUnknownKeys, type Engine } from '@e2e-dev/core/engine';
 import { chromiumEngine } from './chromium/engine.ts';
-import { defineWebEngine } from './definition.ts';
+import { defineWebEngine, validateWebApp, type ValidatedWebApp } from './definition.ts';
 import type { WebExtension } from './fixtures.ts';
 import { isPlainObject, validateContextOptions, validatePixelSize, type WebLaunchOptions, type WebOptions } from './options.ts';
 import { asBrowserProvider, type BrowserProvider, type WebResource } from './provider.ts';
@@ -62,30 +62,41 @@ function boundSurface(value: unknown): PlaywrightSurface | undefined {
  * dependencies, and TypeScript cannot write that path in a declaration.
  */
 export interface WebEngine extends Engine<WebResource, 'web', WebExtension, WebLaunchOptions> {}
+/** A `web()` engine configured with `app: { service }`: `service` is required so `defineConfig` distinguishes it from a broadly-typed `WebEngine`. */
+export interface WebServedEngine<ServiceName extends string = string> extends WebEngine {
+  readonly service: ServiceName;
+}
 
 /**
  * Creates a browser engine with a fresh browser context per launch:
  * Chromium driven over the DevTools protocol, Firefox and WebKit through
  * Playwright.
  */
-export function web(options: WebOptions = {}): WebEngine {
+export function web<const Options extends WebOptions<string>>(
+  options: Options,
+): [Options['app']] extends [{ readonly service: infer ServiceName extends string }]
+  ? WebServedEngine<ServiceName>
+  : WebEngine;
+export function web(options: WebOptions<string>): WebEngine {
   const settings = resolveWebSettings(options);
+  const app = validateWebApp(options, settings);
   switch (settings.browserName) {
     case 'chromium':
-      return chromiumEngine(settings);
+      return chromiumEngine(settings, app);
     case 'firefox':
     case 'webkit':
-      return playwrightEngine(settings);
+      return playwrightEngine(settings, app);
   }
 }
 
 /** The Playwright engine for resolved settings, which drives Firefox and WebKit. */
-function playwrightEngine(settings: WebSettings): WebEngine {
-  return defineWebEngine(settings, (startOptions) => WebWorker.start(settings, startOptions));
+function playwrightEngine(settings: WebSettings, app: ValidatedWebApp): WebEngine {
+  return defineWebEngine(settings, app, (startOptions, resolved) => WebWorker.start(settings, startOptions, resolved));
 }
 
 /** Checks every `web()` option at config load and resolves the settings each engine runs with. */
-function resolveWebSettings(options: WebOptions): WebSettings {
+function resolveWebSettings(options: WebOptions<string>): WebSettings {
+  if (!isRecord(options)) throw new ConfigurationError('INVALID_CONFIG', 'web() needs app.url or app.service');
   if ('allowedOrigins' in options) {
     throw new ConfigurationError(
       'INVALID_CONFIG',
@@ -101,7 +112,7 @@ function resolveWebSettings(options: WebOptions): WebSettings {
   if ('basicAuth' in options) {
     throw new ConfigurationError(
       'INVALID_CONFIG',
-      "web({ basicAuth }) moved to the target's app: app: { url, basicAuth: { username, password } }",
+      "use web({ app: { url, basicAuth: { username, password } } })",
     );
   }
   rejectUnknownKeys('web()', options, WEB_OPTION_KEYS);
@@ -136,6 +147,7 @@ function resolveWebSettings(options: WebOptions): WebSettings {
 
 /** Every option `web()` takes, kept equal to `WebOptions` by the compiler. */
 const WEB_OPTION_KEYS: readonly string[] = Object.keys({
+  app: true,
   browser: true,
   dedicatedProcess: true,
   chromiumSandbox: true,
@@ -216,7 +228,7 @@ function validateHeaders(headers: unknown): void {
 /**
  * Refuses a list of credential origins that is not an array, and any entry
  * that is not an exact `http:` or `https:` origin, naming the entry. Whether
- * there is anything to send them is the app's to say (`validateApp`).
+ * there is anything to send them is the app's to say (`validateWebApp`).
  */
 function validateCredentialOrigins(credentialOrigins: unknown): void {
   if (!Array.isArray(credentialOrigins)) {
@@ -249,7 +261,7 @@ function validateUserAgent(userAgent: unknown, headers: Readonly<Record<string, 
  * `webMcp` changes how the browser is launched, so it needs a browser the
  * engine launches, and one that has WebMCP: WebKit does not.
  */
-function validateWebMcp(options: WebOptions, provider: BrowserProvider | undefined): void {
+function validateWebMcp(options: WebOptions<string>, provider: BrowserProvider | undefined): void {
   if (typeof options.webMcp !== 'boolean') {
     throw new ConfigurationError('INVALID_CONFIG', `web({ webMcp }) must be true or false, got ${JSON.stringify(options.webMcp)}`);
   }
@@ -271,7 +283,7 @@ function validateWebMcp(options: WebOptions, provider: BrowserProvider | undefin
  * rather than at the first page. A persistent context takes these too: they
  * are set on each page, not only on a context the engine creates.
  */
-function validateMedia(options: WebOptions): void {
+function validateMedia(options: WebOptions<string>): void {
   for (const key of MEDIA_KEYS) {
     const problem = mediaProblem((name) => `web({ ${name} })`, key, options[key]);
     if (problem !== undefined) throw new ConfigurationError('INVALID_CONFIG', problem);
@@ -296,7 +308,7 @@ function resolveBrowser(browser: unknown): BrowserProvider | undefined {
 }
 
 /** `web({ deviceScaleFactor })`: a number above 0, beside a viewport size the browser can scale. */
-function validateDeviceScaleFactor(options: WebOptions): void {
+function validateDeviceScaleFactor(options: WebOptions<string>): void {
   const factor: unknown = options.deviceScaleFactor;
   if (typeof factor !== 'number' || !Number.isFinite(factor) || factor <= 0) {
     throw new ConfigurationError('INVALID_CONFIG', 'web({ deviceScaleFactor }) must be a number above 0');

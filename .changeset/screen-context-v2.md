@@ -43,7 +43,7 @@ Reports use the new method names. Electron and desktop reject `screen.navigate()
 After `launch()`, open the app with `context.app.open()` or navigate on its screen.
 
 ```diff
-  await using context = await launch(web(), { app: { url } });
+  await using context = await launch(web({ app: { url } }));
 - await context.app.open('/login');
 + await context.screen.navigate('/login');
 ```

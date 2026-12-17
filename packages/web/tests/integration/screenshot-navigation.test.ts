@@ -12,7 +12,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { webkit, type Page } from 'playwright-core';
 import { missingBrowserLibraries } from '../../src/install.ts';
 import { blobBytes, decodePng } from '../helpers/png.ts';
-import { appAt, call, openHandle, startWorker, type OpenedHandle, type AnySurface, type AnyWorker, playwrightOf } from '../helpers/harness.ts';
+import { call, openHandle, startWorker, type OpenedHandle, type AnySurface, type AnyWorker, playwrightOf } from '../helpers/harness.ts';
 
 let hasWebKit = existsSync(webkit.executablePath());
 if (hasWebKit && process.platform === 'linux') {
@@ -69,7 +69,7 @@ async function expectMaskedShot(surface: AnySurface): Promise<void> {
 }
 
 it('captures each screenshot, masked, while the page hops between documents', async () => {
-  const { worker } = await startWorker({ viewport }, { app: appAt(`${origin}/`) });
+  const { worker } = await startWorker({ app: { url: `${origin}/` }, viewport });
   try {
     const { handle } = await openHandle(worker);
     await handle.navigate({ url: `${origin}/hop?n=0` }, operation());
@@ -86,7 +86,7 @@ describe.runIf(hasWebKit)('Playwright screenshot retries during navigation', () 
   let page: Page;
 
   beforeAll(async () => {
-    ({ worker } = await startWorker({ browser: 'webkit', viewport }, { app: appAt(`${origin}/`) }));
+    ({ worker } = await startWorker({ browser: 'webkit', app: { url: `${origin}/` }, viewport }));
   });
 
   beforeEach(async () => {

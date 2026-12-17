@@ -8,7 +8,7 @@
 export { launch, prepare, type LaunchOptions, type PrepareOptions, type PreparedEngine } from './launch.ts';
 export { secrets } from '../secrets.ts';
 export type { AgentConfig, AgentsConfig } from '../types/agent-config.ts';
-export type { AppConfig, Secrets, SecretsConfig } from '../types.ts';
+export type { Secrets, SecretsConfig } from '../types.ts';
 export { ConfigurationError, isE2EError, type ErrorCategory, type ErrorDetails } from '../internal/errors.ts';
 export type { Engine } from '../engine/index.ts';
 export type { Context, ContextStorage, ContextOptions, WindowContext } from '../types/context.ts';

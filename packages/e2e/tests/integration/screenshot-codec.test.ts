@@ -10,7 +10,7 @@ import { registerHooks } from 'node:module';
 import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import type { E2EConfig } from '../../src/index.ts';
-import { createFakeEngine, FAKE_APP, FAKE_APP_URL } from '../helpers/fake-engine.ts';
+import { createFakeEngine, FAKE_APP_URL } from '../helpers/fake-engine.ts';
 import { runProject, type RunOutcome } from '../helpers/run-project.ts';
 import { PNG_1X1 } from '../helpers/snapshot.ts';
 
@@ -38,7 +38,7 @@ const STORED = `${SNAPSHOTS}/home-fake-${process.platform}.png`;
 function config(): E2EConfig {
   const pixels = { data: PNG_1X1.subarray(0, 33), mediaType: 'image/png', scale: 1 } as const;
   const fake = createFakeEngine({ pixels: () => ({ pixels }), platform: 'web' });
-  return { targets: [{ name: 'fake', engine: fake.engine, app: FAKE_APP }] } as E2EConfig;
+  return { targets: [{ name: 'fake', engine: fake.engine }] } as E2EConfig;
 }
 
 function attemptError(outcome: RunOutcome) {

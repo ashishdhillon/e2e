@@ -15,5 +15,5 @@ export default {
   ...base,
   projectId: 'dev.e2e.desktop-testbed-windows',
   tests: 'tests-windows/**/*.e2e.ts',
-  targets: [{ name: 'windows', engine: desktop(), app: { appPath: 'build/SignInForm.exe' } }],
+  targets: [{ name: 'windows', engine: desktop({ app: { appPath: 'build/SignInForm.exe' } }) }],
 } satisfies E2EConfig;

@@ -1,78 +1,131 @@
-/** The app under test is the target's: `web()` checks the target's `app` for what a browser needs. */
-
+import { secrets } from '@e2e-dev/core';
 import { describe, expect, it } from 'vitest';
-import { web } from '../../src/index.ts';
+import { web, type WebAppOptions } from '../../src/index.ts';
+import { startWorker } from '../helpers/harness.ts';
 import { grantedPermissions, grantPermissions } from '../../src/permissions.ts';
 
 describe('web() and the target app', () => {
-  it('needs app.url on the target, and refuses the fields of an installed device app', () => {
-    const { validate } = web();
-    expect(() => validate!({ url: 'http://localhost:3000' }, {})).not.toThrow();
-    expect(() => validate!({}, {})).toThrowError(
+  it('needs a destination on the target, and refuses the fields of an installed device app', () => {
+    expect(() => web({ app: { url: 'http://localhost:3000' } })).not.toThrow();
+    // @ts-expect-error JavaScript callers can omit the options.
+    expect(() => web()).toThrowError(
       expect.objectContaining({ code: 'INVALID_CONFIG', message: expect.stringContaining('needs app.url') }),
     );
     for (const key of ['bundleId', 'appPath', 'launchArguments', 'linkBase'] as const) {
-      expect(() => validate!({ url: 'http://localhost:3000', [key]: key === 'launchArguments' ? ['-x'] : 'x' }, {})).toThrowError(
+      expect(() => web({ app: { url: 'http://localhost:3000', [key]: key === 'launchArguments' ? ['-x'] : 'x' } })).toThrowError(
         expect.objectContaining({ message: `declares app.${key}, which describes an installed device app; a web() target opens app.url` }),
       );
     }
   });
 
-  it('takes the app fields core reads and its permissions, and refuses any other', () => {
-    const { validate } = web();
-    const app = { url: 'http://localhost:3000', basicAuth: { username: 'user', password: '<withheld>' }, identity: 'shop', environment: 'staging', permissions: 'all' };
-    expect(() => validate!(app, {})).not.toThrow();
-    expect(() => validate!({ url: 'http://localhost:3000', permisions: 'all' }, {})).toThrowError(
+  it('identifies a fixed app by its normalized URL and a service by name', () => {
+    expect(web({ app: { url: 'https://SHOP.test:443/a/../store' } }).appIdentity).toBe('https://shop.test/store');
+    expect(web({ app: { url: 'file:///tmp/site/index.html' } }).appIdentity).toBeUndefined();
+    expect(web({ app: { service: 'frontend' } })).toMatchObject({ service: 'frontend', appIdentity: 'service:frontend' });
+  });
+
+  it.each([{}, { service: '' }, { service: '  ' }, { service: 7 }, { url: 'https://shop.test', service: 'frontend' }])('refuses an invalid destination %j', (app) => {
+    expect(() => web({ app: app as WebAppOptions })).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG' }));
+  });
+
+  it('resolves each service URL at startup and scopes credentials to its origin', async () => {
+    const driver = web({ app: { service: 'frontend' }, dedicatedProcess: true });
+    for (const port of [3000, 4000]) {
+      const origin = `http://localhost:${port}`;
+      const { worker } = await startWorker(driver, { services: { frontend: { url: `${origin}/store` } } });
+      try {
+        expect(worker.app).toMatchObject({ origin, site: 'localhost', file: false, base: { href: `${origin}/store` } });
+        expect(worker.credentialScope).toEqual(new Set([origin]));
+      } finally {
+        await worker.dispose({ signal: AbortSignal.timeout(1_000) });
+      }
+    }
+  });
+
+  it.each([undefined, 'url', {}, { url: 12 }, { url: ' ' }, { url: 'ftp://shop.test' }, { url: 'file:///tmp/index.html' }])('rejects service result %j before provisioning or starting', async (frontend) => {
+    const driver = web({ app: { service: 'frontend' } });
+    const scope = { services: { frontend }, projectRoot: process.cwd(), headed: false, signal: AbortSignal.timeout(1_000), onEvent: () => {} };
+    const invalid = { code: 'INVALID_CONFIG', message: expect.stringContaining('frontend') };
+    await expect(driver.provision!({ ...scope, runId: 'run', targetName: 'web', demand: 1 })).rejects.toMatchObject(invalid);
+    await expect(driver.start!(scope)).rejects.toMatchObject(invalid);
+  });
+
+  it('requires a plain password with at least six code points', () => {
+    const auth = (password: string) => web({ app: { service: 'frontend', basicAuth: { username: 'ada', password } } });
+    expect(() => auth(secrets.get('preview') as never)).toThrow(/plain string.*secrets.get.*redacted automatically/);
+    expect(() => auth('😀😀😀😀😀')).toThrow(/at least 6/);
+    const password = '😀😀😀😀😀😀';
+    const encoded = Buffer.from(`ada:${password}`).toString('base64');
+    const engine = auth(password);
+    expect(JSON.stringify(engine)).not.toContain('redactions');
+    expect(JSON.stringify(engine)).not.toContain(password);
+    expect(engine.redactions?.()).toEqual([{ name: 'basicAuth.password', values: [password, encoded, encoded.replace(/=+$/, '')] }]);
+    expect({ ...engine }.redactions?.()).toEqual([{ name: 'basicAuth.password', values: [password, encoded, encoded.replace(/=+$/, '')] }]);
+  });
+
+  it('takes credentials and permissions, and refuses any other', () => {
+    const app = { url: 'http://localhost:3000', basicAuth: { username: 'user', password: '<withheld>' }, permissions: 'all' as const };
+    expect(() => web({ app })).not.toThrow();
+    expect(() => web({ app: { url: 'http://localhost:3000', permisions: 'all' } as WebAppOptions })).toThrowError(
       expect.objectContaining({ code: 'INVALID_CONFIG', message: expect.stringMatching(/^app has unknown key "permisions".*did you mean "permissions"/) }),
     );
   });
 
+  it.each([
+    { username: '', password: 'password' },
+    { username: 'invalid:name', password: 'password' },
+    { username: 'name', password: '' },
+    { username: 'name', password: { name: 'ref' } },
+  ])('rejects invalid Basic credentials without echoing them', (basicAuth) => {
+    expect(() => web({ app: { url: 'https://shop.test', basicAuth } as WebAppOptions })).toThrowError(
+      expect.objectContaining({ code: 'INVALID_CONFIG', message: expect.stringMatching(/^app\.basicAuth\.(username|password) must/) }),
+    );
+  });
+
   it('opens a file app in a browser it launches itself and with no credentials to scope', () => {
-    // The harness reads the URL and says so; the engine never parses the scheme itself.
-    const fileApp = { fileApp: true };
     const url = 'file:///tmp/site/index.html';
     const refused = (message: string) => expect.objectContaining({ code: 'INVALID_CONFIG', message: expect.stringContaining(message) });
     for (const browser of ['chromium', 'firefox', 'webkit'] as const) {
-      expect(() => web({ browser }).validate!({ url }, fileApp)).not.toThrow();
+      expect(() => web({ app: { url }, browser })).not.toThrow();
     }
+    expect(() => web({ app: { url, basicAuth: { username: 'name', password: 'password' } } })).toThrow(/HTTP origin/);
     const hosted = { name: 'hosted', acquire: async () => ({ id: 's', cdpEndpoint: 'ws://localhost:9222' }), release: async () => undefined };
-    expect(() => web({ browser: hosted }).validate!({ url }, fileApp)).toThrowError(
+    expect(() => web({ app: { url }, browser: hosted })).toThrowError(
       refused('opens a file app.url, which browser provider "hosted" cannot read'),
     );
-    expect(() => web({ connect: { cdpEndpoint: () => 'ws://localhost:9222' } }).validate!({ url }, fileApp)).toThrowError(
+    expect(() => web({ app: { url }, connect: { cdpEndpoint: () => 'ws://localhost:9222' } })).toThrowError(
       refused('web({ connect }) attaches to a browser that may run on another machine'),
     );
-    expect(() => web({ headers: { 'x-preview': 'synthetic' } }).validate!({ url }, fileApp)).toThrowError(
+    expect(() => web({ app: { url }, headers: { 'x-preview': 'synthetic' } })).toThrowError(
       refused("web({ headers }) always goes to the app's origin, which a file does not have"),
     );
-    // A host named `file` is not a file app: the harness says nothing, and the options stand.
-    expect(() => web({ browser: hosted, headers: { 'x-preview': 'synthetic' } }).validate!({ url: 'file:8443/report' }, {})).not.toThrow();
+    expect(() => web({ app: { url: 'file:8443/report' }, browser: hosted, headers: { 'x-preview': 'synthetic' } })).not.toThrow();
   });
 
   it('takes the permissions its browser grants, and grants only', () => {
     const url = 'http://localhost:3000';
     const refused = (message: string) => expect.objectContaining({ code: 'INVALID_CONFIG', message });
-    expect(() => web().validate!({ url, permissions: { 'clipboard-read': 'grant', 'clipboard-write': 'grant' } }, {})).not.toThrow();
-    expect(() => web({ browser: 'webkit' }).validate!({ url, permissions: { 'clipboard-read': 'grant' } }, {})).not.toThrow();
-    expect(() => web({ browser: 'firefox' }).validate!({ url, permissions: { 'clipboard-read': 'grant' } }, {})).toThrowError(
+    expect(() => web({ app: { url, permissions: { 'clipboard-read': 'grant', 'clipboard-write': 'grant' } } })).not.toThrow();
+    expect(() => web({ app: { url, permissions: { 'clipboard-read': 'grant' } }, browser: 'webkit' })).not.toThrow();
+    expect(() => web({ app: { url, permissions: { 'clipboard-read': 'grant' } }, browser: 'firefox' })).toThrowError(
       refused(expect.stringContaining('app.permissions on firefox has unknown key "clipboard-read"')),
     );
-    expect(() => web().validate!({ url, permissions: { 'clipboard-wirte': 'grant' } }, {})).toThrowError(
+    expect(() => web({ app: { url, permissions: { 'clipboard-wirte': 'grant' } } })).toThrowError(
       refused(expect.stringContaining('did you mean "clipboard-write"')),
     );
     for (const permissions of [['camera'], 'some', null]) {
-      expect(() => web().validate!({ url, permissions }, {})).toThrowError(
+      expect(() => web({ app: { url, permissions: permissions as WebAppOptions['permissions'] } })).toThrowError(
         refused("app.permissions must be 'all' or an object of permission name to grant, deny, or reset"),
       );
     }
-    expect(() => web().validate!({ url, permissions: { camera: 'allow' } }, {})).toThrowError(
+    expect(() => web({ app: { url, permissions: { camera: 'allow' as never } } })).toThrowError(
       refused('app.permissions.camera must be grant, deny, or reset, got "allow"'),
     );
     // An entry a config leaves undefined is no permission at all.
-    expect(() => web().validate!({ url, permissions: { camera: 'grant', microphone: undefined } }, {})).not.toThrow();
+    expect(() => web({ app: { url, permissions: { camera: 'grant', microphone: undefined } } })).not.toThrow();
     expect(grantedPermissions('chromium', { camera: 'grant', microphone: undefined })).toEqual(['camera']);
     for (const state of ['deny', 'reset'] as const) {
-      expect(() => web().validate!({ url, permissions: { camera: state } }, {})).toThrowError(
+      expect(() => web({ app: { url, permissions: { camera: state as never } } })).toThrowError(
         refused(`app.permissions.camera is ${state}, but a web() target only grants; leave the permission out instead`),
       );
     }
@@ -80,7 +133,7 @@ describe('web() and the target app', () => {
 
   it('takes \'all\' on every browser, granting each permission that browser grants', () => {
     for (const browser of ['chromium', 'firefox', 'webkit'] as const) {
-      expect(() => web({ browser }).validate!({ url: 'http://localhost:3000', permissions: 'all' }, {})).not.toThrow();
+      expect(() => web({ app: { url: 'http://localhost:3000', permissions: 'all' }, browser })).not.toThrow();
     }
     expect(grantedPermissions('firefox', 'all')).toEqual(['geolocation', 'local-network-access', 'notifications', 'persistent-storage', 'push', 'screen-wake-lock']);
     expect(grantedPermissions('chromium', 'all')).toContain('clipboard-read');

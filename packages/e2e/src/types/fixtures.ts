@@ -279,8 +279,11 @@ export type ConfigBase<Base, Config> = {} extends Config ? Base : Omit<Base, 'ap
  */
 type ConfigServices<Config, Needs> = Config extends { readonly services?: infer Services } ? ServiceValues<NonNullable<Services>, Needs> : {};
 
-/** A target's `needs`, or none when it may not have one, such as when `needs` is optional. */
-type TargetNeeds<Target> = Target extends { readonly needs: infer Needs } ? Needs : {};
+/** A target's `needs` plus its engine's required `service`, so tests see both as defined. */
+type TargetNeeds<Target> = (Target extends { readonly needs: infer Needs } ? Needs : {}) &
+  (Target extends { readonly engine: { readonly service: infer Name extends string } }
+    ? string extends Name ? {} : Name extends string ? { readonly [Key in Name]: unknown } : never
+    : {});
 
 /**
  * A target's name: its own, else its engine's platform, as the runner names

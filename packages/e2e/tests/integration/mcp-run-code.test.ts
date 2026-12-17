@@ -28,7 +28,7 @@ const CONFIG = `import type { E2EConfig } from 'e2e';
 import { web } from '@e2e-dev/web';
 
 export default {
-  targets: [{ name: 'web', engine: web(), app: { url: process.env.APP_URL! } }],
+  targets: [{ name: 'web', engine: web({ app: { url: process.env.APP_URL! } }) }],
   credentials: { admin: { username: 'admin', password: ${JSON.stringify(PASSWORD)} } },
   secrets: { apiKey: ${JSON.stringify(API_KEY)}, deployKey: ${JSON.stringify(DEPLOY_KEY_LINES.join('\n'))} },
 } satisfies E2EConfig;

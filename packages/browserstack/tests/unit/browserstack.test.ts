@@ -151,8 +151,8 @@ describe('browserstack()', () => {
     expect(mocks.acquire).not.toHaveBeenCalled();
   });
 
-  it("refuses the target's app.appPath, since BrowserStack installs `app`", async () => {
-    await expect(browserstack(options).acquire(request({ appPath: join(ROOT, 'build', 'app.apk') }))).rejects.toThrow("BrowserStack installs the app from `app`; leave the target's `app.appPath` out");
+  it("refuses the engine's app.appPath, since BrowserStack installs `app`", async () => {
+    await expect(browserstack(options).acquire(request({ appPath: join(ROOT, 'build', 'app.apk') }))).rejects.toThrow("BrowserStack installs the app from `app`; leave the engine's `app.appPath` out");
     expect(mocks.acquire).not.toHaveBeenCalled();
   });
 

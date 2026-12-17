@@ -48,11 +48,11 @@ function config(providerUrl: string, modelId = "'gpt-echo'", judgeId?: string): 
   const judge = judgeId === undefined ? '' : `, judge: createOpenAI({ baseURL: ${JSON.stringify(providerUrl)} })(${judgeId})`;
   return `import type { E2EConfig } from 'e2e';
 import { createOpenAI } from '@ai-sdk/openai';
-import { createFakeEngine, FAKE_APP } from '../../helpers/fake-engine.ts';
+import { createFakeEngine } from '../../helpers/fake-engine.ts';
 
 export default {
   tests: 'tests/**/*.e2e.ts',
-  targets: [{ name: 'fake', engine: createFakeEngine({ storage: true }).engine, app: FAKE_APP }],
+  targets: [{ name: 'fake', engine: createFakeEngine({ storage: true }).engine }],
   workers: 1,
   cache: 'off',
   agents: { default: { model: createOpenAI({ baseURL: ${JSON.stringify(providerUrl)} })(${modelId})${judge} } },
@@ -72,11 +72,11 @@ it('registers a provider key first loaded by beforeEach in a worker', async () =
     'credentials.env': `OPENAI_API_KEY=fixture-${randomBytes(16).toString('hex')}\n`,
     'e2e.config.ts': `import type { E2EConfig } from 'e2e';
 import { redactSecrets } from 'e2e/agent';
-import { createFakeEngine, FAKE_APP } from '../../helpers/fake-engine.ts';
+import { createFakeEngine } from '../../helpers/fake-engine.ts';
 
 export default {
   tests: 'tests/**/*.e2e.ts',
-  targets: [{ name: 'fake', engine: createFakeEngine({ storage: true }).engine, app: FAKE_APP }],
+  targets: [{ name: 'fake', engine: createFakeEngine({ storage: true }).engine }],
   workers: 1,
   agents: { default: { executor: {
     name: 'registration-check', version: '1', cache: 'off',
@@ -341,10 +341,10 @@ describe('a key a program hands e2e itself', () => {
     const project = createProject({
       '.env': `OPENAI_API_KEY=${key}\n`,
       'e2e.config.ts': [
-        "import { createFakeEngine, FAKE_APP } from '../../helpers/fake-engine.ts';",
+        "import { createFakeEngine } from '../../helpers/fake-engine.ts';",
         "process.loadEnvFile('.env');",
         "const model = { specificationVersion: 'v2', provider: 'openai.chat', modelId: process.env.OPENAI_API_KEY, supportedUrls: {}, doGenerate: async () => { throw new Error('not called'); }, doStream: async () => { throw new Error('not called'); } };",
-        "export default { targets: [{ name: 'web', engine: createFakeEngine({ platform: 'web' }).engine, app: FAKE_APP }], agents: { default: { model } } };",
+        "export default { targets: [{ name: 'web', engine: createFakeEngine({ platform: 'web' }).engine }], agents: { default: { model } } };",
         '',
       ].join('\n'),
     });
@@ -393,12 +393,12 @@ describe('a key only the environment handed to a run or a host holds', () => {
   it('is redacted by the process that launches a core host, before the engine prepares', async () => {
     const key = `sk-launch-env-${randomBytes(12).toString('hex')}`;
     const { launch } = await import('@e2e-dev/core');
-    const { createFakeEngine, FAKE_APP } = await import('../helpers/fake-engine.ts');
+    const { createFakeEngine } = await import('../helpers/fake-engine.ts');
     expect(processSecrets.redact(key)).toBe(key);
     const previous = process.env['XAI_API_KEY'];
     process.env['XAI_API_KEY'] = key;
     try {
-      await using launched = await launch(createFakeEngine().engine, { app: FAKE_APP });
+      await using launched = await launch(createFakeEngine().engine);
       void launched;
       expect(processSecrets.redact(key)).toBe('<secret:XAI_API_KEY>');
     } finally {

@@ -158,7 +158,7 @@ export function browserstack(options: BrowserStackOptions): DeviceProvider {
     name: PROVIDER,
     async acquire(request: DeviceRequest): Promise<DeviceLease> {
       plugin.assertVersion(request.agentDeviceVersion);
-      if (request.appPath !== undefined) throw new Error("BrowserStack installs the app from `app`; leave the target's `app.appPath` out");
+      if (request.appPath !== undefined) throw new Error("BrowserStack installs the app from `app`; leave the engine's `app.appPath` out");
       if (noResignApp && request.platform !== 'ios') throw new ConfigurationError('INVALID_CONFIG', 'browserstack: `noResignApp` applies to iOS only');
       const credentials = browserstackCredentials(request.env);
       request.signal.throwIfAborted();

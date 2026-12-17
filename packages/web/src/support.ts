@@ -3,13 +3,20 @@
 import { statSync, type Stats } from 'node:fs';
 import { setTimeout } from 'node:timers/promises';
 import type { ElementHandle, Frame, FrameLocator, Locator as PwLocator, Mouse, Page } from 'playwright-core';
-import { EngineError, withinCleanupBudget, type EngineCall, type ScrollDirection, type ViewportPoint, type ViewportSize } from '@e2e-dev/core/engine';
+import { leftFileApp } from '@e2e-dev/dom';
+import { EngineError, withinCleanupBudget, type EngineCall, type EngineSnapshot, type NormalizedBaseUrl, type ScrollDirection, type ViewportPoint, type ViewportSize } from '@e2e-dev/core/engine';
 import { ConfigurationError, InfrastructureError, TestError } from '@e2e-dev/core/engine';
 import type { BrowserName } from './browser-connection.ts';
 import type { ClockHost } from './clock.ts';
 import { CLOSED_SHADOW_ROOTS_KEY } from './closed-shadow.ts';
 
 export const DEFAULT_VIEWPORT = { width: 1280, height: 720 } as const;
+
+/** A page can navigate itself outside a file app's directory even when typed navigation is restricted. */
+export function applyFileScreenPolicy(snapshot: EngineSnapshot, base: NormalizedBaseUrl): EngineSnapshot {
+  const withheld = leftFileApp(snapshot.location, base);
+  return withheld === undefined ? snapshot : { ...snapshot, withheld };
+}
 
 /**
  * The page's viewport in CSS pixels: the emulated size when one is set, else

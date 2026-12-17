@@ -40,7 +40,7 @@ describe('the main entry without e2e', () => {
   it('loads mobile(), and test and the hooks throw RUNNER_NOT_INSTALLED', async () => {
     resolveError = Object.assign(new Error("Cannot find module 'e2e'"), { code: 'MODULE_NOT_FOUND' });
     const { mobile, test, describe: group, beforeEach } = await entry();
-    expect(mobile({ platform: 'ios' }).name).toBe('mobile');
+    expect(mobile({ app: { bundleId: 'Settings' }, platform: 'ios' }).name).toBe('mobile');
     for (const use of [() => test('t', () => {}), () => test.skip('t', () => {}), () => group('g', () => {}), () => beforeEach(() => {})]) {
       expect(use).toThrow(expect.objectContaining({ code: 'RUNNER_NOT_INSTALLED', message: expect.stringContaining("'@e2e-dev/mobile/engine'") }));
     }

@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { server } from '../../src/index.ts';
 import { createFakeEngine } from '../helpers/fake-engine.ts';
 import { freePort } from '../helpers/free-port.ts';
 import { createProject, runExisting, runExistingWithConfigFile } from '../helpers/run-project.ts';
@@ -50,32 +51,38 @@ const WAIT_FOR_FILE = `async function waitForFile(file) {
   }
 }`;
 
-/** Builds a file-backed config for managed app targets. */
+/**
+ * Builds a file-backed config where each target opens the app a `server()`
+ * serves: its own, named after the target, or the one `service` names.
+ */
 function managedConfig(
-  targets: readonly { name: string; port: number; control: string }[],
+  targets: readonly { name: string; port: number; control: string; service?: string }[],
   timeout = 10000,
   cleanupTimeout = 2000,
 ): string {
-  return `import type { E2EConfig } from 'e2e';
+  const services = new Map(targets.map((target) => [target.service ?? target.name, target]));
+  return `import { defineConfig, server } from 'e2e';
 import { createFakeEngine } from '../../helpers/fake-engine.ts';
-export default {
+export default defineConfig({
   workers: 2,
   timeout: ${timeout},
   cleanupTimeout: ${cleanupTimeout},
-  targets: [${targets.map(({ name, port, control }) => `{
-    name: '${name}', engine: createFakeEngine().engine,
-    app: { url: 'http://127.0.0.1:${port}', command: {
+  services: {${[...services].map(([service, { port, control }]) => `
+    '${service}': server({
       executable: ${JSON.stringify(process.execPath)},
       args: ['server.cjs', '${port}', '1', '${control}'],
+      port: ${port},
       log: '.e2e/logs/${control}app.log',
       shutdownTimeout: 1000,
-    } },
-  }`).join(',')}],
-} satisfies E2EConfig;
+      autoStart: false,
+    }),`).join('')}
+  },
+  targets: [${targets.map(({ name, service }) => `{ name: '${name}', engine: createFakeEngine({ app: { service: '${service ?? name}' } }).engine }`).join(', ')}],
+});
 `;
 }
 
-describe('app command exits after readiness', () => {
+describe('server exits after readiness', () => {
   it('delivers an app exit buffered while another app is still starting', async () => {
     const portA = await freePort();
     const portB = await freePort();
@@ -111,7 +118,7 @@ test('queued test', async ({ context }) => { writeFileSync(context.target + '-qu
       runOptions: {
         interruptSignal: controller.signal,
         onEvent(event) {
-          if (event.type === 'setup' && event.state === 'finished' && event.step.kind === 'app' && event.step.label === 'target "a" command') aReady = true;
+          if (event.type === 'setup' && event.state === 'finished' && event.step.kind === 'service' && event.step.label === 'service "a"') aReady = true;
         },
       },
     });
@@ -131,12 +138,12 @@ test('queued test', async ({ context }) => { writeFileSync(context.target + '-qu
       const outcome = await running;
       expect(outcome.exitCode).toBe(3);
       expect(outcome.report.run.errors).toEqual([
-        expect.objectContaining({ code: 'APP_UNREACHABLE', message: expect.stringContaining('target "a" command exited with code 1 after becoming ready') }),
+        expect.objectContaining({ code: 'APP_UNREACHABLE', message: expect.stringContaining('service "a" exited with code 1 after becoming ready') }),
       ]);
       const a = outcome.results.filter((result) => result.target.name === 'a');
       expect(a.map((result) => [result.status, result.skip?.reason])).toEqual([
-        ['skipped', 'target "a" command exited with code 1 after becoming ready'],
-        ['skipped', 'target "a" command exited with code 1 after becoming ready'],
+        ['skipped', 'service "a" exited with code 1 after becoming ready'],
+        ['skipped', 'service "a" exited with code 1 after becoming ready'],
       ]);
       expect(outcome.results.filter((result) => result.target.name === 'b').map((result) => result.status)).toEqual(['passed', 'passed']);
       expect(existsSync(path.join(project.dir, 'a-first-ran'))).toBe(false);
@@ -157,22 +164,24 @@ test('queued test', async ({ context }) => { writeFileSync(context.target + '-qu
       const project = createProject({
         'server.cjs': SERVER,
         'tests/exit.e2e.ts': TESTS,
-        'e2e.config.ts': `import type { E2EConfig } from 'e2e';
+        'e2e.config.ts': `import { defineConfig, server } from 'e2e';
 import { createFakeEngine } from '../../helpers/fake-engine.ts';
-export default {
+export default defineConfig({
   workers: 1,
   timeout: 5000,
   cleanupTimeout: 2000,
-  targets: [{ name: 'managed-app', engine: createFakeEngine({ storage: true }).engine,
-    app: { url: 'http://127.0.0.1:${port}', command: {
+  services: {
+    'managed-app': server({
       executable: ${JSON.stringify(process.execPath)},
       args: ['server.cjs', '${port}', '${mode}'],
+      port: ${port},
       env: { APP_SECRET: '${SECRET}' },
       log: '.e2e/logs/app.log',
       shutdownTimeout: 1000,
-    } },
-  }],
-} satisfies E2EConfig;
+    }),
+  },
+  targets: [{ name: 'managed-app', engine: createFakeEngine({ storage: true, app: { service: 'managed-app' } }).engine }],
+});
 `,
       });
       try {
@@ -184,7 +193,7 @@ export default {
           expect.objectContaining({
             category: 'infrastructure',
             code: 'APP_UNREACHABLE',
-            message: expect.stringContaining(`target "managed-app" command ${detail}`),
+            message: expect.stringContaining(`service "managed-app" ${detail}`),
           }),
         ]);
         const message = outcome.report.run.errors[0]?.message ?? '';
@@ -268,6 +277,7 @@ test.describe('dependent group', { serial: true }, () => {
 test('passes before disposal', async () => {});`,
     });
     const fake = createFakeEngine({
+      app: { service: 'app' },
       async onDispose() {
         writeFileSync(path.join(project.dir, 'exit-now'), 'requested');
         await expect.poll(() => fetch(url).then(() => true, () => false)).toBe(false);
@@ -276,9 +286,8 @@ test('passes before disposal', async () => {});`,
     try {
       const outcome = await runExisting(project, {
         config: {
-          targets: [{ name: 'finished', engine: fake.engine,
-            app: { url, command: { executable: process.execPath, args: ['server.cjs', String(port), '1'], shutdownTimeout: 1000 } },
-          }],
+          services: { app: server({ executable: process.execPath, args: ['server.cjs', String(port), '1'], port, shutdownTimeout: 1000 }) },
+          targets: [{ name: 'finished', engine: fake.engine }],
         },
       });
       expect(existsSync(path.join(project.dir, 'exit-now'))).toBe(true);
@@ -333,12 +342,12 @@ test('queued test', async ({ context }) => {
       expect(existsSync(path.join(project.dir, 'b-running'))).toBe(true);
       expect.soft(outcome.exitCode).toBe(3);
       expect.soft(outcome.report.run.errors).toEqual([
-        expect.objectContaining({ code: 'APP_UNREACHABLE', message: expect.stringContaining('target "a" command exited with code 1') }),
+        expect.objectContaining({ code: 'APP_UNREACHABLE', message: expect.stringContaining('service "a" exited with code 1') }),
       ]);
       const a = outcome.results.filter((result) => result.target.name === 'a');
       const b = outcome.results.filter((result) => result.target.name === 'b');
       expect.soft(a.map((result) => result.status)).toEqual(['interrupted', 'skipped']);
-      expect.soft(a.find((result) => result.test.title === 'queued test')?.skip?.reason).toContain('target "a" command exited with code 1');
+      expect.soft(a.find((result) => result.test.title === 'queued test')?.skip?.reason).toContain('service "a" exited with code 1');
       expect.soft(b.map((result) => result.status)).toEqual(['passed', 'passed']);
       expect.soft(existsSync(path.join(project.dir, 'a-queued-ran'))).toBe(false);
       expect.soft(existsSync(path.join(project.dir, 'b-finished'))).toBe(true);
@@ -349,13 +358,13 @@ test('queued test', async ({ context }) => {
     }
   });
 
-  it('stops every target sharing the exited command and starts that command only once', async () => {
+  it('stops every target sharing the exited server and starts that server only once', async () => {
     const port = await freePort();
     const project = createProject({
       'server.cjs': SERVER,
       'e2e.config.ts': managedConfig([
-        { name: 'a', port, control: 'shared-' },
-        { name: 'b', port, control: 'shared-' },
+        { name: 'a', port, control: 'shared-', service: 'shared' },
+        { name: 'b', port, control: 'shared-', service: 'shared' },
       ]),
       'tests/shared.e2e.ts': `import { readdirSync, writeFileSync } from 'node:fs';
 import { test } from 'e2e';
@@ -378,12 +387,12 @@ test('queued test', async () => {
       expect(readFileSync(path.join(project.dir, 'starts'), 'utf8')).toBe('shared-\n');
       expect.soft(outcome.exitCode).toBe(3);
       expect.soft(outcome.report.run.errors).toEqual([
-        expect.objectContaining({ code: 'APP_UNREACHABLE', message: expect.stringContaining('target "a" command exited with code 1') }),
+        expect.objectContaining({ code: 'APP_UNREACHABLE', message: expect.stringContaining('service "shared" exited with code 1') }),
       ]);
       for (const target of ['a', 'b']) {
         const results = outcome.results.filter((result) => result.target.name === target);
         expect.soft(results.map((result) => result.status)).toEqual(['interrupted', 'skipped']);
-        expect.soft(results.find((result) => result.test.title === 'queued test')?.skip?.reason).toContain('command exited with code 1');
+        expect.soft(results.find((result) => result.test.title === 'queued test')?.skip?.reason).toContain('service "shared" exited with code 1');
       }
       expect(existsSync(path.join(project.dir, 'queued-ran'))).toBe(false);
       assertValidReport(outcome.report);

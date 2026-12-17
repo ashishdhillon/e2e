@@ -39,36 +39,13 @@ const defaultOptions: ResolvedTestOptions = {
   failOnAppError: undefined,
 };
 
-const EMPTY_APP: ResolvedTarget['app'] = {
-  base: undefined,
-  portRequest: undefined,
-  site: undefined,
-  environment: 'test',
-  identity: undefined,
-  basicAuth: undefined,
-  appIdentity: undefined,
-  declared: {},
-  command: undefined,
-  readyUrl: undefined,
-};
-const EMPTY_DECLARED: ResolvedTarget['declaredApp'] = {
-  url: undefined,
-  basicAuth: undefined,
-  identity: undefined,
-  environment: undefined,
-  command: undefined,
-  readyUrl: undefined,
-  appIdentity: undefined,
-  declared: {},
-};
 function makeTarget(name: string, index: number, engine: Engine = stubEngine('web')): ResolvedTarget {
   return {
     name,
     index,
     platform: engine.platform,
     engine,
-    app: EMPTY_APP,
-    declaredApp: EMPTY_DECLARED,
+    environment: 'test',
     needs: [],
     trace: { mode: 'off', source: 'default' },
     video: { mode: 'off', source: 'default' },

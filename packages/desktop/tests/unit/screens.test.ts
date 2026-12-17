@@ -54,7 +54,7 @@ async function launched(initial: readonly Window[], { physicalInput = false, kee
   const fake = fakeDriver(scenario);
   const surface = new DesktopSurface(resolveOptions({ settle: false, physicalInput }), 'macos', () => fake);
   surfaces.push(surface);
-  await surface.start({ projectRoot: process.cwd(), app: { declared: { bundleId: 'dev.e2e.spike.form' } }, env: {}, headed: false, signal, onEvent: () => undefined });
+  await surface.start({ projectRoot: process.cwd(), app: { bundleId: 'dev.e2e.spike.form' }, env: {}, headed: false, signal, onEvent: () => undefined });
   await surface.openApp(operation(), true);
   return { surface, fake, app, scenario };
 }
@@ -230,7 +230,7 @@ describe('DesktopSurface: the screen a call names', () => {
     });
     const surface = new DesktopSurface(resolveOptions({ settle: false }), 'macos', () => fake);
     surfaces.push(surface);
-    await surface.start({ projectRoot: process.cwd(), app: { declared: { bundleId: 'dev.e2e.spike.form' } }, env: {}, headed: false, signal, onEvent: () => undefined });
+    await surface.start({ projectRoot: process.cwd(), app: { bundleId: 'dev.e2e.spike.form' }, env: {}, headed: false, signal, onEvent: () => undefined });
     await surface.openApp(operation(), true);
     expect((await surface.screens(operation())).screens).toEqual([{ id: '2', title: 'Main' }]);
     await surface.observe(operation(FIRST_SCREEN), undefined);
@@ -409,7 +409,7 @@ describe('DesktopSurface: screens', () => {
     const fake = fakeDriver(scenario);
     const surface = new DesktopSurface(resolveOptions({ settle: false }), 'macos', () => fake);
     surfaces.push(surface);
-    await surface.start({ projectRoot: process.cwd(), app: { declared: { bundleId: 'dev.e2e.spike.form' } }, env: {}, headed: false, signal, onEvent: () => undefined });
+    await surface.start({ projectRoot: process.cwd(), app: { bundleId: 'dev.e2e.spike.form' }, env: {}, headed: false, signal, onEvent: () => undefined });
     surface.open({});
     await surface.openApp(operation());
     await surface.openApp(operation());
@@ -421,8 +421,8 @@ describe('DesktopSurface: screens', () => {
   });
 
   it('declares screens with no open, since only the app opens a window', async () => {
-    const engine = defineDesktop(resolveOptions({ settle: false }), 'macos', () => fakeDriver());
-    const worker = await engine.start!({ app: { declared: { bundleId: 'dev.e2e.spike.form' } }, projectRoot: process.cwd(), headed: false, signal, onEvent: () => undefined });
+    const engine = defineDesktop(resolveOptions({ settle: false }), 'macos', () => fakeDriver(), { bundleId: 'dev.e2e.spike.form' });
+    const worker = await engine.start!({ projectRoot: process.cwd(), headed: false, signal, onEvent: () => undefined });
     try {
       const { screens } = await worker.launch({ signal });
       expect(screens).toBeDefined();
@@ -437,8 +437,8 @@ describe('desktop screens', () => {
   it('recovers the first window by id after a listing omits it, even with a replacement of the same title', async () => {
     const { app, scenario } = scriptedApp([MAIN, PANEL]);
     const driver = fakeDriver(scenario);
-    const engine = defineDesktop(resolveOptions({ settle: false }), 'macos', () => driver);
-    await using context = await launch(engine, { app: { bundleId: 'dev.e2e.spike.form' } });
+    const engine = defineDesktop(resolveOptions({ settle: false }), 'macos', () => driver, { bundleId: 'dev.e2e.spike.form' });
+    await using context = await launch(engine);
     await context.app.open();
     expect(await context.screen.title()).toBe('Main');
 
@@ -457,8 +457,8 @@ describe('desktop screens', () => {
   it('returns the same screen by trigger, list and title without switching the active window', async () => {
     const { app, scenario } = scriptedApp([MAIN]);
     const driver = fakeDriver(scenario);
-    const engine = defineDesktop(resolveOptions({ settle: false }), 'macos', () => driver);
-    await using context = await launch(engine, { app: { bundleId: 'dev.e2e.spike.form' } });
+    const engine = defineDesktop(resolveOptions({ settle: false }), 'macos', () => driver, { bundleId: 'dev.e2e.spike.form' });
+    await using context = await launch(engine);
     await context.app.open();
     const panel = await context.waitForScreen(async () => { app.open = [MAIN, PANEL]; });
     expect((await context.screens())[1]).toBe(panel);
@@ -475,8 +475,8 @@ describe('desktop screens', () => {
 
   it('finds a window by title but never matches its display location as a URL', async () => {
     const driver = fakeDriver(scriptedApp([MAIN]).scenario);
-    const engine = defineDesktop(resolveOptions({ settle: false }), 'macos', () => driver);
-    await using context = await launch(engine, { app: { bundleId: 'dev.e2e.spike.form' } });
+    const engine = defineDesktop(resolveOptions({ settle: false }), 'macos', () => driver, { bundleId: 'dev.e2e.spike.form' });
+    await using context = await launch(engine);
     await context.app.open();
     const main = await context.waitForScreen({ title: 'Main' });
     expect(await context.screens({ title: /^Main$/ })).toEqual([main]);
@@ -489,8 +489,8 @@ describe('desktop screens', () => {
 
   it('refuses secrets before sending keyboard input to the driver', async () => {
     const driver = fakeDriver(scriptedApp([MAIN]).scenario);
-    const engine = defineDesktop(resolveOptions({ settle: false }), 'macos', () => driver);
-    await using context = await launch(engine, { app: { bundleId: 'dev.e2e.spike.form' } });
+    const engine = defineDesktop(resolveOptions({ settle: false }), 'macos', () => driver, { bundleId: 'dev.e2e.spike.form' });
+    await using context = await launch(engine);
     await context.app.open();
     const secret = secrets.get('PASSWORD') as unknown as string;
     await expect(context.screen.keyboard.type(secret)).rejects.toMatchObject({ code: 'POLICY_DENIED' });

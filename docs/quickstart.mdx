@@ -88,7 +88,7 @@ import { gateway } from 'ai';
 
 export default defineConfig({
   agents: { default: { model: gateway('openai/gpt-6-luna-fast') } },
-  targets: [{ engine: web(), app: { url: 'http://localhost:3000' } }],
+  targets: [{ engine: web({ app: { url: 'http://localhost:3000' } }) }],
 });
 ```
 
@@ -117,7 +117,7 @@ test('app opens', async ({ screen }) => {
 
     <Accordion title="Example iOS config and test">
     This config uses Vercel AI Gateway. For Android, the wizard sets
-    `platform: 'android'` and `app: { bundleId: 'com.android.settings' }`.
+    `mobile({ platform: 'android', app: { bundleId: 'com.android.settings' } })`.
 
 ```ts title="e2e.config.ts"
 import { defineConfig } from 'e2e';
@@ -126,7 +126,7 @@ import { gateway } from 'ai';
 
 export default defineConfig({
   agents: { default: { model: gateway('openai/gpt-6-luna-fast') } },
-  targets: [{ name: 'ios', engine: mobile({ platform: 'ios' }), app: { bundleId: 'Settings' } }],
+  targets: [{ name: 'ios', engine: mobile({ platform: 'ios', app: { bundleId: 'Settings' } }) }],
   workers: 1,
 });
 ```
@@ -289,8 +289,8 @@ after `init`:
 
 | To | Set |
 | --- | --- |
-| point at your app | [`app.url`](/reference/config#the-app-under-test), or `app.bundleId` on mobile |
-| start the app with the run | [`app.command`](/web#starting-your-app) |
+| point at your app | [`web({ app: { url } })`](/reference/config#the-app-under-test), or `mobile({ app: { bundleId } })` |
+| start the app with the run | a [`server()`](/web#let-the-runner-start-it) service |
 | use a model | [`agents.default.model`](/models) |
 | test several browsers or devices | one [`targets`](/reference/config#targets) entry each |
 
@@ -299,20 +299,17 @@ retries, workers, recording, and reporters.
 
 <Accordion title="Example config with common options">
 ```ts title="e2e.config.ts"
-import type { E2EConfig } from 'e2e';
+import { server, type E2EConfig } from 'e2e';
 import { web } from '@e2e-dev/web';
 import { gateway } from 'ai';
 
-const app = {
-  url: process.env.APP_URL ?? 'http://localhost:3000',
-  command: { executable: 'npm', args: ['run', 'dev'], reuseExisting: true },
-};
-
 export default {
   agents: { default: { model: gateway('openai/gpt-6-luna-fast') } },
+  // One dev server for both browsers, reused when one already runs on the port.
+  services: { app: server({ executable: 'npm', args: ['run', 'dev'], port: 3000, host: 'localhost', reuseExisting: true }) },
   targets: [
-    { name: 'chromium', engine: web({ viewport: { width: 1440, height: 900 } }), app },
-    { name: 'firefox', engine: web({ browser: 'firefox' }), app },
+    { name: 'chromium', engine: web({ app: { service: 'app' }, viewport: { width: 1440, height: 900 } }) },
+    { name: 'firefox', engine: web({ app: { service: 'app' }, browser: 'firefox' }) },
   ],
   timeout: 180_000,
   workers: 4,
@@ -321,8 +318,8 @@ export default {
 } satisfies E2EConfig;
 ```
 
-`--target firefox` runs one target. Targets that share one `command` share
-one server process.
+`--target firefox` runs one target. Both targets open the same `app` service,
+so they share one server process.
 </Accordion>
 
 ## Next

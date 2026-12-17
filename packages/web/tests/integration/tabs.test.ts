@@ -14,7 +14,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { EngineSnapshot, LocatorExpression, SemanticNode } from '@e2e-dev/core/engine';
 import { createHandleSession } from '@e2e-dev/core/lib/engine/session';
 import type { WebEngine } from '../../src/engine.ts';
-import { appAt, driverOf, call, focusOpened, openHandle, startWorker, type Driver, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
+import { driverOf, call, focusOpened, openHandle, startWorker, type Driver, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
 
 const PAGES: Readonly<Record<string, string>> = {
   '/opener': `<!doctype html><title>Opener</title><h1>Opener</h1>
@@ -90,7 +90,7 @@ describe('tabs', () => {
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
     projectRoot = mkdtempSync(path.join(tmpdir(), 'e2e-tabs-'));
-    ({ engine, worker } = await startWorker({}, { projectRoot, app: appAt(`${url}/`) }));
+    ({ engine, worker } = await startWorker({ app: { url: `${url}/` } }, { projectRoot }));
   });
 
   afterAll(async () => {

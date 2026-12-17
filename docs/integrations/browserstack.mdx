@@ -48,8 +48,8 @@ export default {
       engine: mobile({
         platform: 'android',
         device: browserstack({ device: 'Google Pixel 7', osVersion: '13.0', app: apk, appiumVersion: '3.2.0' }),
+        app: { bundleId: 'org.wikipedia.alpha' },
       }),
-      app: { bundleId: 'org.wikipedia.alpha' },
     },
   ],
   workers: 1,
@@ -64,7 +64,7 @@ shows them: `13.0` on Android, `18` on iOS.
 from an earlier upload; an `https` URL, which BrowserStack fetches once per
 run; or a local path, resolved against the directory of `e2e.config.ts` and
 uploaded. Use an `.apk` or `.aab` on Android and a signed `.ipa` on iOS.
-Leave the target's `app.appPath` out, and keep `app.bundleId` so the test
+Leave the engine's `app.appPath` out, and keep `app.bundleId` so the test
 knows which app to launch.
 
 Set `appiumVersion`: without it BrowserStack runs its default Appium 1.x,

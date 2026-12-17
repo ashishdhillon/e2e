@@ -28,7 +28,7 @@ import { web } from '@e2e-dev/web';
 import { refusedCopilotModel } from '../../helpers/unserved-copilot-model.ts';
 
 export default {
-  targets: [{ name: 'web', engine: web(), app: { url: process.env.APP_URL! } }],
+  targets: [{ name: 'web', engine: web({ app: { url: process.env.APP_URL! } }) }],
   tests: 'tests/**/*.e2e.ts',
   workers: 2,
   cache: 'off',
@@ -102,7 +102,7 @@ describe('a model the provider does not serve', () => {
       const outcome = await explore({
         cwd: project.dir,
         rawConfig: {
-          targets: [{ name: 'web', engine: web(), app: { url: app.url } }] as never,
+          targets: [{ name: 'web', engine: web({ app: { url: app.url } }) }] as never,
           agents: { default: { model: refusedCopilotModel() } },
         },
         goal: 'Explore the home page and find bugs',

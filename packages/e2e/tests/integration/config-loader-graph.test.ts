@@ -24,8 +24,8 @@ it.each(['a', 'b'] as const)('reads config edits across physical installs when %
       writeFileSync(path.join(dir, name, 'name.mjs'), "export const name = 'one';");
       writeFileSync(path.join(dir, name, 'e2e.config.mjs'), `
 import { name } from './name.mjs';
-import { createFakeEngine, FAKE_APP } from ${JSON.stringify(engine)};
-export default { targets: [{ name, engine: createFakeEngine({ storage: true }).engine, app: FAKE_APP }] };
+import { createFakeEngine } from ${JSON.stringify(engine)};
+export default { targets: [{ name, engine: createFakeEngine({ storage: true }).engine }] };
 `);
     }
     const second = first === 'a' ? 'b' : 'a';
@@ -83,9 +83,9 @@ export { name } from './name.mjs';
 import { existsSync } from 'node:fs';
 import { unused } from './config-signal.mjs';
 import { name } from './child.ts#user';
-import { createFakeEngine, FAKE_APP } from ${JSON.stringify(engine)};
+import { createFakeEngine } from ${JSON.stringify(engine)};
 const signals = ['config', 'child'].filter(tag => existsSync(tag + '-touched'));
-export default { targets: [{ name: [name, ...signals].join('-'), engine: createFakeEngine({ storage: true }).engine, app: FAKE_APP }] };
+export default { targets: [{ name: [name, ...signals].join('-'), engine: createFakeEngine({ storage: true }).engine }] };
 `);
     writeFileSync(path.join(dir, 'probe.mjs'), `
 import { loadConfigModule } from ${JSON.stringify(loader)};

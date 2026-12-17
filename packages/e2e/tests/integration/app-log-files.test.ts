@@ -12,7 +12,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { EngineEvent } from '@e2e-dev/core/lib/engine/index';
 import { resultSegment } from '../../src/run/result-paths.ts';
 import type { RunOutcome } from '../../src/run/runner.ts';
-import { createFakeEngine, FAKE_APP, type FakeEngineHandle } from '../helpers/fake-engine.ts';
+import { createFakeEngine, type FakeEngineHandle } from '../helpers/fake-engine.ts';
 import { assertValidReport } from '../helpers/report-schema.ts';
 import { contentsUnder, createProject, resultByTitle, runExisting, runProject, type FixtureProject } from '../helpers/run-project.ts';
 
@@ -173,7 +173,7 @@ describe('app log files', { timeout: 120_000 }, () => {
     project = createProject({ 'tests/logs.e2e.ts': SUITE, 'tests/auth.setup.e2e.ts': SETUP, 'tests/consumer.e2e.ts': CONSUMER });
     outcome = await runExisting(project, {
       config: {
-        targets: [{ name: 'logging', engine: loggingEngine(), app: FAKE_APP }],
+        targets: [{ name: 'logging', engine: loggingEngine() }],
         cache: 'off',
         trace: 'on',
         secrets: { sibling: () => SIBLING },
@@ -265,7 +265,7 @@ describe('app log files that cannot be written', { timeout: 120_000 }, () => {
   let membersOutcome: RunOutcome;
 
   beforeAll(async () => {
-    const config = { targets: [{ name: 'logging', engine: loggingEngine(), app: FAKE_APP }], cache: 'off', trace: 'on' } as const;
+    const config = { targets: [{ name: 'logging', engine: loggingEngine() }], cache: 'off', trace: 'on' } as const;
 
     const run = await runProject({ 'tests/blocked.e2e.ts': BLOCKED }, { config });
     run.project.cleanup();

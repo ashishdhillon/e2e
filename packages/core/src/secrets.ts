@@ -111,9 +111,8 @@ export function secretHandle({ name, purpose }: RegisteredSecret): Secret {
  * The opaque reference `secrets.get()` always returns: pure and independent of
  * any installed registry, so evaluating a config or helper module at any point
  * (before a run, during test collection, or under `--config <other>`) never
- * reads or fails against another config's registry. The name is checked where
- * the handle is used: `resolveConfig` for `app.basicAuth`, and `locator.fill`,
- * `agent.*` params, or `resolveSecret` during an attempt. Turned into a string
+ * reads or fails against another config's registry. Core checks the name when
+ * `locator.fill` or `agent.*` params use the handle. Turned into a string
  * (a template literal, `String()`, `+`, `JSON.stringify`) it throws: the handle
  * carries a name, never the value, and coercing it would pass the reference off
  * as a string where only a value fits.
@@ -122,7 +121,7 @@ function secretReference(name: string): Secret {
   const notAValue = (): never => {
     throw new ConfigurationError(
       'INVALID_CONFIG',
-      `secrets.get(${JSON.stringify(name)}) is a reference to a secret, not its value: pass it to locator.fill, agent.act params, or a target's app.basicAuth.password; where a string is needed, such as a command's env or an agent's context, read the value yourself (process.env)`,
+      `secrets.get(${JSON.stringify(name)}) is a reference to a secret, not its value: pass it to locator.fill or agent.act params; where a string is needed, such as a command's env or an agent's context, read the value yourself (process.env)`,
     );
   };
   const handle = {

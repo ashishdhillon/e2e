@@ -187,6 +187,10 @@ class InProcessRunner implements UnitRunner {
       holdSteps: this.options.holdSteps,
       inMemory,
       services: copyServiceValues(services.wire, services.call),
+      servicesForTarget: (targetName: string) => {
+        const dest = this.options.servicesFor(targetName);
+        return copyServiceValues(dest.wire, dest.call);
+      },
       loadTests: async (unit, reusable) => ({
         tests, registration: inMemory?.file === unit.file ? inMemory.registration : reusable,
       }),

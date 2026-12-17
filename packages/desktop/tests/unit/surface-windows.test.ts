@@ -51,7 +51,7 @@ describe('DesktopSurface on Windows', () => {
 
   it('checks no macOS permission in doctor', async () => {
     const surface = new DesktopSurface(resolveOptions({}), 'windows', () => fakeDriver());
-    const checks = await surface.doctor({ projectRoot: process.cwd(), app: { declared: { bundleId: 'notepad' } }, signal });
+    const checks = await surface.doctor({ projectRoot: process.cwd(), app: { bundleId: 'notepad' }, signal });
     expect(checks.map((check) => check.id)).toEqual(['desktop-driver']);
   });
 });

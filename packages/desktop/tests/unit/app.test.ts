@@ -31,21 +31,10 @@ describe('launchArgumentList', () => {
 
 describe('validateDesktopApp', () => {
   it('refuses object launch arguments on Windows at config load, and takes a list there', () => {
-    expect(() => validateDesktopApp({ appPath: 'build/App.exe', launchArguments: { e2e: true } }, {}, 'windows')).toThrowError(
+    expect(() => validateDesktopApp({ appPath: 'build/App.exe', launchArguments: { e2e: true } }, 'windows')).toThrowError(
       expect.objectContaining({ code: 'INVALID_CONFIG', message: expect.stringContaining('a Windows desktop() target takes a list of command-line arguments') }),
     );
-    expect(validateDesktopApp({ appPath: 'build/App.exe', launchArguments: ['--profile', 'test'] }, {}, 'windows')).toEqual({ appIdentity: 'build/App.exe' });
-    expect(validateDesktopApp({ appPath: 'build/App.app', launchArguments: { e2e: true } }, {}, 'macos')).toEqual({ appIdentity: 'build/App.app' });
-  });
-
-  it('names one build by one identity however its relative path is spelled', () => {
-    const identity = (appPath: string, platform: 'macos' | 'windows' = 'macos') => validateDesktopApp({ appPath }, {}, platform).appIdentity;
-    for (const spelled of ['build/App.app', './build/App.app', 'build/App.app/', 'build//App.app', './build/./App.app/']) {
-      expect(identity(spelled), spelled).toBe('build/App.app');
-    }
-    expect(identity('.\\build\\App.exe', 'windows')).toBe('build/App.exe');
-    expect(identity('build/App.exe', 'windows')).toBe('build/App.exe');
-    // A bundle id names the app before any path does.
-    expect(validateDesktopApp({ bundleId: 'com.example.app', appPath: './build/App.app' }, {}, 'macos')).toEqual({ appIdentity: 'com.example.app' });
+    expect(validateDesktopApp({ appPath: 'build/App.exe', launchArguments: ['--profile', 'test'] }, 'windows')).toEqual({ appPath: 'build/App.exe', launchArguments: ['--profile', 'test'] });
+    expect(validateDesktopApp({ appPath: 'build/App.app', launchArguments: { e2e: true } }, 'macos')).toEqual({ appPath: 'build/App.app', launchArguments: { e2e: true } });
   });
 });

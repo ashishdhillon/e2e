@@ -45,7 +45,7 @@ names, and the `appPath` build. Without `appPath`, it checks that the
 
 ## Point at your app
 
-Set the target's `app.bundleId` to your app's bundle id or package name.
+Pass your app's bundle id or package name to `mobile()` in `app.bundleId`.
 A test launches it with `app.open()`, and `app.open({ restart: true })`
 relaunches it.
 
@@ -55,15 +55,17 @@ Android:
 ```ts
 {
   name: 'ios',
-  engine: mobile({ platform: 'ios' }),
-  app: {
-    bundleId: 'com.example.app',
-    appPath: './build/MyApp.app', // the iOS .app bundle
-  },
+  engine: mobile({
+    platform: 'ios',
+    app: {
+      bundleId: 'com.example.app',
+      appPath: './build/MyApp.app', // the iOS .app bundle
+    },
+  }),
 }
 ```
 
-A device target needs `bundleId`, `appPath`, or both. The engine installs
+`mobile()` needs `app.bundleId`, `app.appPath`, or both. The engine installs
 nothing on its own. Call `app.install()` once per device, in a
 fixture with [`auto: true`](/fixtures#run-a-fixture-for-every-test) that
 remembers the devices it installed on (`context.metadata.deviceId`).
@@ -77,11 +79,14 @@ To run the suite in CI, see [Mobile jobs](/ci#mobile-jobs).
 `app.launchArguments` and `app.permissions` apply to every fresh launch.
 
 ```ts
-app: {
-  bundleId: 'com.example.app',
-  launchArguments: ['-e2e', 'YES'],
-  permissions: { camera: 'grant', notifications: 'deny', location: 'reset' },
-},
+engine: mobile({
+  platform: 'ios',
+  app: {
+    bundleId: 'com.example.app',
+    launchArguments: ['-e2e', 'YES'],
+    permissions: { camera: 'grant', notifications: 'deny', location: 'reset' },
+  },
+}),
 ```
 
 - Launch arguments are the process arguments on iOS and `am start`
@@ -100,7 +105,7 @@ app: {
   `context.alert('accept')`.
 - Start each test with `app.open()`, which carries both.
 - Arguments that select a build mode change what the app is. Give each mode
-  its own `app.identity` so its recordings stay apart.
+  its own target `identity` so its recordings stay apart.
 
 To launch one test with its own, pass them to `app.open()`. Each option it
 passes replaces the target's whole value: `permissions: { camera: 'deny' }`
@@ -143,27 +148,32 @@ test('opens Settings in French', async ({ app, screen, context }) => {
 A development build (`expo-dev-client`) opens on the dev launcher and loads
 its JavaScript from a dev server. On an iOS simulator, these launch
 arguments open the server directly and turn off the dev menu, its
-onboarding sheet, and its floating button. `app.command` starts the server:
+onboarding sheet, and its floating button. A [`server()`](/reference/config#server)
+service starts the server, and the target's `needs` starts it with the run:
 
 ```ts title="e2e.config.ts"
-import type { E2EConfig } from 'e2e';
+import { server, type E2EConfig } from 'e2e';
 import { mobile } from '@e2e-dev/mobile';
 
+const metro = server({ executable: 'npx', args: ['expo', 'start', '--port', '8081'], port: 8081, host: 'localhost', readyPath: '/status' });
+
 export default {
+  services: { metro },
   targets: [
     {
-      engine: mobile({ platform: 'ios' }),
-      app: {
-        bundleId: 'com.example.app',
-        launchArguments: [
-          '--initialUrl', 'http://localhost:8081',
-          '-EXDevMenuShowsAtLaunch', 'NO',
-          '-EXDevMenuIsOnboardingFinished', 'YES',
-          '-EXDevMenuShowFloatingActionButton', 'NO',
-        ],
-        command: { executable: 'npx', args: ['expo', 'start', '--port', '8081'] },
-        readyUrl: 'http://localhost:8081/status',
-      },
+      engine: mobile({
+        platform: 'ios',
+        app: {
+          bundleId: 'com.example.app',
+          launchArguments: [
+            '--initialUrl', 'http://localhost:8081',
+            '-EXDevMenuShowsAtLaunch', 'NO',
+            '-EXDevMenuIsOnboardingFinished', 'YES',
+            '-EXDevMenuShowFloatingActionButton', 'NO',
+          ],
+        },
+      }),
+      needs: { metro },
     },
   ],
 } satisfies E2EConfig;
@@ -477,8 +487,8 @@ const app = { bundleId: 'com.example.app' };
 
 export default {
   targets: [
-    { name: 'iphone', engine: mobile({ platform: 'ios' }), app },
-    { name: 'pixel', engine: mobile({ platform: 'android' }), app },
+    { name: 'iphone', engine: mobile({ app, platform: 'ios' }) },
+    { name: 'pixel', engine: mobile({ app, platform: 'android' }) },
   ],
   workers: 1,
 } satisfies E2EConfig;
@@ -526,13 +536,13 @@ import { mobileTools } from '@e2e-dev/mobile/tools';
 import { gateway } from 'ai';
 
 const app = { bundleId: 'com.example.app' };
-const iphone = mobile({ platform: 'ios' });
-const pixel = mobile({ platform: 'android' });
+const iphone = mobile({ platform: 'ios', app });
+const pixel = mobile({ platform: 'android', app });
 
 export default {
   targets: [
-    { name: 'iphone', engine: iphone, app },
-    { name: 'pixel', engine: pixel, app },
+    { name: 'iphone', engine: iphone },
+    { name: 'pixel', engine: pixel },
   ],
   agents: { default: { model: gateway('openai/gpt-6-luna-fast'), tools: mobileTools(iphone, pixel) } },
 } satisfies E2EConfig;
@@ -656,8 +666,8 @@ mobile({
 
 - Each worker leases its own session, and a service bills a session while
   it runs. Keep `workers` at what the suite can fill.
-- The replay cache keys on `app.bundleId`, so recordings made locally
-  replay on hosted devices.
+- The replay cache doesn't key on the device, so recordings made locally
+  replay on hosted devices under the same target name and `identity`.
 - Leased devices warm up in parallel before test timing starts.
 
 <Accordion title="The DeviceProvider contract">
@@ -681,14 +691,14 @@ export interface DeviceLease {
   readonly device?: string;
   /** Device to select inside that daemon by the id agent-device lists it under: a simulator UDID or an Android serial. */
   readonly deviceId?: string;
-  /** Bundle id or package the provider installed itself; skips the target's `app.appPath`. */
+  /** Bundle id or package the provider installed itself; skips the engine's `app.appPath`. */
   readonly installedApp?: string;
 }
 ```
 
 **`acquire`** runs for every worker slot at once, in the runner process.
 The request carries `platform`, `runId`, `targetName`, `slot`, `slots`, `app` (the
-target's `app.bundleId`), the resolved `appPath`, `agentDeviceVersion` (for
+engine's `app.bundleId`), the resolved `appPath`, `agentDeviceVersion` (for
 a service that starts a daemon of a chosen version), `projectRoot`, `env`,
 an interrupt `signal`, and a `log` that reaches the reporter.
 

@@ -11,7 +11,7 @@ several contexts, pass [`prepare(engine)`](#prepare) to `launch()`. See the
 import { launch } from '@e2e-dev/core';
 import { web } from '@e2e-dev/web/engine';
 
-await using context = await launch(web(), { app: { url: 'https://shop.example.com' } });
+await using context = await launch(web({ app: { url: 'https://shop.example.com' } }));
 await context.screen.navigate('/products/A-1001');
 console.log(await context.screen.getByTestId('sale-price').textContent());
 ```
@@ -51,8 +51,7 @@ automatic cleanup and reporting of steps, screenshots and videos, use
 the test's [`launch` fixture](/reference/context#launch).
 
 ```ts
-await using context = await launch(web(), {
-  app: { url: 'https://shop.example.com' },
+await using context = await launch(web({ app: { url: 'https://shop.example.com' } }), {
   agents: { default: { model: gateway('anthropic/claude-sonnet-5-5') } },
   timeout: 10_000,
   artifactsDir: 'artifacts',
@@ -63,7 +62,8 @@ await using context = await launch(web(), {
 | --- | --- | --- |
 | `name` | `string` | unnamed |
 | `overrides` | engine-specific object | engine defaults |
-| [`app`](#app) | `AppConfig` | - |
+| [`identity`](#identity) | `string` | the engine's base URL |
+| [`environment`](#identity) | `'test' \| 'staging' \| 'production'` | `'test'` |
 | `secrets` | `SecretsConfig` | - |
 | `storage` | `Blob` | - |
 | `agents` | `AgentsConfig` | - |
@@ -120,7 +120,7 @@ own `SIGINT` handler and close each context with `await using` or in `finally`.
 
 | Throws | When |
 | --- | --- |
-| `INVALID_ARGUMENT` | An invalid engine or name, unknown option, invalid or non-JSON `overrides`, invalid `storage` or `signal`, or `app` with `command` or `readyUrl`. A prepared launch also rejects settings that belong to `prepare()`. |
+| `INVALID_ARGUMENT` | An invalid engine or name, unknown option, invalid or non-JSON `overrides`, or invalid `storage` or `signal`. A prepared launch also rejects settings that belong to `prepare()`. |
 | `POLICY_DENIED` | `overrides` contains a `Secret`. |
 | `CANCELLED` | The signal aborted or the prepared engine is closed. |
 | `UNSUPPORTED_CAPABILITY` | The engine can't open another context alongside the open ones. |
@@ -128,26 +128,25 @@ own `SIGINT` handler and close each context with `await using` or in `finally`.
 | `SESSION_MISMATCH` | `storage` is a `Blob` this process read on another engine, engine version, or app. |
 | `SESSION_EXPIRED` | `storage` is a `Blob` this process read whose storage has expired. |
 | `SESSION_INVALID` | `storage` holds no storage the engine wrote. |
-| `INVALID_CONFIG` | `app.environment` is invalid or the engine rejects the app, such as `web()` without `app.url`, `mobile()` or `desktop()` without `app.bundleId` or `app.appPath`, `desktop()` with `app.url`, `app.permissions`, or an `app.appPath` that isn't a macOS `.app` or Windows `.exe`, or an `app` key the engine doesn't take. |
+| `INVALID_CONFIG` | An empty `identity`, an unknown `environment`, or `overrides` the engine rejects. The engine factory itself throws `INVALID_CONFIG` for an app it can't drive, such as `web()` without `app.url`. |
 
 <a id="app" />
+<a id="identity" />
 
-##### `app`
+##### `identity` and `environment`
 
-What `screen.navigate()` opens on a browser, or what launches on a device or
-a computer.
+The engine factory takes the app: `web({ app: { url } })`,
+`mobile({ platform, app: { bundleId } })`, or `desktop({ app: { appPath } })`.
+See [web](/reference/web), [mobile](/reference/mobile), and
+[desktop](/reference/desktop) for each engine's `app` fields.
 
-| Field | For | Meaning |
-| --- | --- | --- |
-| `url` | `web()` | The app's URL. `screen.navigate(path)` resolves against it. |
-| `basicAuth` | `web()` | HTTP Basic credentials for the origin of `url`. See [config](/reference/config#basicauth). |
-| `bundleId` | `mobile()`, `desktop()` | The installed app to launch. |
-| `appPath` | `mobile()`, `desktop()`, `electron()` | A mobile build, a macOS `.app` or Windows `.exe` on desktop, or an Electron app directory or entry file. See [config](/reference/config#apppath). |
-| `linkBase` | `mobile()` | What `screen.navigate(path)` joins the path to and opens as a link. See [config](/reference/config#linkbase). |
-| `identity` | all | The app's name for recordings. Default: for an HTTP(S) `url`, its origin and base path; for a `file:` `url`, the file's URL; with no `url`, `bundleId`, else `appPath`. See [config](/reference/config#identity). |
-| [`environment`](/reference/config#environment) | all | Separates recordings and sessions by environment. Accepts `'test'`, `'staging'` or `'production'`. Defaults to `'test'` for local hosts, a file URL or no URL, and `'production'` otherwise. |
-| `launchArguments` | `mobile()`, `desktop()`, `electron()` | Arguments the app launches with. Electron takes a list of strings. See [config](/reference/config#launcharguments). |
-| `permissions` | `web()`, `mobile()` | Permissions to grant or deny, or `'all'` to grant every one the engine can. See [config](/reference/config#permissions). |
+`identity` names the app for replay recordings and storage. Without it, a
+context keys them on the origin and base path of the URL the engine opens,
+so a new preview URL starts with an empty cache. An engine with no URL, such
+as `mobile()`, keys them on the engine and `environment` alone, so give two
+different apps on one engine their own `identity`. `environment` keeps
+recordings of `test`, `staging`, and `production` apart, and defaults to
+`test`.
 
 <a id="timeout" />
 <a id="setdefaulttimeout" />
@@ -182,14 +181,12 @@ any context sharing the engine. Import the type from `@e2e-dev/core`.
 | `navigation` | `line` | Where the app went on its own. |
 | `error` | `error` | A failure on a path no call awaited, such as a throwing route handler. The context's `dispose()` fails with it too, not the next call. |
 
-Every event arrives with the secrets redacted, the `app.basicAuth` password
-among them. An `error` arrives as a copy of the error with its message and
+Every event arrives with the secrets you pass to `launch` redacted. An `error` arrives as a copy of the error with its message and
 stack redacted and without its `cause`. What `onEvent` throws, or a promise
 it returns rejects with, is ignored.
 
 ```ts
-await using context = await launch(web(), {
-  app: { url: 'http://localhost:3000' },
+await using context = await launch(web({ app: { url: 'http://localhost:3000' } }), {
   onEvent: (event) => {
     if (event.type === 'notice') console.log(event.message);
     if (event.type === 'error') console.error(event.error);
@@ -212,14 +209,14 @@ import { launch, prepare } from '@e2e-dev/core';
 import { web } from '@e2e-dev/web/engine';
 
 const app = { url: 'https://shop.example.com' };
-await using browser = prepare(web(), { app });
+await using browser = prepare(web({ app }));
 await using alice = await launch(browser, { name: 'alice' });
 await using bob = await launch(browser, { name: 'bob', overrides: { locale: 'de-DE' } });
 ```
 
 `launch(browser, client)` accepts only `name`, `storage`, `signal` and
 `overrides` (`ContextOptions`). Pass all other [launch options](#launch),
-including `app`, `agents` and `headed`, once to `prepare()` (`PrepareOptions`).
+including `identity`, `agents` and `headed`, once to `prepare()` (`PrepareOptions`).
 The first launch resolves those settings for every client. To change
 them, prepare another engine.
 
@@ -238,7 +235,7 @@ several parallel launches fails.
 #### `secrets`
 
 `secrets.get(name)` returns the handle of a secret passed to `launch`, for
-`fill`, `app.basicAuth`, or an agent's params. A step given a name `launch`
+`fill` or an agent's params. A step given a name `launch`
 didn't get throws `SECRET_UNAVAILABLE`.
 
 ```ts
@@ -250,7 +247,7 @@ await context.screen.getByLabel('Password').fill(secrets.get('SHOP_PASSWORD'));
 ### Context
 
 `launch()` returns a `Context<Engine>`. TypeScript infers
-the engine, so `launch(web())` gives you `context.cookies()` and
+the engine, so `launch(web({ app }))` gives you `context.cookies()` and
 `launch(mobile(...))` gives you `context.setLocale()`. Import `Context`
 from `@e2e-dev/core` for a helper that works with every engine, or use
 `Context<WebEngine>` for one that needs browser methods.
@@ -288,9 +285,8 @@ work in a program and a test. Calls use `default` unless you select another
 agent. A built-in agent without a model throws `MODEL_UNAVAILABLE`.
 
 ```ts
-await using cart = await launch(web(), {
+await using cart = await launch(web({ app: { url } }), {
   name: 'add-to-cart',
-  app: { url },
   agents: { shopper: { model } },
   cache: 'read-write',
 });
@@ -336,7 +332,7 @@ throws `UNSUPPORTED_CAPABILITY` from `get` and `set`.
 
 ```ts
 const storage = await context.storage.get();
-await using next = await launch(web(), { app, storage });
+await using next = await launch(web({ app }), { storage });
 ```
 
 <a id="dispose" />

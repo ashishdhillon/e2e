@@ -9,7 +9,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { withAcceleratedClock } from '../helpers/accelerated-clock.ts';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
-import { createFakeEngine, FAKE_APP, FAKE_APP_URL } from '../helpers/fake-engine.ts';
+import { createFakeEngine, FAKE_APP_URL } from '../helpers/fake-engine.ts';
 import type { ScriptedNode } from '../helpers/scripted-scene.ts';
 import { nodeIdFor } from '../helpers/fake-loop-model.ts';
 import { createProject, resultByTitle, runExisting, type FixtureProject } from '../helpers/run-project.ts';
@@ -334,7 +334,7 @@ test('scrolls and sets up', async ({ app, agent, screen }) => {
         appUrl: FAKE_APP_URL,
         config: {
           tests: 'tests/**/*.e2e.ts',
-          targets: [{ name: 'device', engine: fake.engine, app: FAKE_APP }],
+          targets: [{ name: 'device', engine: fake.engine }],
           agents: { default: { executor } },
           cache: 'read-write' as const,
         },
@@ -387,7 +387,7 @@ test('sets up twice', async ({ app, agent, screen }) => {
         appUrl: FAKE_APP_URL,
         config: {
           tests: 'tests/**/*.e2e.ts',
-          targets: [{ name: 'device', engine: fake.engine, app: FAKE_APP }],
+          targets: [{ name: 'device', engine: fake.engine }],
           agents: { default: { executor } },
           cache: 'read-write' as const,
         },

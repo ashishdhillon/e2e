@@ -14,7 +14,7 @@ import { errorMessage, exitCodeForCategory, classifyError } from '@e2e-dev/core/
 import { onBun } from './internal/runtime.ts';
 import { McpOutput } from './mcp/output.ts';
 import { serveMcp, type ServeOptions } from './mcp/server.ts';
-import { processSecrets, registerStaticSecrets } from '@e2e-dev/core/lib/run/secrecy';
+import { processSecrets, registerEngineRedactions, registerStaticSecrets } from '@e2e-dev/core/lib/run/secrecy';
 import { discoverConfig, onConfigLoaded } from './config/load.ts';
 import { loadProjectConfig } from './mcp/config.ts';
 import { killManagedProcessGroups } from './run/managed-process.ts';
@@ -109,6 +109,7 @@ export async function readProjectTelemetry(
     const { configPath } = discoverConfig(project.cwd, project.config);
     if (configPath === undefined || project.loaded.has(configPath)) return;
     const config = await loadProjectConfig(configPath, process.env, 'mcp-exit');
+    registerEngineRedactions(config.targets.map((target) => target.engine), config.allSecrets);
     registerStaticSecrets(config.allSecrets);
     telemetry.applyConfig(config);
   });

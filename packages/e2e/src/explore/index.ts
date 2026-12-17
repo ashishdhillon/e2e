@@ -22,7 +22,7 @@ import { validateChangedSince } from '../run/changes.ts';
 import type { RunEventSink } from '../run/events.ts';
 import type { RunnerOutput } from '../run/process-output.ts';
 import { run, type RunOutcome } from '../run/runner.ts';
-import { registerStaticSecrets, staticOutputLedger, staticSecretLedger } from '@e2e-dev/core/lib/run/secrecy';
+import { registerEngineRedactions, registerStaticSecrets, staticOutputLedger, staticSecretLedger } from '@e2e-dev/core/lib/run/secrecy';
 import type { RecordingMode } from '../types/project.ts';
 import type { BuiltinReporter, E2EConfig } from '../run-types.ts';
 import { createExploreBody } from './body.ts';
@@ -147,6 +147,7 @@ export async function explore(options: ExploreOptions = {}): Promise<ExploreOutc
       env,
       cli: options.agent === undefined ? {} : { agents: [options.agent] },
     });
+    registerEngineRedactions(resolved.targets.map((target) => target.engine), resolved.allSecrets);
     registerStaticSecrets(resolved.allSecrets);
     // The json reporter's document is alone on stdout, in an embedded run too.
     if (resolved.reporters.some((reporter) => builtinId(reporter) === 'json')) options.processOutput?.leaveStdout();

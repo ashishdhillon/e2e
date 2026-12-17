@@ -8,12 +8,12 @@ import type { WebMcp } from './webmcp.ts';
 
 /**
  * `app` on a web target: `open()` activates the first tab or opens it
- * at `app.url`. `close()` closes every tab and keeps the
- * browser context, its cookies, storage, and routes. A `web()` target always
- * declares `app.url`, so `baseUrl` is always set.
+ * at the configured URL or the URL returned by the app's service.
+ * `close()` closes every tab and keeps the browser context, its cookies,
+ * storage, and routes.
  */
 export interface WebApp extends App {
-  /** The target's `app.url` with the run's port and no trailing slash: `${app.baseUrl}/api/users`. */
+  /** The resolved app URL without a trailing slash, as in `${app.baseUrl}/api/users`. */
   readonly baseUrl: string;
 }
 
@@ -39,7 +39,7 @@ export interface FrameScreen extends ScreenQueries {
 export interface WebScreenMembers {
   /** Returns the tab's current URL. */
   url(): Promise<string>;
-  /** Waits for this tab's URL to match: a glob against `app.url`, or a RegExp. */
+  /** Waits for this tab's URL to match: a glob against the resolved app URL, or a RegExp. */
   waitForURL(url: string | RegExp, options?: { timeout?: number }): Promise<void>;
   /** Reloads the tab's document. */
   reload(options?: ActionOptions): Promise<void>;

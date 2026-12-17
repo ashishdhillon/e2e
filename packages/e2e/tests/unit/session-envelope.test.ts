@@ -113,6 +113,13 @@ describe('session load', () => {
       const loaded = await store.load('member', identity);
       expect(await decoded(loaded.state.data)).toEqual({ cookies: [{ name: 'sid', value: 'abc' }] });
       expect(loaded.secrets).toEqual([]);
+      // Warming the cache for `identity` must not allow another app identity to bypass validation (sequentially or concurrently).
+      const otherApp = { ...identity, appIdentity: 'b'.repeat(64) };
+      await expect(store.load('member', otherApp)).rejects.toMatchObject({ code: 'SESSION_MISMATCH' });
+      const [ok, rejected] = await Promise.allSettled([store.load('member', identity), store.load('member', otherApp)]);
+      expect(ok.status).toBe('fulfilled');
+      expect(rejected.status).toBe('rejected');
+      if (rejected.status === 'rejected') expect(rejected.reason).toMatchObject({ code: 'SESSION_MISMATCH' });
     } finally {
       store.cleanup();
     }

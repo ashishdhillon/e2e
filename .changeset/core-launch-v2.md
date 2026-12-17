@@ -2,14 +2,14 @@
 '@e2e-dev/core': minor
 ---
 
-**Breaking:** `launch()` returns an isolated context. Use `await using context = await launch(web(), { app })` for a single client. For explicit cleanup, call `context.dispose()`. Use `app.close()` when you plan to reopen the app. To share an engine, create a lazy owner with `prepare()` and pass it to each launch.
+**Breaking:** `launch()` returns an isolated context. Use `await using context = await launch(web({ app }))` for a single client. For explicit cleanup, call `context.dispose()`. Use `app.close()` when you plan to reopen the app. To share an engine, create a lazy owner with `prepare()` and pass it to each launch.
 
 ```ts
 import { launch, prepare } from '@e2e-dev/core';
 import { web } from '@e2e-dev/web/engine';
 
 const app = { url: 'https://shop.example.com' };
-await using runtime = prepare(web(), { app });
+await using runtime = prepare(web({ app }));
 await using alice = await launch(runtime, { name: 'alice' });
 await using bob = await launch(runtime, { name: 'bob', overrides: { locale: 'pl-PL' } });
 ```
@@ -20,12 +20,12 @@ The first launch starts the runtime. Each client closes independently. Closing t
 
 ```diff
 - import { launch } from '@e2e-dev/core';
-- await using host = await launch(web(), { app: { url }, secrets: { PASSWORD } });
+- await using host = await launch(web({ app: { url } }), { secrets: { PASSWORD } });
 - await using session = await host.newSession();
 - await session.app.open('/login');
 - await session.screen.getByLabel('Password').fill(host.secret('PASSWORD'));
 + import { launch, secrets } from '@e2e-dev/core';
-+ await using context = await launch(web(), { app: { url }, secrets: { PASSWORD } });
++ await using context = await launch(web({ app: { url } }), { secrets: { PASSWORD } });
 + await context.screen.navigate('/login');
 + await context.screen.getByLabel('Password').fill(secrets.get('PASSWORD'));
 ```
@@ -35,7 +35,7 @@ Configure named agents and replay on `launch()`. Each context records verified s
 ```diff
 - const agent = createAgent(session, { model, cache });
 - await agent.act('Apply the coupon', { cacheKey: 'checkout' });
-+ await using checkout = await launch(web(), { app: { url }, agents: { default: { model } }, cache, name: 'checkout' });
++ await using checkout = await launch(web({ app: { url } }), { agents: { default: { model } }, cache, name: 'checkout' });
 + await checkout.screen.navigate('/cart');
 + await checkout.agent.act('Apply the coupon');
 + await checkout.screen.getByText('Discount applied').waitFor();

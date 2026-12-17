@@ -18,7 +18,7 @@ import { createProject, resultByTitle, runExisting, runProject, type FixtureProj
 import type { RunOutcome } from '../helpers/run-project.ts';
 import type { SdkLanguageModel } from '@e2e-dev/core/lib/agent/ai-sdk';
 import type { StepExecutor } from '@e2e-dev/core/lib/agent/executor';
-import { createFakeEngine, FAKE_APP, FAKE_APP_URL } from '../helpers/fake-engine.ts';
+import { createFakeEngine, FAKE_APP_URL } from '../helpers/fake-engine.ts';
 
 const SUITE = `import { test, credentials } from 'e2e';
 
@@ -459,7 +459,7 @@ test('reveals the output', async ({ app, agent, screen }) => {
     const options = {
       appUrl: FAKE_APP_URL,
       config: {
-        targets: [{ name: 'fake', engine: fake.engine, app: FAKE_APP }],
+        targets: [{ name: 'fake', engine: fake.engine }],
         agents: { default: { executor } },
         secrets: { probe, multiline },
         cache: 'read-write' as const,

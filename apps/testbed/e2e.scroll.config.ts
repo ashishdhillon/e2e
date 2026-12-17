@@ -1,4 +1,4 @@
-import type { E2EConfig, StepExecutor } from 'e2e';
+import { server, type E2EConfig, type StepExecutor } from 'e2e';
 import { web } from '@e2e-dev/web';
 
 /**
@@ -33,14 +33,13 @@ const scrollToRow: StepExecutor = {
 export default {
   projectId: 'dev.e2e.testbed-scroll',
   tests: 'tests-scroll/**/*.e2e.ts',
+  services: {
+    app: server({ executable: 'node', args: ['app/server.mjs'], env: { PORT: '4279' }, port: 4279 }),
+  },
   targets: [
     {
       name: 'web',
-      engine: web(),
-      app: {
-        url: 'http://127.0.0.1:4279',
-        command: { executable: 'node', args: ['app/server.mjs'], env: { PORT: '4279' } },
-      },
+      engine: web({ app: { service: 'app' } }),
     },
   ],
   agents: { default: { executor: scrollToRow } },

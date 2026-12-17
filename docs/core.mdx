@@ -69,7 +69,7 @@ to navigate, read the page, and interact with it.
 import { launch } from '@e2e-dev/core';
 import { web } from '@e2e-dev/web/engine';
 
-await using context = await launch(web(), { app: { url: 'https://shop.example.com' } });
+await using context = await launch(web({ app: { url: 'https://shop.example.com' } }));
 
 for (const sku of ['A-1001', 'B-2040']) {
   await context.screen.navigate(`/products/${sku}`);
@@ -87,7 +87,7 @@ On Node.js 24 or Bun, `await using` closes the context at the end of the
 block. On Node.js 22, call `dispose()` in a `finally` block.
 
 ```ts
-const context = await launch(web(), { app: { url: 'https://shop.example.com' } });
+const context = await launch(web({ app: { url: 'https://shop.example.com' } }));
 try {
   await context.screen.navigate('/products/A-1001');
 } finally {
@@ -111,13 +111,13 @@ the context as the script leaves the block.
 const stop = new AbortController();
 process.once('SIGINT', () => stop.abort());
 process.once('SIGTERM', () => stop.abort());
-await using context = await launch(web(), { app: { url: 'https://shop.example.com' }, signal: stop.signal });
+await using context = await launch(web({ app: { url: 'https://shop.example.com' } }), { signal: stop.signal });
 await context.app.open();
 ```
 
 ### Share a browser
 
-To drive two users in the same browser, pass the shared app to `prepare(web(), { app })` once.
+To drive two users in the same browser, prepare the engine once with `prepare(web({ app }))`.
 The first `launch()` starts Chromium. The second opens a separate browser
 context with its own storage. You can also set
 a different viewport for each user.
@@ -127,7 +127,7 @@ import { launch, prepare } from '@e2e-dev/core';
 import { web } from '@e2e-dev/web/engine';
 
 const app = { url: 'https://shop.example.com' };
-await using browser = prepare(web(), { app });
+await using browser = prepare(web({ app }));
 await using alice = await launch(browser, { name: 'alice' });
 await using bob = await launch(browser, {
   name: 'bob',
@@ -195,9 +195,10 @@ on a device.
 import { launch } from '@e2e-dev/core';
 import { mobile } from '@e2e-dev/mobile/engine';
 
-await using context = await launch(mobile({ platform: 'ios' }), {
+await using context = await launch(mobile({
+  platform: 'ios',
   app: { bundleId: 'com.example.shop', linkBase: 'https://shop.example.com' },
-});
+}));
 await context.screen.navigate('/products/A-1001');
 ```
 
@@ -222,7 +223,7 @@ bundle or `.exe`, or `bundleId` for an installed app. Open it with
 import { launch } from '@e2e-dev/core';
 import { desktop } from '@e2e-dev/desktop/engine';
 
-await using context = await launch(desktop(), { app: { appPath: 'build/MyApp.app' } });
+await using context = await launch(desktop({ app: { appPath: 'build/MyApp.app' } }));
 await context.app.open();
 await context.screen.getByRole('textbox', 'Username').fill('ada');
 await context.screen.getByRole('button', 'Sign in').tap();
@@ -253,7 +254,7 @@ storage to read, such as `mobile()`, throws `UNSUPPORTED_CAPABILITY`.
 
 ```ts
 const storage = await context.storage.get();
-await using next = await launch(web(), { app: { url: 'https://shop.example.com' }, storage });
+await using next = await launch(web({ app: { url: 'https://shop.example.com' } }), { storage });
 ```
 
 The blob holds credentials in the clear: keep it out of logs and version
@@ -277,8 +278,7 @@ Give secret values to `launch`, then fill them by name with `secrets.get()`.
 ```ts
 import { launch, secrets } from '@e2e-dev/core';
 
-await using context = await launch(web(), {
-  app: { url: 'https://shop.example.com' },
+await using context = await launch(web({ app: { url: 'https://shop.example.com' } }), {
   secrets: { SHOP_PASSWORD: process.env.SHOP_PASSWORD! },
 });
 await context.screen.navigate('/login');
@@ -335,9 +335,8 @@ import { web } from '@e2e-dev/web/engine';
 import { gateway } from 'ai';
 import { z } from 'zod';
 
-await using context = await launch(web(), {
+await using context = await launch(web({ app: { url: 'https://shop.example.com' } }), {
   name: 'best-coupon',
-  app: { url: 'https://shop.example.com' },
   agents: { default: { model: gateway('anthropic/claude-sonnet-5-5') } },
   // An explicit mode records in CI too, where a defaulted one only replays.
   cache: { dir: '.shop-bot/cache', mode: 'read-write' },
@@ -415,7 +414,6 @@ for each test.
     import { gateway } from 'ai';
 
     const settings = {
-      app: { url: 'http://127.0.0.1:3000' },
       agents: { default: { model: gateway('anthropic/claude-sonnet-5-5') } },
       cache: { dir: '.e2e/cache' },
     };
@@ -424,7 +422,7 @@ for each test.
 
     export const test = base.extend<{ shop: Shop }, { engine: PreparedEngine<WebEngine> }>({
       engine: [async ({}, use) => {
-        await using engine = prepare(web(), settings);
+        await using engine = prepare(web({ app: { url: 'http://127.0.0.1:3000' } }), settings);
         await use(engine);
       }, { scope: 'worker' }],
 
@@ -461,14 +459,13 @@ for each test.
     import { gateway } from 'ai';
 
     const settings = {
-      app: { url: 'http://127.0.0.1:3000' },
       agents: { default: { model: gateway('anthropic/claude-sonnet-5-5') } },
       cache: { dir: '.e2e/cache' },
     };
 
     const test = base.extend<{ engine: PreparedEngine<WebEngine> }>({
       engine: [async ({}, use) => {
-        await using engine = prepare(web(), settings);
+        await using engine = prepare(web({ app: { url: 'http://127.0.0.1:3000' } }), settings);
         await use(engine);
       }, { scope: 'file' }],
     });
@@ -487,7 +484,7 @@ for each test.
 
 | Rule | Why |
 | --- | --- |
-| Shared settings | Set `app`, agents and cache once in `prepare()`. Each test can pass its own `name`, `overrides`, `storage` and `signal` to `launch()`. |
+| Shared settings | Pass the engine with its app, and set agents and cache, once in `prepare()`. Each test can pass its own `name`, `overrides`, `storage` and `signal` to `launch()`. |
 | Signals | `launch` installs no signal handlers, so your runner's `SIGINT` and `SIGTERM` handling and fixture teardown stay in charge. |
 | Cancellation and timeouts | Pass your runner's `AbortSignal` (such as Vitest's `signal`) to `launch()`. In Playwright Test, omit `signal` so fixture teardown still has its own budget to capture failure screenshots. Set `timeout` in `prepare()` for the per-operation default. |
 | Confirm cached steps | Give each test a stable context name. Follow `agent.act()` with a check like `locator.waitFor()` so `dispose()` saves the recording. |

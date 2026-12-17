@@ -117,7 +117,7 @@ describe('keyContextChanges', () => {
   it('names what changed since the recording, with the values a reader can act on', () => {
     expect(keyContextChanges({ ...context, engineName: 'mobile', appIdentity: 'b'.repeat(64) }, context)).toEqual([
       'the engine (mobile -> web)',
-      "the app's identity (app.identity, else its URL) or environment",
+      "the target's identity (explicit, else the engine's app, else the handle's base URL) or environment",
     ]);
   });
 

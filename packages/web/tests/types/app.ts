@@ -1,4 +1,4 @@
-/** Compile-time assertions for `app` on a web target: `web()` requires `app.url`, so `baseUrl` is a string. */
+/** Compile-time assertions for `app` on a web target: `web()` resolves a URL, so `baseUrl` is a string. */
 import { test as core } from 'e2e';
 import { test, type WebApp } from '../../src/index.ts';
 

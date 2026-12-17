@@ -1,125 +1,124 @@
 import { describe, expect, it } from 'vitest';
-import { defineEngine, type EngineAppDeclaration } from '@e2e-dev/core/lib/engine/index';
-import { engineApp } from '@e2e-dev/core/lib/config/app';
-import { checkTargetApp, resolveTargetApp } from '../../src/config/app.ts';
-import { idleStart, startWith } from '../helpers/fake-engine.ts';
+import { resolveConfig } from '../../src/config/resolve-run.ts';
+import { server } from '../../src/config/server.ts';
+import type { Target } from '../../src/types/project.ts';
+import { stubEngine } from '../helpers/fake-engine.ts';
 
-/** An engine that navigates and records what its `validate` saw. */
-function recordingEngine(seen: EngineAppDeclaration[]) {
-  return defineEngine({
-    name: 'recording',
-    version: '1.0.0',
-    platform: 'fake',
-    start: startWith({ navigate: async () => undefined }),
-    validate: (app) => void seen.push(app),
-  });
+const ROOT = '/tmp/e2e-target-project';
+const SERVE = { executable: 'pnpm', args: ['dev'] };
+
+/** Resolves one `web` target declared with `fields`, beside `services`. */
+function resolveTarget(fields: Record<string, unknown>, services?: Record<string, unknown>) {
+  const target = { name: 'web', engine: stubEngine('web'), ...fields } as Target;
+  return resolveConfig({ targets: [target], ...(services === undefined ? {} : { services }) } as never, { projectRoot: ROOT, env: {} });
 }
 
-describe('EngineApp.declared', () => {
-  it('hands the engine every app field but the app process core runs', () => {
-    const seen: EngineAppDeclaration[] = [];
-    const checked = checkTargetApp('phone', recordingEngine(seen), {
-      bundleId: 'com.example.app',
-      appPath: 'build/App.app',
-      linkBase: 'example://',
-      identity: 'example-app',
-      environment: 'staging',
-      launchArguments: ['--fast'],
-      permissions: { camera: 'grant', location: undefined },
-      command: { executable: 'serve' },
-      readyUrl: 'http://localhost:4000/health',
+/** The error resolving one `web` target with `fields`, beside `services`, throws. */
+function refusal(fields: Record<string, unknown>, services?: Record<string, unknown>): unknown {
+  try {
+    resolveTarget(fields, services);
+  } catch (cause) {
+    return cause;
+  }
+  throw new Error('the target resolved');
+}
+
+describe('target app fields', () => {
+  it('refuses the removed app key and points at the engine factory', () => {
+    expect(refusal({ app: { url: 'http://localhost:3000' } })).toMatchObject({
+      code: 'INVALID_CONFIG',
+      message: expect.stringMatching(/^target "web" sets app, which targets no longer accept\. The engine factory takes the app under test: web\(\{ app: \{ url \} \}\).*Move app\.identity and app\.environment onto the target itself, and app\.command into services$/),
     });
-    const expected = {
-      bundleId: 'com.example.app',
-      appPath: 'build/App.app',
-      linkBase: 'example://',
-      identity: 'example-app',
-      environment: 'staging',
-      launchArguments: ['--fast'],
-      permissions: { camera: 'grant' },
-    };
-    expect(seen).toEqual([expected]);
-    expect(checked.declared).toEqual(expected);
-  });
-});
-
-describe('app.linkBase', () => {
-  it("is the engine's to check: core hands it to validate as written, even beside app.url", () => {
-    const seen: EngineAppDeclaration[] = [];
-    checkTargetApp('web', recordingEngine(seen), { url: 'http://127.0.0.1:3000', linkBase: 'shopapp://' });
-    expect(seen).toEqual([{ url: 'http://127.0.0.1:3000', linkBase: 'shopapp://' }]);
-  });
-});
-
-describe('app.basicAuth', () => {
-  const engine = recordingEngine([]);
-
-  it.each([
-    ['a string', 'user:hunter2', 'string'],
-    ['a number', 1234, 'number'],
-    ['null', null, 'null'],
-    ['an array', ['user', 'hunter2'], 'an array'],
-  ])('names only the type of %s, never the value', (_name, basicAuth, type) => {
-    let message = '';
-    try {
-      checkTargetApp('web', engine, { url: 'https://app.example.com', basicAuth });
-    } catch (error) {
-      message = (error as Error).message;
-    }
-    expect(message).toBe(`target "web" app.basicAuth must be an object of { username, password }, got ${type}`);
-    expect(message).not.toContain('hunter2');
-    expect(message).not.toContain('1234');
   });
 
-  it('refuses a plain password too short to redact, which would rewrite ordinary text', () => {
-    let error: unknown;
-    try {
-      checkTargetApp('web', engine, { url: 'https://app.example.com', basicAuth: { username: 'ada', password: 'test' } });
-    } catch (cause) {
-      error = cause;
-    }
-    expect(error).toMatchObject({ code: 'INVALID_CONFIG', message: expect.stringMatching(/^target "web" app\.basicAuth\.password must be at least 6 characters .*; or use secrets\.get\(name\)$/) });
-    expect(() => checkTargetApp('web', engine, { url: 'https://app.example.com', basicAuth: { username: 'ada', password: 'test12' } })).not.toThrow();
-  });
-});
-
-describe('app.basicAuth in validate', () => {
-  const password = 'hunter2-synthetic';
-
-  it('hands validate a placeholder password, and keeps the real one on the declaration open reads', () => {
-    const seen: EngineAppDeclaration[] = [];
-    const checked = checkTargetApp('web', recordingEngine(seen), { url: 'https://app.example.com', basicAuth: { username: 'ada', password } });
-    expect(seen.map((app) => app.basicAuth)).toEqual([{ username: 'ada', password: '<withheld>' }]);
-    expect(checked.declared.basicAuth).toEqual({ username: 'ada', password });
-  });
-
-  it('hands prepare, start, and doctor the declaration without basicAuth', () => {
-    const checked = checkTargetApp('web', recordingEngine([]), { url: 'https://app.example.com', basicAuth: { username: 'ada', password } });
-    const app = engineApp(resolveTargetApp('web', checked, process.cwd()));
-    expect(app.declared).toEqual({ url: 'https://app.example.com' });
-    expect(JSON.stringify(app)).not.toContain(password);
-  });
-
-  it('never echoes the password in the config error an engine throws from what validate saw', () => {
-    // An engine that puts the whole declaration in its error, as a careless one might.
-    const echoing = defineEngine({
-      name: 'echoing',
-      version: '1.0.0',
-      platform: 'fake',
-      start: idleStart,
-      validate: (app) => {
-        throw new Error(`cannot drive ${JSON.stringify(app)}`);
-      },
+  it('names every key a target takes when one is unknown', () => {
+    expect(refusal({ need: ['backend'] })).toMatchObject({
+      code: 'INVALID_CONFIG',
+      message: expect.stringContaining('a target is { name?, engine, identity?, environment?, needs?, trace?, video?, fullyParallel?, failOnAppError? }; did you mean "needs"?'),
     });
-    let message = '';
-    try {
-      checkTargetApp('web', echoing, { url: 'https://app.example.com', basicAuth: { username: 'ada', password } });
-    } catch (error) {
-      message = (error as Error).message;
+  });
+
+  it('takes a non-empty identity, and leaves it unset by default', () => {
+    expect(resolveTarget({ identity: 'shop' }).targets[0]!.identity).toBe('shop');
+    expect(resolveTarget({}).targets[0]).not.toHaveProperty('identity');
+    for (const identity of ['', '  ', 42]) {
+      expect(refusal({ identity })).toMatchObject({ code: 'INVALID_CONFIG', message: 'target "web" identity must be a non-empty string' });
     }
-    expect(message).toContain('target "web": cannot drive');
-    for (const form of [password, Buffer.from(password).toString('base64'), Buffer.from(`ada:${password}`).toString('base64')]) {
-      expect(message).not.toContain(form);
+  });
+
+  it('defaults environment to test and refuses one outside the three', () => {
+    expect(resolveTarget({}).targets[0]!.environment).toBe('test');
+    expect(resolveTarget({ environment: 'staging' }).targets[0]!.environment).toBe('staging');
+    expect(resolveTarget({ environment: 'production' }).targets[0]!.environment).toBe('production');
+    expect(refusal({ environment: 'prod' })).toMatchObject({
+      code: 'INVALID_CONFIG',
+      message: 'target "web" environment must be one of test, staging, production, got "prod"',
+    });
+  });
+
+  it('refuses the removed command and readyUrl keys and points at a server() service', () => {
+    for (const key of ['command', 'readyUrl']) {
+      expect(refusal({ [key]: key === 'command' ? SERVE : 'http://localhost:3000' })).toMatchObject({
+        code: 'INVALID_CONFIG',
+        message: expect.stringMatching(new RegExp(`^target "web" sets ${key}, which targets no longer accept\\. Declare the process in services with server\\(\\{ executable, args \\}\\)`)),
+      });
     }
+  });
+
+  it('takes needs as an object of configured services', () => {
+    const backend = server({ ...SERVE, port: 4000, autoStart: false });
+    const services = { backend };
+    expect(resolveTarget({ needs: { backend } }, services).targets[0]!.needs).toEqual(['backend']);
+    expect(resolveTarget({}).targets[0]!.needs).toEqual([]);
+    expect(refusal({ needs: { backnd: backend } }, services)).toMatchObject({
+      code: 'INVALID_CONFIG',
+      message: 'target "web" needs services.backend under the key "backnd". Use the name it has in services: needs: { backend }',
+    });
+    expect(refusal({ needs: { backend } })).toMatchObject({ code: 'INVALID_CONFIG', message: expect.stringContaining('which isn\'t a service in services') });
+    for (const needs of ['backend', ['backend'], 42]) {
+      expect(refusal({ needs }, services)).toMatchObject({ code: 'INVALID_CONFIG', message: expect.stringContaining('target "web" needs must be an object of services') });
+    }
+  });
+
+  it("checks the service an engine's app names", () => {
+    const engine = { ...stubEngine('web'), service: 'frontnd' };
+    expect(refusal({ engine }, { frontend: server({ ...SERVE, port: 3000 }) })).toMatchObject({
+      code: 'INVALID_CONFIG',
+      message: 'target "web" engine app.service names service "frontnd", which isn\'t configured; services are frontend; did you mean "frontend"?',
+    });
+  });
+
+  it('hints how to reach an unreachable app by what serves it', () => {
+    expect(resolveTarget({}).targets[0]!.unreachableHint).toBe(
+      "start the app there, point the engine's app at where it runs, or serve it from a server() service so the runner starts it",
+    );
+    const engine = { ...stubEngine('web'), service: 'frontend' };
+    expect(resolveTarget({ engine }, { frontend: server({ ...SERVE, port: 3000 }) }).targets[0]!.unreachableHint).toBe(
+      'check that service "frontend" still serves the app. Set log on its server() to keep its output; with reuseExisting the runner may use a process it did not start',
+    );
+  });
+});
+
+describe('target app fields in the config digest', () => {
+  const digest = (fields: Record<string, unknown>, services?: Record<string, unknown>) => resolveTarget(fields, services).configDigest;
+
+  it('changes with identity, environment, and how a server spawns', () => {
+    const backend = server({ ...SERVE, port: 4000, env: { PORT: '4000' } });
+    const services = { backend };
+    const base = digest({ needs: { backend } }, services);
+    expect(digest({ needs: { backend }, identity: 'shop' }, services)).not.toBe(base);
+    expect(digest({ needs: { backend }, environment: 'staging' }, services)).not.toBe(base);
+    expect(digest({}, { backend: server({ ...SERVE, args: ['start'], port: 4000, env: { PORT: '4000' } }) })).not.toBe(base);
+    expect(digest({}, { backend: server({ ...SERVE, port: 4000, env: { PORT: '4000', HOST: '0' } }) })).not.toBe(base);
+  });
+
+  it('takes a server env by variable name, never by value', () => {
+    const backend = server({ ...SERVE, port: 4000, env: { PORT: '4000' } });
+    const other = server({ ...SERVE, port: 4000, env: { PORT: '5000' } });
+    expect(digest({ needs: { backend: other } }, { backend: other })).toBe(digest({ needs: { backend } }, { backend }));
+  });
+
+  it('reads an explicit test environment as the default one', () => {
+    expect(digest({ environment: 'test' })).toBe(digest({}));
   });
 });

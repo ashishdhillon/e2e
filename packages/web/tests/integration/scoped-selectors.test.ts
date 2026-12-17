@@ -11,7 +11,7 @@ import { chromium, type Locator as PwLocator, type Page } from 'playwright-core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { LocatorExpression, SemanticQuery } from '@e2e-dev/core/engine';
 import { web } from '../../src/index.ts';
-import { testPage, appAt, call, openHandle, startWorker, type OpenedHandle, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
+import { testPage, call, openHandle, startWorker, type OpenedHandle, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
 
 const PAGE = `
 <div><li class="x" data-testid="loose">loose</li></div>
@@ -49,7 +49,7 @@ const css = (selector: string, scope?: LocatorExpression): LocatorExpression => 
 });
 
 describe('a selector scoped inside a locator', () => {
-  const engine = web({});
+  const engine = web({ app: { url: 'http://127.0.0.1/' } });
   let worker: AnyWorker;
   let opened: OpenedHandle;
   let handle: AnySurface;
@@ -64,7 +64,7 @@ describe('a selector scoped inside a locator', () => {
   const playwright = (locator: PwLocator) => locator.evaluateAll((elements) => elements.map((element) => element.getAttribute('data-testid')));
 
   beforeAll(async () => {
-    ({ worker } = await startWorker(engine, { app: appAt(undefined) }));
+    ({ worker } = await startWorker(engine));
     opened = await openHandle(worker);
     handle = opened.handle;
     await handle.navigate({ url: 'about:blank' }, operation);

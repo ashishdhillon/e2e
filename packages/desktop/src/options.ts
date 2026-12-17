@@ -1,10 +1,11 @@
-/**
- * What the desktop engine is given: its options, and the platform it runs on.
- * The app under test is the target's `app` (`bundleId`, `appPath`,
- * `launchArguments`); these options only say how the engine drives it.
- */
-
+import type { LaunchArguments } from '@e2e-dev/core';
 import { ConfigurationError, rejectUnknownKeys } from '@e2e-dev/core/engine';
+
+export interface DesktopAppOptions {
+  readonly bundleId?: string | undefined;
+  readonly appPath?: string | undefined;
+  readonly launchArguments?: LaunchArguments | undefined;
+}
 
 /** The desktop operating system the engine drives, as its platform label. */
 export type DesktopPlatform = 'macos' | 'windows';
@@ -15,6 +16,7 @@ export type DesktopPlatform = 'macos' | 'windows';
  * conditional spread.
  */
 export interface DesktopOptions {
+  readonly app: DesktopAppOptions;
   /**
    * What an observation captures. `full` (default) includes static text, so
    * judgments can read labels; `interactive` keeps only the controls and
@@ -53,7 +55,7 @@ export interface DesktopOptions {
   readonly attach?: boolean | undefined;
 }
 
-const OPTION_KEYS = Object.keys({ snapshot: true, physicalInput: true, settle: true, maxDepth: true, attach: true } satisfies Record<keyof DesktopOptions, true>);
+const OPTION_KEYS = Object.keys({ app: true, snapshot: true, physicalInput: true, settle: true, maxDepth: true, attach: true } satisfies Record<keyof DesktopOptions, true>);
 
 /** The options with defaults applied, checked once at config load. */
 export interface ResolvedDesktopOptions {
@@ -73,9 +75,9 @@ const DEFAULT_MAX_DEPTH = 24;
 const MAX_DEPTH_LIMIT = 50;
 
 /** Checks the option bag the way every config option is checked: unknown keys and wrong types fail the config load. */
-export function resolveOptions(options: DesktopOptions | undefined): ResolvedDesktopOptions {
+export function resolveOptions(options: Omit<DesktopOptions, 'app'> | undefined): ResolvedDesktopOptions {
   // Only a missing bag defaults: a null one (from JSON an agent wrote for e2e mcp) is a config error, not the defaults.
-  const bag: DesktopOptions = options === undefined ? {} : options;
+  const bag = options === undefined ? {} : options;
   if (typeof bag !== 'object' || bag === null) throw new ConfigurationError('INVALID_CONFIG', 'desktop() options must be an object');
   rejectUnknownKeys('desktop() options', bag, OPTION_KEYS);
   const { snapshot, physicalInput, settle, maxDepth, attach } = bag;

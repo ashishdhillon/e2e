@@ -4,14 +4,13 @@ import { web, type WebEngine } from '@e2e-dev/web/engine';
 import { gateway } from 'ai';
 
 const settings = {
-  app: { url: 'http://127.0.0.1:3000' },
   agents: { default: { model: gateway('anthropic/claude-sonnet-5-5') } },
   cache: { dir: '.e2e/cache' },
 };
 
 const test = base.extend<{ engine: PreparedEngine<WebEngine> }>({
   engine: [async ({}, use) => {
-    await using engine = prepare(web(), settings);
+    await using engine = prepare(web({ app: { url: 'http://127.0.0.1:3000' } }), settings);
     await use(engine);
   }, { scope: 'file' }],
 });

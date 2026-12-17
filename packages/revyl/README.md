@@ -20,8 +20,8 @@ export default {
         platform: 'android',
         coordinates: 'px',
         device: revyl({ app: 'https://builds.example.com/app.apk', device: 'Pixel 7' }),
+        app: { bundleId: 'com.example.app' },
       }),
-      app: { bundleId: 'com.example.app' },
     },
   ],
   workers: 2,
@@ -46,8 +46,11 @@ import { revylBrowsers } from '@e2e-dev/revyl/web';
 export default {
   targets: [
     {
-      engine: web({ browser: revylBrowsers({ app: '<Revyl Web app id>', url: 'https://staging.example.com' }), viewport: null }),
-      app: { url: 'https://staging.example.com' },
+      engine: web({
+        browser: revylBrowsers({ app: '<Revyl Web app id>', url: 'https://staging.example.com' }),
+        viewport: null,
+        app: { url: 'https://staging.example.com' },
+      }),
     },
   ],
 } satisfies E2EConfig;

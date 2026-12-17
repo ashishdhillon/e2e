@@ -35,7 +35,7 @@ const PASSWORD = 'fixture-password';
 const CREDENTIAL_PASSWORD = 'fixture-credential-password';
 const CONFIG = `import { defineTool, getToolContext } from 'e2e/agent';
 import { z } from 'zod';
-import { createFakeEngine, FAKE_APP } from '../../helpers/fake-engine.ts';
+import { createFakeEngine } from '../../helpers/fake-engine.ts';
 
 let emit;
 const { engine } = createFakeEngine({
@@ -70,7 +70,7 @@ const { engine } = createFakeEngine({
 });
 
 export default {
-  targets: [{ name: 'fake', engine, app: FAKE_APP }],
+  targets: [{ name: 'fake', engine }],
   secrets: { password: '${PASSWORD}' },
   credentials: { buyer: { username: 'buyer@example.test', password: '${CREDENTIAL_PASSWORD}' } },
   agents: {
@@ -292,7 +292,7 @@ describe('MCP attachments to held tests', { timeout: 60_000 }, () => {
     try {
       const dir = project("await screen.navigate('/frame'); await screen.pause();", `
         import { web } from '@e2e-dev/web';
-        export default { targets: [{ name: 'web', engine: web(), app: { url: '${app.url}' } }] };
+        export default { targets: [{ name: 'web', engine: web({ app: { url: '${app.url}' } }) }] };
       `);
       const held = await pause(dir);
       const { client } = await mcp(dir);
@@ -374,7 +374,6 @@ describe('MCP attachments to held tests', { timeout: 60_000 }, () => {
       config: 'e2e.config.ts',
       test: 'checkout',
       engine: '@e2e-dev/web',
-      app: {},
       path: '/echo',
       headed: false,
     };

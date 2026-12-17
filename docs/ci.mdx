@@ -77,7 +77,7 @@ other than empty, `0`, or `false`. To test CI behavior locally, run
 
 By default, e2e uses one worker, retries failed tests once, and reads the
 cache without writing. CI also rejects focused tests (`.only`) and ignores
-`command.reuseExisting`. See [CI defaults](/reference/config#ci) for details.
+`reuseExisting` on a `server()` service. See [CI defaults](/reference/config#ci) for details.
 
 To change the worker and retry defaults, use flags:
 

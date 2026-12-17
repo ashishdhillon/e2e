@@ -16,7 +16,6 @@ import {
   EngineError,
   resolveExpression,
   TestError,
-  type EngineApp,
   type EngineCall,
   type EngineDoctorCheck,
   type EngineDoctorOptions,
@@ -40,7 +39,7 @@ import {
 import { abortError, call, DriverFailure, loadNativeDriver, translate, type ActOptions, type DesktopDriver, type DriverCall, type Envelope, type PointerTarget, type PressOptions, type RawWindow, type Reopened, type RunningCopy } from './driver.ts';
 import { toCombo } from './keys.ts';
 import { checkAppPath, inheritedEnv, sleep, sweepStateDirectories } from './launch-ownership.ts';
-import { desktopApp, launchArgumentList, type DesktopApp } from './app.ts';
+import { launchArgumentList, type DesktopApp } from './app.ts';
 import type { WindowsRead } from './launch-report.ts';
 import { QUIT, STATUS_ITEMS_UNREAD, windowReadable } from './launch-wait.ts';
 import { ancestors, bounded, holds, pressable, sameNode, sameRects, wholeInReadWithItemsOutOfView } from './node-checks.ts';
@@ -81,7 +80,7 @@ interface OpenHandle {
 
 /** The app receives only a subset of the environment passed to `start`. */
 export interface SurfaceStartOptions {
-  readonly app: EngineApp;
+  readonly app: DesktopApp;
   readonly projectRoot: string;
   readonly headed: boolean;
   readonly signal: AbortSignal;
@@ -163,7 +162,7 @@ export class DesktopSurface {
   private driver: DesktopDriver | undefined;
   private app: DesktopApp = {};
   private projectRoot = process.cwd();
-  /** What `app.open()` launches: the target's `appPath` bundle, resolved, else its `bundleId`. */
+  /** What `app.open()` launches: the engine's `app.appPath` bundle, resolved, else its `bundleId`. */
   private launchTarget: LaunchTarget | undefined;
   /** Whether the app is launched in the foreground: with `desktop({ physicalInput })`, or a run that asked for a visible surface (`--headed`). Physical input stays with `desktop({ physicalInput })` alone, since the engine declares it when it is created. */
   private foreground = false;
@@ -220,7 +219,7 @@ export class DesktopSurface {
       throw new ConfigurationError('INVALID_CONFIG', 'desktop({ attach: true }) attaches on macOS only; on Windows the session launches its own copy. Remove attach from the config');
     }
     this.projectRoot = options.projectRoot;
-    this.app = desktopApp(options.app.declared);
+    this.app = options.app;
     this.notice = (message) => options.onEvent({ type: 'notice', message });
     // Clear this before startup can fail so cleanup never quits another runtime's app.
     this.appProcess.clearLaunch();
@@ -343,7 +342,7 @@ export class DesktopSurface {
     }
   }
 
-    async doctor(info: Pick<EngineDoctorOptions, 'app' | 'projectRoot' | 'signal'>): Promise<readonly EngineDoctorCheck[]> {
+  async doctor(info: Pick<EngineDoctorOptions, 'projectRoot' | 'signal'> & { readonly app: DesktopApp }): Promise<readonly EngineDoctorCheck[]> {
     const checks: EngineDoctorCheck[] = [];
     let driver: DesktopDriver | undefined;
     try {
@@ -364,7 +363,7 @@ export class DesktopSurface {
           : { id: 'screen-recording', status: 'warn', message: 'Screenshots need Screen Recording: allow the app that starts e2e in System Settings > Privacy & Security > Screen Recording' },
       );
     }
-    const app = desktopApp(info.app.declared);
+    const app = info.app;
     if (app.appPath !== undefined) {
       const bundle = path.resolve(info.projectRoot, app.appPath);
       // What start checks of the bundle, so a bundle doctor passes is one start accepts.
@@ -405,7 +404,7 @@ export class DesktopSurface {
   /** `restart` once no other launch or quit of this surface is running. */
   private async launchFresh(operation: EngineCall): Promise<void> {
     const target = this.launchTarget;
-    if (target === undefined) throw unsupported("launching the app needs the target's app.bundleId or app.appPath");
+    if (target === undefined) throw unsupported("launching the app needs the engine's app.bundleId or app.appPath");
     if (this.options.attach) {
       const copy = await this.appProcess.attach(target, operation);
       this.forget();

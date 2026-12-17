@@ -39,7 +39,7 @@ Next, we register the API key with `registerProviderKey` so e2e redacts it
 from reports, traces, and model input. Then pass it to your app with `inheritEnv`:
 
 ```ts title="e2e.config.ts"
-import { defineConfig } from 'e2e';
+import { defineConfig, server } from 'e2e';
 import { registerProviderKey } from 'e2e/agent';
 import { web } from '@e2e-dev/web';
 
@@ -47,21 +47,15 @@ registerProviderKey('resend', process.env.RESEND_API_KEY);
 
 export default defineConfig({
   projectId: 'dev.example.signup',
-  targets: [
-    {
-      name: 'web',
-      engine: web(),
-      app: {
-        url: 'http://127.0.0.1:0',
-        command: {
-          executable: 'node',
-          args: ['app/server.mjs'],
-          inheritEnv: ['RESEND_API_KEY'],
-          env: { PORT: '{port}' },
-        },
-      },
-    },
-  ],
+  services: {
+    app: server({
+      executable: 'node',
+      args: ['app/server.mjs'],
+      inheritEnv: ['RESEND_API_KEY'],
+      env: ({ port }) => ({ PORT: String(port) }),
+    }),
+  },
+  targets: [{ name: 'web', engine: web({ app: { service: 'app' } }) }],
 });
 ```
 
@@ -175,8 +169,8 @@ expect(email?.html).toContain('Confirm your email');
   <Card title="Retrying a block" href="/reference/expect#retrying-a-block">
     How `toPass()` retries assertions until they pass or the test times out.
   </Card>
-  <Card title="Config reference" href="/reference/config#command">
+  <Card title="Config reference" href="/reference/config#server">
     How to pass environment variables to your app with `inheritEnv` and `env` on
-    `app.command`.
+    its `server()` service.
   </Card>
 </CardGroup>

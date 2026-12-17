@@ -18,8 +18,8 @@ export default {
   },
   // Pick one with --target or the test:e2e:android and test:e2e:ios scripts.
   targets: [
-    { name: 'android', engine: mobile({ platform: 'android' }), app },
-    { name: 'ios', engine: mobile({ platform: 'ios' }), app },
+    { name: 'android', engine: mobile({ platform: 'android', app }) },
+    { name: 'ios', engine: mobile({ platform: 'ios', app }) },
   ],
   workers: 1,
 } satisfies E2EConfig;

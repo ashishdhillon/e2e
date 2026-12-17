@@ -2,11 +2,11 @@
 import { mobile } from '../../src/index.ts';
 import type { DeviceLease, DeviceProvider, DeviceRequest, DeviceSession, MobileOptions, MobileAppOpenOptions } from '../../src/index.ts';
 
-({ platform: 'ios', device: 'iPhone 16' }) satisfies MobileOptions;
-({ platform: 'android', device: ['Pixel_8', 'Pixel_9'] }) satisfies MobileOptions;
-({ platform: 'ios', settle: 200, transition: 500, snapshot: 'interactive' }) satisfies MobileOptions;
+({ app: { bundleId: 'Settings' }, platform: 'ios', device: 'iPhone 16' }) satisfies MobileOptions;
+({ app: { bundleId: 'Settings' }, platform: 'android', device: ['Pixel_8', 'Pixel_9'] }) satisfies MobileOptions;
+({ app: { bundleId: 'Settings' }, platform: 'ios', settle: 200, transition: 500, snapshot: 'interactive' }) satisfies MobileOptions;
 // `false` skips the settle wait, and a value read from the environment needs no conditional spread.
-({ platform: 'ios', settle: false, device: process.env['E2E_DEVICE'] }) satisfies MobileOptions;
+({ app: { bundleId: 'Settings' }, platform: 'ios', settle: false, device: process.env['E2E_DEVICE'] }) satisfies MobileOptions;
 
 const farm = {
   name: 'farm',
@@ -17,7 +17,7 @@ const farm = {
   }),
   release: async () => undefined,
 } satisfies DeviceProvider;
-({ platform: 'ios', device: farm }) satisfies MobileOptions;
+({ app: { bundleId: 'Settings' }, platform: 'ios', device: farm }) satisfies MobileOptions;
 ({ id: 'lease-1', daemon: { baseUrl: 'http://10.0.0.7:4700' } }) satisfies DeviceLease;
 // @ts-expect-error the lease cannot set the coordinate density.
 ({ id: 'lease-1', client: { coordinateDensity: 2.625 } }) satisfies DeviceLease;
@@ -25,34 +25,34 @@ const farm = {
 ({ id: 'lease-1', client: { coordinateUnit: 'dp' } }) satisfies DeviceLease;
 
 // @ts-expect-error the platform is ios or android.
-({ platform: 'web' }) satisfies MobileOptions;
-({ platform: 'android', coordinates: 'px' }) satisfies MobileOptions;
-({ platform: 'android', coordinates: process.env['E2E_COORDINATES'] === 'px' ? 'px' : undefined }) satisfies MobileOptions<'android'>;
+({ app: { bundleId: 'Settings' }, platform: 'web' }) satisfies MobileOptions;
+({ app: { bundleId: 'Settings' }, platform: 'android', coordinates: 'px' }) satisfies MobileOptions;
+({ app: { bundleId: 'Settings' }, platform: 'android', coordinates: process.env['E2E_COORDINATES'] === 'px' ? 'px' : undefined }) satisfies MobileOptions<'android'>;
 // @ts-expect-error coordinates is Android only: iOS always uses points.
-({ platform: 'ios', coordinates: 'px' }) satisfies MobileOptions<'ios'>;
+({ app: { bundleId: 'Settings' }, platform: 'ios', coordinates: 'px' }) satisfies MobileOptions<'ios'>;
 // @ts-expect-error mobile() takes coordinates on Android only.
-mobile({ platform: 'ios', coordinates: 'px' });
+mobile({ app: { bundleId: 'Settings' }, platform: 'ios', coordinates: 'px' });
 // @ts-expect-error the unit is dp or px.
-({ platform: 'android', coordinates: 'pt' }) satisfies MobileOptions;
-mobile({ platform: 'android', coordinates: 'dp' });
+({ app: { bundleId: 'Settings' }, platform: 'android', coordinates: 'pt' }) satisfies MobileOptions;
+mobile({ app: { bundleId: 'Settings' }, platform: 'android', coordinates: 'dp' });
 
 // A wrapper generic over the platform and an interface that extends the options both compile.
 function mobileFor<P extends 'ios' | 'android'>(platform: P) {
-  return mobile({ platform });
+  return mobile({ app: { bundleId: 'Settings' }, platform });
 }
 mobileFor('ios');
 interface FarmOptions extends MobileOptions {
   readonly farm: string;
 }
-({ platform: 'android', farm: 'eu' }) satisfies FarmOptions;
+({ app: { bundleId: 'Settings' }, platform: 'android', farm: 'eu' }) satisfies FarmOptions;
 // @ts-expect-error the snapshot mode is full or interactive.
-({ platform: 'ios', snapshot: 'all' }) satisfies MobileOptions;
+({ app: { bundleId: 'Settings' }, platform: 'ios', snapshot: 'all' }) satisfies MobileOptions;
 // @ts-expect-error settle is milliseconds or false; true names no window.
-({ platform: 'ios', settle: true }) satisfies MobileOptions;
+({ app: { bundleId: 'Settings' }, platform: 'ios', settle: true }) satisfies MobileOptions;
 // @ts-expect-error the transition budget is a number of milliseconds.
-({ platform: 'ios', transition: '500ms' }) satisfies MobileOptions;
+({ app: { bundleId: 'Settings' }, platform: 'ios', transition: '500ms' }) satisfies MobileOptions;
 // @ts-expect-error a device is a name, a pool of names, or a provider; a lease is none of those.
-({ platform: 'ios', device: { id: 'lease-1', daemon: { baseUrl: 'http://10.0.0.7:4700' } } }) satisfies MobileOptions;
+({ app: { bundleId: 'Settings' }, platform: 'ios', device: { id: 'lease-1', daemon: { baseUrl: 'http://10.0.0.7:4700' } } }) satisfies MobileOptions;
 // @ts-expect-error a provider releases what it leased.
 ({ name: 'farm', acquire: async () => ({ id: 'lease-1', daemon: { baseUrl: 'http://10.0.0.7:4700' } }) }) satisfies DeviceProvider;
 // @ts-expect-error a lease carries the id the provider gets back on release.

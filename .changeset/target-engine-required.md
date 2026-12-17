@@ -11,7 +11,7 @@
   targets: [{
     name: 'web',
 -   platform: 'web',
-    engine: web(),
+    engine: web({ app: { url: 'http://localhost:3000' } }),
   }]
 ```
 

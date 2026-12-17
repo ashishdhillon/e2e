@@ -3,7 +3,7 @@ import { run } from 'e2e/runner';
 import { web } from '@e2e-dev/web';
 
 const config: E2EConfig = {
-  targets: [{ name: 'web', engine: web(), app: { url: 'http://localhost:3000' } }],
+  targets: [{ name: 'web', engine: web({ app: { url: 'http://localhost:3000' } }) }],
 };
 const controller = new AbortController();
 const result = await run({

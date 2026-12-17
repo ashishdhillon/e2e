@@ -15,7 +15,7 @@ import { connectChromium, launchChromium, type LaunchedChromium } from '../../sr
 import { ChromiumConnection } from '../../src/chromium/shared-browser.ts';
 import { importStorageState } from '../../src/chromium/storage.ts';
 import { TargetRouter } from '../../src/chromium/targets.ts';
-import { appAt, call, openHandle, startWorker } from '../helpers/harness.ts';
+import { call, openHandle, startWorker } from '../helpers/harness.ts';
 
 interface Command {
   id: number;
@@ -184,7 +184,7 @@ it('reports history changes during script startup after the engine navigation co
     const address = server.address();
     if (address === null || typeof address === 'string') throw new Error('expected a TCP port');
     const origin = `http://127.0.0.1:${address.port}`;
-    const { worker } = await startWorker({}, { app: appAt(origin) });
+    const { worker } = await startWorker({ app: { url: origin } });
     try {
       const { handle, events } = await openHandle(worker);
       await handle.navigate({ url: origin }, call());

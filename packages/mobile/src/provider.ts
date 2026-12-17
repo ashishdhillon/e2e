@@ -36,10 +36,10 @@ export interface DeviceRequest {
    * answer the same commands differently.
    */
   readonly agentDeviceVersion: string;
-  /** The target's `app.bundleId`: the bundle id or package `app.open()` launches, when the config names one. */
+  /** The engine's `app.bundleId`: the bundle id or package `app.open()` launches, when the config names one. */
   readonly app?: string | undefined;
   /**
-   * The build the engine would install (the target's `app.appPath`),
+   * The build the engine would install (the engine's `app.appPath`),
    * resolved to an absolute path, when the config names one. A provider that installs it itself (uploading it,
    * or naming a build it already hosts) reports `installedApp` on the lease
    * and the engine skips its own install.

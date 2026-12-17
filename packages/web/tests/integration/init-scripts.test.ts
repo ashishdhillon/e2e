@@ -14,7 +14,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { secrets } from 'e2e';
 import { web } from '../../src/engine.ts';
 import type { WebOptions } from '../../src/options.ts';
-import { appAt, driverOf, call, openHandle, startWorker, type Driver, type AnySurface, focusOpened } from '../helpers/harness.ts';
+import { driverOf, call, openHandle, startWorker, type Driver, type AnySurface, focusOpened } from '../helpers/harness.ts';
 
 declare global {
   interface Window {
@@ -53,8 +53,8 @@ describe('init scripts', () => {
   });
 
   /** Starts one worker of `web(options)` and runs `body` on one handle with its web context. */
-  async function attempt(options: WebOptions, body: (browser: Driver, surface: AnySurface) => Promise<void>): Promise<void> {
-    const { worker } = await startWorker(options, { projectRoot, app: appAt(`${url}/`) });
+  async function attempt(options: Omit<WebOptions, 'app'>, body: (browser: Driver, surface: AnySurface) => Promise<void>): Promise<void> {
+    const { worker } = await startWorker({ app: { url: `${url}/` }, ...options }, { projectRoot });
     try {
       const opened = await openHandle(worker);
       try {
@@ -133,8 +133,8 @@ describe('init scripts', () => {
   });
 
   it('fails the run, and a worker, with INVALID_CONFIG when a configured file cannot be read', async () => {
-    const engine = web({ initScripts: [{ path: 'nope.js' }] });
-    await expect(engine.provision!({ runId: 'init-scripts', targetName: 'web', projectRoot, app: appAt(undefined), demand: 1,
+    const engine = web({ app: { url: 'http://localhost/' }, initScripts: [{ path: 'nope.js' }] });
+    await expect(engine.provision!({ runId: 'init-scripts', targetName: 'web', projectRoot, demand: 1,
       signal: new AbortController().signal, headed: false, onEvent: () => undefined })).rejects.toMatchObject({
       code: 'INVALID_CONFIG',
       message: expect.stringMatching(/nope\.js \(ENOENT\)/),

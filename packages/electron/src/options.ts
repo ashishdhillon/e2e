@@ -1,14 +1,8 @@
-/**
- * What the Electron engine is given: its options. The app under test is the
- * target's `app` (`appPath`, `launchArguments`); these options only say how
- * the engine starts Electron and reads its windows.
- */
-
 import { holdsSecret } from './fixture-arguments.ts';
 import type { LaunchExtra } from './app-process.ts';
 import { statSync } from 'node:fs';
 import path from 'node:path';
-import { ConfigurationError, rejectUnknownKeys, TestError, type EngineAppDeclaration } from '@e2e-dev/core/engine';
+import { ConfigurationError, rejectUnknownKeys, TestError } from '@e2e-dev/core/engine';
 
 /** Variables no app is started with, whoever sets them, by their upper-case names. */
 export const REFUSED_ENV: ReadonlySet<string> = new Set(['ELECTRON_RUN_AS_NODE', 'NODE_OPTIONS']);
@@ -19,10 +13,11 @@ export const REFUSED_ENV: ReadonlySet<string> = new Set(['ELECTRON_RUN_AS_NODE',
  * conditional spread.
  */
 export interface ElectronOptions {
+  readonly app?: ElectronAppOptions | undefined;
   /**
    * The executable to start: a packaged app's binary, or an Electron binary
    * of your own; relative to the project root. Default: the `electron`
-   * package installed in the project, which runs the target's `app.appPath`.
+   * package installed in the project, which runs the engine's `app.appPath`.
    */
   readonly executablePath?: string | undefined;
   /**
@@ -44,6 +39,7 @@ export interface ElectronOptions {
 }
 
 const OPTION_KEYS = Object.keys({
+  app: true,
   executablePath: true,
   env: true,
   cwd: true,
@@ -75,24 +71,15 @@ export function ownedArgument(argument: string, platform: NodeJS.Platform = proc
   return undefined;
 }
 
-/** The fields of a target's `app` an Electron target reads. */
-export interface ElectronAppDeclaration {
+/** The fields of an engine's `app` an Electron target reads. */
+export interface ElectronAppOptions {
   /** The app the Electron binary runs: its directory or main script, relative to the project root. */
-  readonly appPath?: string;
+  readonly appPath?: string | undefined;
   /** Arguments after the app path: the app's own switches and Chromium's. */
-  readonly launchArguments?: readonly string[];
+  readonly launchArguments?: readonly string[] | undefined;
 }
 
-/** The Electron fields of a declaration `validate` accepted. */
-export function electronApp(declared: EngineAppDeclaration): ElectronAppDeclaration {
-  const { appPath, launchArguments } = declared;
-  return {
-    ...(typeof appPath === 'string' ? { appPath } : {}),
-    ...(Array.isArray(launchArguments) ? { launchArguments: launchArguments.filter((argument): argument is string => typeof argument === 'string') } : {}),
-  };
-}
-
-/** Checks the target's `app.launchArguments`: the app's own switches and Chromium's, none of the engine's. */
+/** Checks the engine's `app.launchArguments`: the app's own switches and Chromium's, none of the engine's. */
 export function checkLaunchArguments(launchArguments: readonly string[] | undefined): void {
   const owned = launchArguments?.map((argument) => ownedArgument(argument)).find((reason) => reason !== undefined);
   if (owned !== undefined) throw new ConfigurationError('INVALID_CONFIG', `app.launchArguments ${owned}`);

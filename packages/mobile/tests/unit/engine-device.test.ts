@@ -37,7 +37,7 @@ describe('context device members', () => {
 
   it('screen.keyboard types and presses into the focused field', async () => {
     const h = harness({ device: 'iPhone' });
-    await using context = await launch(h.engine, { app: { bundleId: 'Settings' } });
+    await using context = await launch(h.engine);
     await context.app.open();
     const { screen } = context;
     const before = h.fake.calls.length;
@@ -53,7 +53,7 @@ describe('context device members', () => {
 
   it('screen.keyboard refuses a bad argument before it reaches the device', async () => {
     const h = harness({ device: 'iPhone' });
-    await using context = await launch(h.engine, { app: { bundleId: 'Settings' } });
+    await using context = await launch(h.engine);
     await context.app.open();
     const { screen } = context;
     await expect(screen.keyboard.press(secrets.get('PIN') as never)).rejects.toMatchObject({ code: 'POLICY_DENIED', message: expect.stringContaining('screen.keyboard.press') });
@@ -72,7 +72,7 @@ describe('context device members', () => {
     [null, 'INVALID_ARGUMENT'],
   ] as const)('screen.keyboard.press(%s) fails with %s before any device call', async (key, code) => {
     const h = harness({ device: 'iPhone' });
-    await using context = await launch(h.engine, { app: { bundleId: 'Settings' } });
+    await using context = await launch(h.engine);
     await context.app.open();
     const { screen } = context;
     const before = h.fake.calls.length;
@@ -82,7 +82,7 @@ describe('context device members', () => {
 
   it('screen.keyboard.press names a string that is no key by its length only, since it may be typed input', async () => {
     const h = harness({ device: 'iPhone' });
-    await using context = await launch(h.engine, { app: { bundleId: 'Settings' } });
+    await using context = await launch(h.engine);
     await context.app.open();
     const { screen } = context;
     const refused = screen.keyboard.press('hunter2');
@@ -92,7 +92,7 @@ describe('context device members', () => {
 
   it('screen.keyboard.type refuses anything but a string, such as a Secret, before any device call', async () => {
     const h = harness({ device: 'iPhone' });
-    await using context = await launch(h.engine, { app: { bundleId: 'Settings' } });
+    await using context = await launch(h.engine);
     await context.app.open();
     const { screen } = context;
     const before = h.fake.calls.length;

@@ -28,11 +28,11 @@ afterEach(() => {
 /** A config on the fake engine, `behavior` its `createFakeEngine` options, `extra` more config keys. */
 function fakeConfig(behavior = '{}', extra = ''): string {
   return `import type { E2EConfig } from 'e2e';
-import { createFakeEngine, FAKE_APP } from '../../helpers/fake-engine.ts';
+import { createFakeEngine } from '../../helpers/fake-engine.ts';
 
 export default {
   tests: 'tests/**/*.e2e.ts',
-  targets: [{ name: 'fake', engine: createFakeEngine(${behavior}).engine, app: FAKE_APP }],
+  targets: [{ name: 'fake', engine: createFakeEngine(${behavior}).engine }],
   workers: 1,
   cache: 'off',${extra}
 } satisfies E2EConfig;

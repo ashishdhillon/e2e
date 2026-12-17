@@ -10,7 +10,6 @@ import type { Unique } from './params.ts';
 import type { RecordedAction } from './cache/trace.ts';
 import type { PROJECT_TOOL_EVENT_PREFIX } from './agent/action-names.ts';
 import type { StepCacheInfo } from './run/steps.ts';
-import type { EngineBasicAuth } from './engine/index.ts';
 import type { KeyModifier, ScrollDirection, ScrollEdge, SelectOption, ViewportPoint } from './engine/contract.ts';
 import type { CacheStore } from './cache/store.ts';
 import type { AgentConfig as CoreAgentConfig, AgentsConfig as CoreAgentsConfig } from './types/agent-config.ts';
@@ -1120,81 +1119,6 @@ export type LaunchArgumentValue = string | number | boolean | readonly string[];
  * value, read from the environment, is the entry left out.
  */
 export type LaunchArguments = readonly string[] | Readonly<Record<string, LaunchArgumentValue | undefined>>;
-
-/** The app an engine drives. Each engine validates the fields it supports. */
-export interface AppConfig {
-  /**
-   * Base URL of an addressable app: `app.open()` opens it and relative
-   * navigation resolves against it. WHATWG-normalized; no userinfo, query, or
-   * fragment; a missing scheme becomes `https://`, or `http://` for a
-   * loopback host. Plain HTTP is accepted for loopback hosts only. A `file:`
-   * URL names one file on this machine, with no host, that a locally
-   * launched browser opens; navigation then stays in its directory. A loopback URL with port 0 requires a runner-managed server.
-   */
-  url?: string | undefined;
-  /**
-   * HTTP Basic credentials for the origin of `url`. The password is a plain
-   * string or `secrets.get(name)`; a plain string must be at least 6
-   * characters and is redacted as the secret `<target>.basicAuth.password`.
-   * The username takes no `:` (RFC 7617).
-   */
-  basicAuth?: EngineBasicAuth | undefined;
-  /**
-   * The installed app a device target launches: a bundle id, an Android
-   * package name, or a display name the device resolves (`Settings`).
-   */
-  bundleId?: string | undefined;
-  /**
-   * Where `screen.navigate(path)` opens on a device target: the link base a path
-   * joins, so `screen.navigate('/orders/42')` opens `https://shop.example.com/orders/42`
-   * (a universal or App Link) or, with `shopapp://`, `shopapp://orders/42`
-   * (a custom scheme), in the pinned app. The engine checks and joins it:
-   * `mobile()` takes it, and refuses `file:`, `data:`, `javascript:`,
-   * `view-source:`, `blob:`, and `filesystem:`; a browser target refuses it.
-   */
-  linkBase?: string | undefined;
-  /**
-   * The build a device target runs against, an iOS `.app` bundle or an
-   * Android `.apk`, resolved against the project root. Without `bundleId`,
-   * the app it installs is the one launched.
-   */
-  appPath?: string | undefined;
-  /**
-   * Stable logical identity of the app under test, keying replay cache and
-   * session entries. Defaults to the URL's origin and base path, else
-   * `bundleId`, else `appPath`, so an ephemeral per-deploy origin (a PR
-   * preview) cold-starts every entry; an explicit identity keys them by what
-   * the app *is* instead of where it is served this run. Never share one
-   * identity across genuinely different apps: recorded traces would replay
-   * across them.
-   */
-  identity?: string | undefined;
-  /**
-   * Separates replay recordings and sessions for the same app. Defaults to
-   * `test` for loopback, `.localhost` and `.test` hosts, a file URL or no URL,
-   * and `production` otherwise. The runner also shows it in the report.
-   */
-  environment?: 'test' | 'staging' | 'production' | undefined;
-  /**
-   * Arguments a device app is launched with on every fresh launch
-   * (`app.open()`, `app.open({ restart: true })`). Arguments that
-   * select a build mode change what the app is: give each mode its own
-   * `identity` so their recordings stay apart.
-   */
-  launchArguments?: LaunchArguments | undefined;
-  /**
-   * Permissions the app holds, by name. A device app has each granted,
-   * denied, or reset before every fresh launch. A browser target takes
-   * `grant` only and holds it on every page of the attempt; what it leaves
-   * out is the browser's default, which headless Chromium refuses. The
-   * engine checks the names its platform knows. `'all'` grants every
-   * permission the engine can grant on its platform. An `undefined` value is
-   * the permission left out.
-   */
-  permissions?: Readonly<Record<string, AppPermissionState | undefined>> | 'all' | undefined;
-  /** Request headers for engines that accept them on the app. */
-  headers?: Readonly<Record<string, string>> | undefined;
-}
 
 /**
  * A live AI SDK language model instance: `gateway('openai/gpt-6-luna-fast')`

@@ -9,6 +9,6 @@ export { electron } from './engine.ts';
 export type { ElectronEngine } from './engine.ts';
 /** The engine factory again, as the default export: what `e2e mcp` calls when `open_session` names this package as its `engine`. */
 export { electron as default } from './engine.ts';
-export type { ElectronOptions } from './options.ts';
+export type { ElectronAppOptions, ElectronOptions } from './options.ts';
 export type { Dialog, DialogHandler } from './dialogs.ts';
 export type { ElectronApp, ElectronAppOpenOptions, ElectronContext, ElectronContextMembers, ElectronExtension, ElectronKeyboard, ElectronMainModule, ElectronMenu, ElectronMenuItem, ElectronMetadata, ElectronMouse, ElectronPressOptions, ElectronScreen, ElectronTypeOptions } from './fixtures.ts';

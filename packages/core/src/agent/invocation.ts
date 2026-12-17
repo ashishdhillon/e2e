@@ -5,12 +5,11 @@
  * explicit deadline, a model-call budget, and no shared model transcript.
  */
 
-import { isFileApp } from '../config/app.ts';
 import type { StepExecutorContext } from './executor.ts';
 import type { JSONSchema7 } from 'ai';
 import type { AgentCacheContext } from '../cache/context.ts';
 import type { ResolvedAgentConfig } from '../config/agent.ts';
-import type { ResolvedApp, ResolvedConfig } from '../config/resolve.ts';
+import type { ResolvedConfig } from '../config/resolve.ts';
 import type { TargetSession } from '../engine/surface.ts';
 import type { DebugTrace } from '../internal/debug.ts';
 import { timestamp } from '../internal/ids.ts';
@@ -95,8 +94,6 @@ export interface AgentContext {
   readonly config: ResolvedConfig;
   /** The target this attempt runs on. */
   readonly target: StepExecutorContext['target'];
-  /** The app the target drives, as its config resolved it. */
-  readonly app: ResolvedApp;
   /** The attempt's identity, end signal, and executor scratch memory. */
   readonly attempt: ExecutorAttempt;
   /**
@@ -237,26 +234,26 @@ export class Invocation {
       { kind: 'observation', phase: 'agent.observe' },
       async () => {
         // A file app's pixels can show a frame of another local file, which no tree lists and no rule can place.
-        const fileApp = isFileApp(this.runtime.app);
-        if (fileApp && this.options.vision === 'only') {
+        const { allowPixels } = this.session;
+        if (!allowPixels && this.options.vision === 'only') {
           throw new AgentError(
             'POLICY_DENIED',
-            `${this.options.api} was called with vision: 'only', but no screenshot of an app opened from a file is sent to a model`,
+            `${this.options.api} was called with vision: 'only', but this session forbids sending screenshots to a model`,
           );
         }
-        const pixelsAllowed = this.options.vision !== false && !fileApp;
+        const pixelsAllowed = this.options.vision !== false && allowPixels;
         const raw = await retryingObserve({
-          capture: () => this.session.observe(this.operation(), { pixels: this.pixelTier && !fileApp, pixelFallback: pixelsAllowed }),
+          capture: () => this.session.observe(this.operation(), { pixels: this.pixelTier && allowPixels, pixelFallback: pixelsAllowed }),
           guard: (cause) => this.checkDeadline(cause),
           signal: this.runtime.engine.signal,
         });
-        checkObservedLocation(raw.location, this.runtime.app.base);
+        checkObservedLocation(raw.location, this.runtime.engine.session.baseUrl, raw.withheld);
         const prepared = prepareObservation(raw, {
           redact: this.runtime.redact,
           redactCut: this.runtime.redactCut,
           maxBytes: this.observationByteBudget(),
           pixelsAllowed,
-          appOrigin: this.runtime.app.base?.origin,
+          appOrigin: this.runtime.engine.session.baseUrl?.origin,
         });
         return prepared;
       },

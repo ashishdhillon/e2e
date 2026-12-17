@@ -13,7 +13,6 @@ import { createModelAdapter } from '@e2e-dev/core/lib/agent/model/sdk';
 import { ModelOutputInvalidError } from '@e2e-dev/core/lib/agent/model/adapter';
 import { loadAiSdk } from '@e2e-dev/core/lib/agent/ai-sdk';
 import { AgentError, isAgentError } from '@e2e-dev/core/lib/agent/error';
-import { engineApp } from '@e2e-dev/core/lib/config/app';
 import { modelLabel, type ResolvedAgentConfig, type ResolvedModel } from '@e2e-dev/core/lib/config/agent';
 import { discoverConfig, loadConfigModule, missingConfigError } from '../config/load.ts';
 import { type ResolvedConfig } from '../config/project.ts';
@@ -29,7 +28,7 @@ import { loginOf } from '../oauth/login-model.ts';
 import { apiKeyFor, getProvider, loginHint, type ProviderId } from '../oauth/providers.ts';
 import { defaultCredentialStore } from '../oauth/store.ts';
 import { bounded } from '../report/format.ts';
-import { redactError, registerStaticSecrets } from '@e2e-dev/core/lib/run/secrecy';
+import { redactError, registerEngineRedactions, registerStaticSecrets } from '@e2e-dev/core/lib/run/secrecy';
 import type { RunnerOutput } from '../run/process-output.ts';
 
 /** The `schemaVersion` of `e2e doctor --json`, described by `schema/doctor-v1.schema.json`. */
@@ -184,6 +183,7 @@ async function loadConfig(options: DoctorOptions): Promise<ResolvedConfig> {
     if (discovered.configPath === undefined) throw missingConfigError(options.cwd);
     const raw = await loadConfigModule(discovered.configPath);
     const config = resolveConfig(raw, { projectRoot: discovered.projectRoot, configPath: discovered.configPath, env: options.env, cli: {} });
+    registerEngineRedactions(config.targets.map((target) => target.engine), config.allSecrets);
     registerStaticSecrets(config.allSecrets);
     return config;
   });
@@ -205,7 +205,6 @@ async function engineChecks(target: ResolvedTarget, config: ResolvedConfig, opti
   const pending = Promise.resolve().then(() =>
     hook({
       projectRoot: config.projectRoot,
-      app: engineApp(target.app),
       headed: options.headed,
       signal,
       onEvent: (event) => options.notice(target.name, event.message),

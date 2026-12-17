@@ -327,7 +327,7 @@ describe('DesktopSurface: doctor', () => {
     const fake = fakeDriver();
     fake.screenRecording = false;
     const surface = new DesktopSurface(resolveOptions({}), 'macos', () => fake);
-    const checks = await surface.doctor({ projectRoot: process.cwd(), app: { declared: { bundleId: 'com.example.app' } }, signal });
+    const checks = await surface.doctor({ projectRoot: process.cwd(), app: { bundleId: 'com.example.app' }, signal });
     expect(checks).toEqual([
       { id: 'desktop-driver', status: 'pass', message: 'desktop driver 0.0.0-test' },
       { id: 'accessibility', status: 'pass', message: expect.any(String) },
@@ -339,7 +339,7 @@ describe('DesktopSurface: doctor', () => {
     const surface = new DesktopSurface(resolveOptions({}), 'macos', () => {
       throw new Error('no native driver for this machine');
     });
-    const checks = await surface.doctor({ projectRoot: process.cwd(), app: { declared: { bundleId: 'com.example.app' } }, signal });
+    const checks = await surface.doctor({ projectRoot: process.cwd(), app: { bundleId: 'com.example.app' }, signal });
     expect(checks).toEqual([{ id: 'desktop-driver', status: 'fail', message: 'no native driver for this machine' }]);
   });
 
@@ -347,7 +347,7 @@ describe('DesktopSurface: doctor', () => {
     const directory = scratchDir();
     mkdirSync(path.join(directory, 'Empty.app'));
     const surface = new DesktopSurface(resolveOptions({}), 'macos', () => fakeDriver());
-    const appPath = async (app: { appPath: string }) => (await surface.doctor({ projectRoot: directory, app: { declared: app }, signal })).find((check) => check.id === 'app-path');
+    const appPath = async (app: { appPath: string }) => (await surface.doctor({ projectRoot: directory, app, signal })).find((check) => check.id === 'app-path');
     expect(await appPath({ appPath: 'Empty.app' })).toMatchObject({ status: 'fail', message: expect.stringMatching(/no Contents\/Info.plist/) });
     expect(await appPath({ appPath: 'Missing.app' })).toMatchObject({ status: 'fail', message: expect.stringMatching(/does not exist/) });
   });
@@ -370,7 +370,7 @@ describe('DesktopSurface: doctor', () => {
     writeFileSync(path.join(directory, 'Unnamed.app', 'Contents', 'Info.plist'), plist('<key>CFBundleIdentifier</key><string>dev.e2e.unnamed</string>'));
     writeFileSync(path.join(directory, 'Unnamed.app', 'Contents', 'MacOS', 'Unnamed'), '', { mode: 0o755 });
     const surface = new DesktopSurface(resolveOptions({}), 'macos', () => fakeDriver());
-    const appPath = async (app: { appPath: string; bundleId?: string }) => (await surface.doctor({ projectRoot: directory, app: { declared: app }, signal })).find((check) => check.id === 'app-path');
+    const appPath = async (app: { appPath: string; bundleId?: string }) => (await surface.doctor({ projectRoot: directory, app, signal })).find((check) => check.id === 'app-path');
     expect(await appPath({ appPath: 'Anonymous.app' })).toMatchObject({ status: 'fail', message: expect.stringMatching(/declares no CFBundleIdentifier/) });
     expect(await appPath({ appPath: 'Built.app', bundleId: 'com.example.other' })).toMatchObject({ status: 'fail', message: expect.stringMatching(/is not the CFBundleIdentifier "dev.e2e.built"/) });
     expect(await appPath({ appPath: 'Built.app', bundleId: 'dev.e2e.built' })).toMatchObject({ status: 'pass' });

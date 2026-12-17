@@ -1,6 +1,6 @@
 /**
- * The agent's `navigate` tool runs on browser targets (`app.url`) and device
- * targets (`app.linkBase`). Core hands the URL to the engine's `navigate` as
+ * The agent's `navigate` tool runs on browser handles (with a base URL) and
+ * device handles (whose engine joins a link base). Core hands the URL to the engine's `navigate` as
  * written; the engine resolves it and enforces its scheme policy.
  */
 import { describe, expect, it } from 'vitest';
@@ -16,7 +16,8 @@ import { startWith } from '../helpers/fake-engine.ts';
 runAgentStepsOnFakeTime();
 
 interface RunNavigateOptions {
-  readonly app?: { readonly url?: string; readonly bundleId?: string; readonly linkBase?: string };
+  /** The handle's base URL. */
+  readonly baseUrl?: string;
   readonly pinned?: boolean;
   readonly navigateUrl?: string;
   /** What the engine's `navigate` opens for the URL core hands it; a throw is the engine refusing it. */
@@ -35,8 +36,8 @@ async function runNavigate(options: RunNavigateOptions) {
     name: 'fake',
     version: '1',
     platform: options.pinned ? 'ios' : 'web',
-    ...(options.pinned ? { validate: (app) => (typeof app['bundleId'] === 'string' ? { appIdentity: app['bundleId'] } : undefined) } : {}),
     start: startWith({
+      ...(options.baseUrl === undefined ? {} : { baseUrl: options.baseUrl }),
       observe: async () => snapshot([]),
       navigate: async ({ url }) => { navigated.push(options.resolve === undefined ? url : options.resolve(url)); },
       ...(options.pinned ? { openApp: async () => undefined } : {}),
@@ -52,7 +53,6 @@ async function runNavigate(options: RunNavigateOptions) {
   });
   const { fixtures, steps } = await attemptFixtures(engine, {
     config: { agents: { default: { model } } },
-    ...(options.app === undefined ? {} : { app: options.app }),
   });
   await fixtures.agent.act('open the screen');
   const action = steps.completed()[0]?.events?.find((event) => event.kind === 'engine');
@@ -66,29 +66,27 @@ async function runNavigate(options: RunNavigateOptions) {
 
 describe('agent navigate tool', () => {
   it('is offered on both browser targets and device targets that declare navigate', async () => {
-    expect((await runNavigate({ app: { url: 'http://127.0.0.1:9' } })).toolNames).toContain('navigate');
-    expect((await runNavigate({ pinned: true, app: { bundleId: 'com.example.app' } })).toolNames).toContain('navigate');
-    expect((await runNavigate({ pinned: true, app: { bundleId: 'com.example.app', linkBase: 'myapp://' } })).toolNames).toContain('navigate');
+    expect((await runNavigate({ baseUrl: 'http://127.0.0.1:9' })).toolNames).toContain('navigate');
+    expect((await runNavigate({ pinned: true })).toolNames).toContain('navigate');
   });
 
   it('hands a device engine the URL as written, trimmed, and records it as given', async () => {
-    const app = { bundleId: 'com.example.app', linkBase: 'myapp://' };
-    const relative = await runNavigate({ pinned: true, app, navigateUrl: ' /orders/42 ' });
+    const relative = await runNavigate({ pinned: true, navigateUrl: ' /orders/42 ' });
     expect(relative.navigated).toEqual(['/orders/42']);
     expect(relative.action).toMatchObject({ kind: 'engine', detail: 'navigate to "/orders/42"' });
 
-    const absolute = await runNavigate({ pinned: true, app, navigateUrl: 'myapp://orders/42?tab=items' });
+    const absolute = await runNavigate({ pinned: true, navigateUrl: 'myapp://orders/42?tab=items' });
     expect(absolute.navigated).toEqual(['myapp://orders/42?tab=items']);
     expect(absolute.action).toMatchObject({ kind: 'engine', detail: 'navigate to "myapp://orders/42?tab=items"' });
   });
 
   it("records a browser URL on the app's origin without that origin, so replay opens it wherever the app runs", async () => {
     const appUrl = 'http://127.0.0.1:9/app/';
-    const sameOrigin = await runNavigate({ app: { url: appUrl }, resolve: browserResolver(appUrl), navigateUrl: 'http://127.0.0.1:9/app/orders' });
+    const sameOrigin = await runNavigate({ baseUrl: appUrl, resolve: browserResolver(appUrl), navigateUrl: 'http://127.0.0.1:9/app/orders' });
     expect(sameOrigin.navigated).toEqual(['http://127.0.0.1:9/app/orders']);
     expect(sameOrigin.action).toMatchObject({ kind: 'engine', detail: 'navigate to "/app/orders"' });
 
-    const relative = await runNavigate({ app: { url: appUrl }, resolve: browserResolver(appUrl), navigateUrl: 'orders' });
+    const relative = await runNavigate({ baseUrl: appUrl, resolve: browserResolver(appUrl), navigateUrl: 'orders' });
     expect(relative.navigated).toEqual(['http://127.0.0.1:9/app/orders']);
     expect(relative.action).toMatchObject({ kind: 'engine', detail: 'navigate to "orders"' });
   });
@@ -96,7 +94,7 @@ describe('agent navigate tool', () => {
   it("reports the engine's refusal to the model as a failed navigate", async () => {
     const appUrl = 'http://127.0.0.1:9';
     for (const bad of ['file:///etc/passwd', 'javascript:alert(1)', 'data:text/html,x', 'view-source:file:///etc/passwd', 'myapp://orders/42']) {
-      const denied = await runNavigate({ app: { url: appUrl }, resolve: browserResolver(appUrl), navigateUrl: bad });
+      const denied = await runNavigate({ baseUrl: appUrl, resolve: browserResolver(appUrl), navigateUrl: bad });
       expect(denied.navigated, bad).toEqual([]);
       expect(denied.toolResult, bad).toContain('POLICY_DENIED');
       expect(denied.action, bad).toMatchObject({ kind: 'engine', status: 'failed', code: 'POLICY_DENIED' });
@@ -104,17 +102,15 @@ describe('agent navigate tool', () => {
 
     const noAppUrl = await runNavigate({ resolve: browserResolver(undefined), navigateUrl: '/orders/42' });
     expect(noAppUrl.navigated).toEqual([]);
-    expect(noAppUrl.toolResult).toContain('needs an app URL');
+    expect(noAppUrl.toolResult).toContain('needs a base URL');
   });
 
   it('refuses a URL with credentials before the engine, so they never reach the step log or the cache', async () => {
-    for (const app of [{ bundleId: 'com.example.app', linkBase: 'https://shop.example.com' }, { bundleId: 'com.example.app' }]) {
-      const denied = await runNavigate({ pinned: true, app, navigateUrl: 'https://user:hunter22@shop.example.com/a' });
-      expect(denied.navigated).toEqual([]);
-      expect(denied.toolResult).toContain('POLICY_DENIED');
-      expect(JSON.stringify(denied.action ?? {})).not.toContain('hunter22');
-    }
-    const web = await runNavigate({ app: { url: 'http://127.0.0.1:9' }, navigateUrl: 'http://user:hunter22@127.0.0.1:9/a' });
+    const device = await runNavigate({ pinned: true, navigateUrl: 'https://user:hunter22@shop.example.com/a' });
+    expect(device.navigated).toEqual([]);
+    expect(device.toolResult).toContain('POLICY_DENIED');
+    expect(JSON.stringify(device.action ?? {})).not.toContain('hunter22');
+    const web = await runNavigate({ baseUrl: 'http://127.0.0.1:9', navigateUrl: 'http://user:hunter22@127.0.0.1:9/a' });
     expect(web.navigated).toEqual([]);
     expect(web.toolResult).toContain('POLICY_DENIED');
   });
@@ -122,9 +118,9 @@ describe('agent navigate tool', () => {
   it('refuses scheme-relative credentials too, whatever base the app has', async () => {
     const appUrl = 'http://127.0.0.1:9/app/';
     for (const options of [
-      { app: { url: appUrl }, resolve: browserResolver(appUrl) },
+      { baseUrl: appUrl, resolve: browserResolver(appUrl) },
       { resolve: browserResolver(undefined) },
-      { pinned: true, app: { bundleId: 'com.example.app', linkBase: 'https://shop.example.com' } },
+      { pinned: true },
     ]) {
       const denied = await runNavigate({ ...options, navigateUrl: ' //user:hunter22@shop.example.com/a ' });
       expect(denied.navigated).toEqual([]);

@@ -57,13 +57,6 @@ function unreachableApp(cause: unknown, url: string, hint = 'check that the app 
   );
 }
 
-/** The target's navigation base for step labels: `app.url`, else a declared deep-link base such as `app.linkBase`. */
-function labelBaseOf(app: ResolvedTarget['app']): string | undefined {
-  if (app.base !== undefined) return app.base.href;
-  const linkBase = app.declared['linkBase'];
-  return typeof linkBase === 'string' && linkBase.trim() !== '' ? linkBase : undefined;
-}
-
 /** Strips only the `file://...:line:col` module location on JS stack-frame lines so loader query params do not look like navigation URLs. */
 function stackWithoutModuleFrames(stack: string): string {
   return stack
@@ -89,14 +82,13 @@ function causeHasSensitiveUrl(cause: unknown, seen = new WeakSet<object>()): boo
 }
 
 /** Preserve the error category and scrubbed diagnostic without carrying a credential-bearing driver stack or nested cause into the report. */
-function failedOpen(target: Pick<ResolvedTarget, 'app'>, url: string, cause: unknown): unknown {
-  const { base } = target.app;
+function failedOpen(target: Pick<ResolvedTarget, 'unreachableHint'>, base: LocatorEngine['session']['baseUrl'], url: string, cause: unknown): unknown {
   const resolved = URL.parse(url, base?.href);
   if (resolved !== null && ['http:', 'https:'].includes(resolved.protocol)) {
-    const unreachable = unreachableApp(cause, printableUrl(resolved.href), target.app.unreachableHint);
+    const unreachable = unreachableApp(cause, printableUrl(resolved.href), target.unreachableHint);
     if (unreachable !== undefined) return unreachable;
   }
-  const label = navigationLabel(url, labelBaseOf(target.app));
+  const label = navigationLabel(url, base?.href);
   const trimmed = url.trim();
   const resolvedSensitive =
     resolved !== null && (resolved.username !== '' || resolved.password !== '' || resolved.search !== '' || resolved.hash !== '');
@@ -128,6 +120,7 @@ export type LifecycleEnvironment = Pick<ClientEnvironment, 'config' | 'steps' | 
 /** Builds the app lifecycle of `environment`'s session over the screen `engine` names. */
 export function appLifecycle(environment: LifecycleEnvironment, engine: LocatorEngine): AppLifecycle {
   const { config, steps, target } = environment;
+  const base = engine.session.baseUrl;
   const recordings = sessionRecordings(environment.session, target.name);
   /** The session recorder follows the active screen even when called on a background tab. */
   const recordingOperation = () => {
@@ -150,18 +143,13 @@ export function appLifecycle(environment: LifecycleEnvironment, engine: LocatorE
 
   return {
     async openInitial() {
-      const { base } = target.app;
       if (engine.session.app.hasOpen) {
         try {
           await this.open();
           return true;
         } catch (cause) {
-          // An engine with no configured app.url and no pinned app has nothing to open yet (APP_URL_REQUIRED on browsers, UNSUPPORTED_CAPABILITY on unpinned devices).
-          if (
-            base === undefined &&
-            isE2EError(cause) &&
-            (cause.code === 'APP_URL_REQUIRED' || (target.app.appIdentity === undefined && cause.code === 'UNSUPPORTED_CAPABILITY'))
-          ) {
+          // A handle without a base URL may need an explicit destination (`APP_URL_REQUIRED`).
+          if (base === undefined && isE2EError(cause) && cause.code === 'APP_URL_REQUIRED') {
             return false;
           }
           throw cause;
@@ -174,7 +162,7 @@ export function appLifecycle(environment: LifecycleEnvironment, engine: LocatorE
         }
         throw new ConfigurationError(
           'UNSUPPORTED_CAPABILITY',
-          `target "${target.name}" sets app.url, but engine ${target.engine.name} can neither open the app nor navigate to ${base.href}`,
+          `target "${target.name}" has a base URL, but engine ${target.engine.name} can neither open the app nor navigate to ${base.href}`,
         );
       }
       return false;
@@ -192,7 +180,7 @@ export function appLifecycle(environment: LifecycleEnvironment, engine: LocatorE
         try {
           await engine.session.app.open(engine.operation(timeout), options === undefined ? undefined : given);
         } catch (cause) {
-          throw target.app.base === undefined ? cause : failedOpen(target, target.app.base.href, cause);
+          throw base === undefined ? cause : failedOpen(target, base, base.href, cause);
         }
       });
     },
@@ -203,7 +191,7 @@ export function appLifecycle(environment: LifecycleEnvironment, engine: LocatorE
     },
     navigate: (url, options) => {
       const api = 'screen.navigate';
-      return steps.run('app', api, navigationLabel(url, labelBaseOf(target.app)), async () => {
+      return steps.run('app', api, navigationLabel(url, base?.href), async () => {
         if (typeof url !== 'string') throw new TestError('INVALID_ARGUMENT', `${api} takes the URL to open, as a string`);
         if (options !== undefined && !isPlainObject(options)) throw new TestError('INVALID_ARGUMENT', `${api} takes an options object`);
         if (!engine.session.verbs.has('navigate')) {
@@ -221,7 +209,7 @@ export function appLifecycle(environment: LifecycleEnvironment, engine: LocatorE
             extra,
           );
         } catch (cause) {
-          throw failedOpen(target, url, cause);
+          throw failedOpen(target, base, url, cause);
         }
       });
     },
@@ -261,14 +249,14 @@ export function appLifecycle(environment: LifecycleEnvironment, engine: LocatorE
       steps.run('app', 'context.storage.get', '', async () => {
         const { capture } = storage('get');
         const { data, expiresAt } = await capture(engine.operation(lifecycleMs()));
-        rememberStorage(data, sessionLedger(environment.session, config.allSecrets), target, expiresAt);
+        rememberStorage(data, sessionLedger(environment.session, config.allSecrets), target, expiresAt, base);
         return data;
       }),
     writeStorage: (data) =>
       steps.run('app', 'context.storage.set', '', async () => {
         const api = 'context.storage.set';
         if (!(data instanceof Blob)) throw new TestError('INVALID_ARGUMENT', `${api}() takes the Blob storage.get() returned`);
-        const secrets = restorableStorage(`${api}()`, data, target);
+        const secrets = restorableStorage(`${api}()`, data, target, engine.session);
         const { restore } = storage('set');
         // The engine replaces the live app only after it accepts the storage. A failed web restore keeps its tabs.
         // Adopt secrets first since the restored app can echo a value this context never configured.

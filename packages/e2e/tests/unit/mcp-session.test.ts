@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { SemanticNode } from '@e2e-dev/core/lib/engine/surface';
 import { SecretLedger } from '@e2e-dev/core/lib/internal/redact';
 import { attemptFixtures } from '../helpers/attempt-fixtures.ts';
-import { createFakeEngine, FAKE_APP } from '../helpers/fake-engine.ts';
+import { createFakeEngine } from '../helpers/fake-engine.ts';
 import { openInteractiveSession } from '../../src/agent/interactive-session.ts';
 import { describeLocate, locateQuery } from '../../src/session-tools/catalog.ts';
 
@@ -86,7 +86,7 @@ describe('describeLocate', () => {
 });
 
 it('reports withheld pixels only on the command that requested them', async () => {
-  const { fixtures, agentRuntime, steps } = await attemptFixtures(createFakeEngine().engine, { app: FAKE_APP });
+  const { fixtures, agentRuntime, steps } = await attemptFixtures(createFakeEngine().engine);
   await fixtures.app.open();
   const commands = openInteractiveSession(agentRuntime, undefined, 5_000);
   try {
@@ -102,7 +102,7 @@ it('reports withheld pixels only on the command that requested them', async () =
 });
 
 it('bounds command history while a session stays open', async () => {
-  const { agentRuntime, steps } = await attemptFixtures(createFakeEngine().engine, { app: FAKE_APP });
+  const { agentRuntime, steps } = await attemptFixtures(createFakeEngine().engine);
   const commands = openInteractiveSession(agentRuntime, undefined, 5_000);
   try {
     for (let i = 0; i < 510; i++) await commands.run('observe', async () => i);

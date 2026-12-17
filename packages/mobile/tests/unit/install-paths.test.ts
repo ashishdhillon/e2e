@@ -62,8 +62,8 @@ it.each([
     await new Promise<void>((resolve, reject) => {
       server.once('error', reject).listen(0, '127.0.0.1', resolve);
     });
-    await using context = await launch(mobile({ platform: 'android', device }), {
-      app: { bundleId: app, appPath: runnerBuild }, cwd, timeout: 5000,
+    await using context = await launch(mobile({ platform: 'android', device, app: { bundleId: app, appPath: runnerBuild } }), {
+      cwd, timeout: 5000,
     });
 
     await expect(context.app.install('')).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
@@ -139,7 +139,7 @@ it('fails to start an Android target on a daemon older than agent-device 0.21.47
   vi.stubEnv('AGENT_DEVICE_DAEMON_AUTH_TOKEN', undefined);
   await using daemon = await scriptedDaemon([]);
 
-  await expect(launch(mobile({ platform: 'android', device: daemon.device }), { app: { bundleId: 'com.example.app' }, timeout: 5000 })).rejects.toMatchObject({
+  await expect(launch(mobile({ platform: 'android', device: daemon.device, app: { bundleId: 'com.example.app' } }), { timeout: 5000 })).rejects.toMatchObject({
     category: 'configuration',
     code: 'UNSUPPORTED_CAPABILITY',
     message: expect.stringContaining(
@@ -159,8 +159,8 @@ it.each([
     vi.stubEnv('AGENT_DEVICE_DAEMON_TRANSPORT', 'http');
     vi.stubEnv('AGENT_DEVICE_DAEMON_AUTH_TOKEN', undefined);
     await using daemon = await scriptedDaemon(capabilities);
-    const engine = mobile({ platform: 'android', device: daemon.device, coordinates });
-    await using context = await launch(engine, { app: { bundleId: 'com.example.app' }, timeout: 5000 });
+    const engine = mobile({ platform: 'android', device: daemon.device, coordinates, app: { bundleId: 'com.example.app' } });
+    await using context = await launch(engine, { timeout: 5000 });
 
     for (const raw of [context.unstable_raw, unstable_deviceSession(engine)]) {
       await raw.client.apps.list(raw.selection);
@@ -175,7 +175,7 @@ it('sends every iOS command in points, with no coordinate unit, on a daemon that
   vi.stubEnv('AGENT_DEVICE_DAEMON_TRANSPORT', 'http');
   vi.stubEnv('AGENT_DEVICE_DAEMON_AUTH_TOKEN', undefined);
   await using daemon = await scriptedDaemon(['android-dp-coordinates'], 'ios');
-  await using context = await launch(mobile({ platform: 'ios', device: daemon.device }), { app: { bundleId: 'com.example.app' }, timeout: 5000 });
+  await using context = await launch(mobile({ platform: 'ios', device: daemon.device, app: { bundleId: 'com.example.app' } }), { timeout: 5000 });
 
   await context.unstable_raw.client.apps.list(context.unstable_raw.selection);
 

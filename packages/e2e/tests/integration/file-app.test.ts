@@ -187,7 +187,7 @@ describe('the agent on a file app', () => {
       expect(loopCalls[2]!.lastToolResult).toContain('POLICY_DENIED');
       expect(loopCalls[2]!.lastToolResult).toContain("stays in the directory of the app's file");
       // The link is the page's own, so the browser follows it; what it shows there is refused in place of the screen.
-      expect(loopCalls[3]!.lastToolResult).toContain("a file app stays in the directory of the app's file");
+      expect(loopCalls[3]!.lastToolResult).toContain("stays in the directory of the app's file");
       expect(resultByTitle(outcome, 'the agent cannot be led out of the directory').attempts).toHaveLength(1);
       for (const call of loopCalls) {
         expect([call.prompt, call.lastPrompt, ...call.toolResults].join('\n')).not.toContain('TOP-SECRET-NOTES');
@@ -218,7 +218,7 @@ describe('a judgment on a file app', () => {
 
   it("refuses vision: 'only' before any model call", () => {
     const attempt = resultByTitle(outcome, 'refuses a judgment from pixels alone').attempts[0]!;
-    expect(attempt.error).toMatchObject({ code: 'POLICY_DENIED', message: expect.stringContaining('no screenshot of an app opened from a file') });
+    expect(attempt.error).toMatchObject({ code: 'POLICY_DENIED', message: expect.stringContaining("vision: 'only', but this session forbids sending screenshots to a model") });
     expect(fakeCalls).toHaveLength(2);
   });
 
@@ -241,7 +241,7 @@ describe("an executor's judgment on a file app", () => {
 
   it('keeps no screenshot of the page outside the directory', () => {
     const attempt = resultByTitle(outcome, 'an executor judgment after the page left the directory').attempts[0]!;
-    expect(attempt.error?.message).toContain("a file app stays in the directory of the app's file");
+    expect(attempt.error?.message).toContain("stays in the directory of the app's file");
     expect(attempt.failure).toEqual({ url: expect.stringMatching(/secret\.html$/) });
     expect(attempt.artifacts.filter((artifact) => artifact.kind === 'screenshot')).toEqual([]);
   });

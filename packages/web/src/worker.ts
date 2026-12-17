@@ -11,7 +11,6 @@ import type { Browser } from 'playwright-core';
 import {
   EngineError,
   raceAbort,
-  type EngineApp,
   type EngineDisposeOptions,
   type EngineDoctorCheck,
   type EngineDoctorOptions,
@@ -29,7 +28,8 @@ import { missingLibrariesMessage } from './host-libraries.ts';
 import { ConfiguredInitScripts } from './init-scripts.ts';
 import { browserCheck, ensureBrowsersInstalled, missingBrowserLibraries } from './install.ts';
 import type { WebMedia } from './media.ts';
-import { contextSettings, isPersistent, type WebConnectOptions, type WebLaunchOptions, type WebOptions, type WebScreencastOptions } from './options.ts';
+import type { BrowserApp } from '@e2e-dev/dom';
+import { contextSettings, isPersistent, type WebAppBaseOptions, type WebConnectOptions, type WebLaunchOptions, type WebOptions, type WebScreencastOptions } from './options.ts';
 import { credentialOrigins, lowercaseNames } from './protected-app.ts';
 import { prepareLeases, WorkerLeases, type BrowserLease, type BrowserProvider, type WebResource } from './provider.ts';
 import { PlaywrightSurface } from './surface.ts';
@@ -68,7 +68,7 @@ export interface WebSettings {
 }
 
 /** Resolves checked options into settings. */
-export function webSettings(options: WebOptions, provider: BrowserProvider | undefined): WebSettings {
+export function webSettings(options: Omit<WebOptions, 'app'>, provider: BrowserProvider | undefined): WebSettings {
   const browserName = typeof options.browser === 'string' ? options.browser : 'chromium';
   const { dedicatedProcess = false, viewport = DEFAULT_VIEWPORT } = options;
   return {
@@ -140,7 +140,6 @@ export interface PersistentBinding {
  * holds, and the handles it opened. A handle is a `PlaywrightSurface`.
  */
 export class WebWorker implements EngineRuntime<WebExtension, WebLaunchOptions> {
-  readonly app: EngineApp;
   readonly projectRoot: string;
   readonly headed: boolean;
   /** Where `headers` and `basicAuth` go: the app's origin and each of `credentialOrigins`. */
@@ -155,11 +154,10 @@ export class WebWorker implements EngineRuntime<WebExtension, WebLaunchOptions> 
   private readonly members = new Set<PlaywrightSurface>();
   private disposed = false;
 
-  private constructor(readonly settings: WebSettings, options: EngineStartOptions<unknown>) {
-    this.app = options.app;
+  private constructor(readonly settings: WebSettings, options: EngineStartOptions<unknown>, readonly app: BrowserApp & WebAppBaseOptions) {
     this.projectRoot = options.projectRoot;
     this.headed = options.headed;
-    this.credentialScope = credentialOrigins(options.app.origin, settings.credentialOrigins);
+    this.credentialScope = credentialOrigins(app.origin, settings.credentialOrigins);
     this.initScripts = new ConfiguredInitScripts(settings.initScripts);
     this.leases = settings.provider === undefined ? undefined : new WorkerLeases(settings.provider, options.resource, (line) => options.onEvent({ type: 'notice', message: line }));
   }
@@ -171,8 +169,8 @@ export class WebWorker implements EngineRuntime<WebExtension, WebLaunchOptions> 
    * read throws only after the launch settles, and the worker closes what
    * it launched before the failure is thrown, unless the start was cancelled.
    */
-  static async start(settings: WebSettings, options: EngineStartOptions<unknown>): Promise<WebWorker> {
-    const worker = new WebWorker(settings, options);
+  static async start(settings: WebSettings, options: EngineStartOptions<unknown>, app: BrowserApp & WebAppBaseOptions): Promise<WebWorker> {
+    const worker = new WebWorker(settings, options, app);
     const settled = await Promise.allSettled([
       worker.initScripts.load(options.projectRoot),
       isPersistent(settings) || contextSettings(settings, options.overrides).dedicatedProcess ? undefined : worker.acquireBrowser(options.signal),

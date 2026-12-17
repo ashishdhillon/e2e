@@ -44,8 +44,8 @@ A Playwright key such as `testDir`, `baseURL`, `use`, `webServer`, or
 
 | Playwright | e2e |
 | --- | --- |
-| `use.baseURL`, `webServer` | `app: { url, command }` on the target, see [Starting your app](/web#starting-your-app) |
-| `webServer.reuseExistingServer` | `app.command: { reuseExisting: true }`; CI ignores it |
+| `use.baseURL`, `webServer` | `web({ app: { url } })`, or a `server()` service opened with `web({ app: { service } })`, see [Starting your app](/web#starting-your-app) |
+| `webServer.reuseExistingServer` | `server({ port, reuseExisting: true })`; CI ignores it |
 | `globalSetup`, `globalTeardown`, a `webServer` array | [Services](/services) for the dependencies, or a script around the run |
 | `projects` | `targets`, one engine instance each |
 | `testDir`, `testMatch`, `testIgnore` | `tests`, globs from the project root; a leading `!` excludes |
@@ -57,10 +57,10 @@ A Playwright key such as `testDir`, `baseURL`, `use`, `webServer`, or
 | `ignoreSnapshots` | the same, see [`ignoreSnapshots`](/reference/config#ignoresnapshots) |
 | `reporter`, `outputDir` | `reporters: ['list', 'junit', htmlReporter()]`, with `htmlReporter` from `@e2e-dev/html-reporter`; also `dot`, `line`, `json`, `markdown`, and `ctrf`; `output`, default `.e2e` |
 | `use.viewport`, `deviceScaleFactor`, `locale`, `timezoneId`, `colorScheme`, `reducedMotion`, `userAgent`, `testIdAttribute` | the same keys in `web({ ... })` |
-| `use.browserName`, `httpCredentials`, `extraHTTPHeaders` | `web({ browser, headers })` and `app: { url, basicAuth }`; `basicAuth` and `headers` apply to the app's origin only, [`credentialOrigins`](/reference/web#credentialorigins) adds more |
+| `use.browserName`, `httpCredentials`, `extraHTTPHeaders` | `web({ browser, headers, app: { url, basicAuth } })`; `basicAuth` and `headers` apply to the app's origin only, [`credentialOrigins`](/reference/web#credentialorigins) adds more |
 | `chromium.connectOverCDP(url)` | `web({ connect: { cdpEndpoint: () => url } })`, chromium only |
 | `use.trace`, `use.video` | `trace`, `video`: a mode in the config, on a target, or on a test. `web({ screencast: { size } })` sets the video size |
-| `use.permissions` | `app.permissions` on the target, see [Granting browser permissions](/web#granting-browser-permissions) |
+| `use.permissions` | `web({ app: { permissions } })`, see [Granting browser permissions](/web#granting-browser-permissions) |
 | `use.storageState` from a `setup` project | `test.setup` with `session.save(name)`, then `{ session }` on a test, see [Authentication](/authentication) |
 | `use.storageState: { cookies }` with fixed values | `context.setCookies(cookies)` in a fixture |
 
@@ -320,7 +320,7 @@ purpose. Use the workaround, or keep the test in Playwright.
 | `page.on('request')`, `response.ok()` | Wait for one request with `context.waitForRequest` or `context.waitForResponse`. To observe every request, record `route.request` in a `context.route` handler and call `route.fallback()`. For `response.ok()`, use `expect(response).toBeOK()`, or read the `ok` property. Older versions of `@e2e-dev/web` may leave `ok` unset. Both pass on a 200 to 299 status only, where Playwright's `ok()` also passes on status `0` |
 | `route.fulfill({ response })`, `route.abort(code)`, `route.fetch(options)`, `request.postDataJSON()` | Pass `status`, `headers`, and `body` from `route.fetch()` to `route.fulfill()`. For `postDataJSON()`, read `postData` on the `WebRequest`: `undefined` with no body, where Playwright returns `null`; `JSON.parse` it for JSON, `Object.fromEntries(new URLSearchParams(postData))` for a form |
 | `page.addLocatorHandler()` | Dismiss the overlay in `beforeEach`, or set its consent cookie with `context.setCookies` |
-| `setGeolocation()`, `grantPermissions()` | A `context.addInitScript` stub; `app.permissions` on the target |
+| `setGeolocation()`, `grantPermissions()` | A `context.addInitScript` stub; `app.permissions` in `web()` |
 | `ignoreHTTPSErrors`, `proxy`, `channel`, `launchOptions` | Serve the app over `http`; start the browser yourself and attach with `web({ connect })` |
 
 </Accordion>
@@ -434,13 +434,13 @@ purpose. Use the workaround, or keep the test in Playwright.
 
 A suite that drives an Electron app with Playwright's `_electron` moves to the
 [Electron engine](/electron), not the web one: a target with
-`engine: electron()` and `app: { appPath: '.' }`, and `test` from
+`engine: electron({ app: { appPath: '.' } })`, and `test` from
 `@e2e-dev/electron`. `npx e2e init --yes --gateway <id> --engine electron` writes
 that config and an example test.
 
 | Playwright | e2e |
 | --- | --- |
-| `_electron.launch({ args })` in a fixture, `electronApp.firstWindow()` | `await app.open()` at the start of the test. Arguments the app reads, and Chromium switches, go in the target's `app.launchArguments`, the same for every test |
+| `_electron.launch({ args })` in a fixture, `electronApp.firstWindow()` | `await app.open()` at the start of the test. Arguments the app reads, and Chromium switches, go in `electron({ app: { launchArguments } })`, the same for every test |
 | `_electron.launch({ args, env })` with values of one test, a data directory filled before the launch | `await app.open({ launchArguments, env })` and `app.userDataDir`, see [per-test arguments](/electron#launch-with-per-test-arguments). The app doesn't inherit the runner's environment: name a variable it reads, such as `PLAYWRIGHT_TEST`, in `electron({ env })` |
 | `electronApp.evaluate(fn, arg)` | `app.evaluate(fn, arg)` |
 | `page.evaluate(fn, arg)` in the renderer, `page.reload()`, `page.url()` | `screen.evaluate(fn, arg)`, `reload()`, `url()` on the window's screen |

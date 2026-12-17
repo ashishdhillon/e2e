@@ -42,7 +42,7 @@ const bound = (prepared: Promise<EngineProvisionResult<MobileResource>>): Promis
 function pool(script: (fake: FakeClient, session: string) => void) {
   const clients: [string, FakeClient][] = [];
   const engine = buildEngine(
-    mobileRuntime({ platform: 'ios' }, (session) => {
+    mobileRuntime({ app: { bundleId: 'Settings' }, platform: 'ios' }, (session) => {
       const fake = createFakeClient({ 'apps.open': () => opened(session) });
       script(fake, session);
       clients.push([session, fake]);
@@ -50,7 +50,7 @@ function pool(script: (fake: FakeClient, session: string) => void) {
     }),
   );
   const prepared = (demand: number, onNotice: (line: string) => void) =>
-    engine.provision!({ runId: 'run-1', targetName: 'ios', app: { declared: { bundleId: 'Settings' } }, projectRoot: PROJECT_ROOT, headed: false, demand, signal: new AbortController().signal, onEvent: (event) => onNotice(event.message) });
+    engine.provision!({ runId: 'run-1', targetName: 'ios', projectRoot: PROJECT_ROOT, headed: false, demand, signal: new AbortController().signal, onEvent: (event) => onNotice(event.message) });
   let last: EngineProvisionResult<MobileResource> | undefined;
   return {
     clients,

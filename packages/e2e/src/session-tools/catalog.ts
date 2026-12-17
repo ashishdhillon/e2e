@@ -62,6 +62,8 @@ export interface CatalogOptions {
   readonly locator: Pick<LocatorEngine, 'readAllNow' | 'operation'>;
   readonly session: {
     readonly artifacts: Pick<TargetSession['artifacts'], 'screenshot'>;
+    /** False when the handle refuses automated screenshots, which `screenshot` then refuses too. */
+    readonly allowPixels: boolean;
   };
   /** The agent's project tools (`agents.<name>.tools`), served beside the built-in ones. */
   readonly tools: Readonly<Record<string, AgentTool>>;
@@ -73,7 +75,7 @@ export interface CatalogOptions {
   readonly attemptDir?: string;
   /** The session's recorder, when the engine records video. */
   readonly recorder: RecordingControls | undefined;
-  /** The target's app URL, which a navigation's test line is made relative to. */
+  /** The handle's base URL, which a navigation's test line is made relative to. */
   readonly appBase?: { readonly href: string; readonly origin: string } | undefined;
   /** The credentials and secrets a fill's test line names. */
   readonly fills?: TestLineFills | undefined;
@@ -122,7 +124,7 @@ export function createSessionCatalog(options: CatalogOptions): SessionCatalog {
   const builtIn: ToolSet = {
     observe: fullObserveTool(context, screen),
     ...lines.wrap(verbs),
-    locate: locateTool(locator, options.redaction),
+    locate: locateTool(locator, options.redaction, () => options.context.observe()),
     ...(options.runCode === undefined ? {} : { run_code: runCodeTool({ ...options.runCode, context, screen, record: (passed) => lines.ran(passed), onFailed: options.onRunCodeFailed }) }),
     test_lines: lines.tool(),
     ...recording,
@@ -165,6 +167,9 @@ async function saveScreenshot(
   if (options.redaction.redact(relative) !== relative) {
     throw new ConfigurationError('POLICY_DENIED', 'screenshot paths cannot contain a secret value');
   }
+  if (!options.session.allowPixels) {
+    throw new ConfigurationError('POLICY_DENIED', "the target's engine does not allow automated screenshots of this app");
+  }
 
   const source = artifactFile(
     attemptDir,
@@ -196,7 +201,7 @@ function fullObserveTool(context: Pick<ActionContext, 'observe'>, screen: Pick<S
 }
 
 /** The session's `locate`: a semantic locator tried against the live screen, with the verdict a test would get. */
-function locateTool(locator: CatalogOptions['locator'], redaction: NodeRedaction): ToolSet[string] {
+function locateTool(locator: CatalogOptions['locator'], redaction: NodeRedaction, checkScreen: () => Promise<unknown>): ToolSet[string] {
   return {
     description:
       'Try a semantic locator against the live screen before writing it into a test. It runs screen.getByRole(role, name), getByText, getByLabel, getByPlaceholder, or getByTestId, and returns how many nodes match and which, plus the test code to use. Exactly one of role, text, label, placeholder, or testId; name narrows a role query. Matching is exact unless exact is false.',
@@ -211,7 +216,10 @@ function locateTool(locator: CatalogOptions['locator'], redaction: NodeRedaction
     }).strict(),
     execute: async (args: LocateArgs) => {
       const query = locateQuery(args);
+      // Check before and after reading live nodes so a transition onto a withheld screen mid-call never discloses matches.
+      await checkScreen();
       const nodes = await locator.readAllNow(query.expression);
+      await checkScreen();
       return describeLocate(query, nodes.length, nodes.slice(0, MAX_LOCATE_NODES), redaction);
     },
   };

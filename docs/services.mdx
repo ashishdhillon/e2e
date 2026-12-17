@@ -4,9 +4,10 @@ description: "Start the dependencies your app needs, like an email API, an OAuth
 ---
 
 A service starts a dependency your app needs, like an email API, an OAuth
-provider, or a database. Services start before your app starts and stop
-after your app stops. You can use them in `e2e run`, `e2e explore`, and
-[`e2e mcp`](#services-in-e2e-mcp).
+provider, or a database, or the app itself with
+[`server()`](/reference/config#server). Services start before the engines
+open the app and stop after they close it. You can use them in `e2e run`,
+`e2e explore`, and [`e2e mcp`](#services-in-e2e-mcp).
 
 ## Define a service
 
@@ -78,47 +79,43 @@ export const email = defineService({
 
 ## Pass the service to the app
 
-Add the service under `services` in your config, and pass its address to the
-app from an `env` function:
+Add the service under `services` in your config. Declare the app as a
+[`server()`](/reference/config#server) service after it, and pass the
+service's address to the app from its `env` function:
 
 ```ts title="e2e.config.ts"
-import { defineConfig } from 'e2e';
+import { defineConfig, server } from 'e2e';
 import { web } from '@e2e-dev/web';
 import { email } from './services/email.ts';
 
 export default defineConfig({
   projectId: 'dev.example.signup',
-  services: { email },
-  targets: [
-    {
-      name: 'web',
-      engine: web(),
-      app: {
-        url: 'http://127.0.0.1:0',
-        command: {
-          executable: 'node',
-          args: ['app/server.mjs'],
-          env: async ({ services }) => ({
-            PORT: '{port}',
-            EMAIL_API_URL: services.email.url,
-          }),
-        },
-      },
-    },
-  ],
+  services: {
+    email,
+    // The app under test, started after email so its env can point at it.
+    app: server({
+      executable: 'node',
+      args: ['app/server.mjs'],
+      needs: { email },
+      env: async ({ port, services }) => ({
+        PORT: String(port),
+        EMAIL_API_URL: services.email.url,
+      }),
+    }),
+  },
+  targets: [{ name: 'web', engine: web({ app: { service: 'app' } }) }],
 });
 ```
 
 Each service starts after the services it
 [needs](#use-a-service-in-another-service), with ties following key order in
-`services`. Services stop in reverse start order.
+`services`, and stops in reverse start order after the engines. Without a
+`port`, the app listens on a free port each run picks, and
+`web({ app: { service: 'app' } })` opens it there.
 
-The `env` function runs after services start and before any app commands start.
-For the full `env` rules, see [`command`](/reference/config#command) in the
-config reference.
-
-Use [`defineConfig`](/reference/config#defineconfig) instead of
-`satisfies E2EConfig` here so `services` in `env` is typed from your config.
+The `env` function runs once per run, after the services in `needs` start, with
+`services` typed from `needs`. For the other `env` rules, see
+[`server()`](/reference/config#server) in the config reference.
 
 ## Use the service in tests
 
@@ -167,7 +164,8 @@ reads only the emails sent to it.
 ## Start a service for some targets
 
 If only some targets use a service, set `autoStart: false` on the service and
-list it in [`needs`](/reference/config#needs) on those targets:
+list it in [`needs`](/reference/config#needs) on those targets (or open it with
+`web({ app: { service } })`):
 
 ```ts title="e2e.config.ts"
 import { defineConfig, defineService } from 'e2e';
@@ -189,8 +187,8 @@ const payments = defineService({
 export default defineConfig({
   services: { email, payments },
   targets: [
-    { name: 'shop', engine: web(), needs: { payments }, app: { url: 'http://localhost:3000' } },
-    { name: 'blog', engine: web(), app: { url: 'http://localhost:3001' } },
+    { name: 'shop', engine: web({ app: { url: 'http://localhost:3000' } }), needs: { payments } },
+    { name: 'blog', engine: web({ app: { url: 'http://localhost:3001' } }) },
   ],
 });
 ```
@@ -203,7 +201,8 @@ Here, `payments` starts only when a `shop` test runs, so
 
 If a service uses other services, list them in its `needs`. e2e starts them
 first, even with `autoStart: false`, and stops them after the service that
-needs them. `start` gets their values in `services`:
+needs them. `start` (or `server()`'s `env` function) gets their values in
+`services`:
 
 ```ts title="e2e.config.ts"
 import { defineConfig, defineService } from 'e2e';
@@ -233,15 +232,15 @@ const seed = defineService({
 
 export default defineConfig({
   services: { backend, seed },
-  targets: [{ name: 'shop', engine: web(), needs: { seed }, app: { url: 'http://localhost:3000' } }],
+  targets: [{ name: 'shop', engine: web({ app: { url: 'http://localhost:3000' } }), needs: { seed } }],
 });
 ```
 
 `start` gets the same copies as tests, so `createUser` is an async function.
 
-A target sees every `autoStart: true` service plus the ones it lists in `needs`.
-Here, `shop` tests can read `services.seed`, while `services.backend` is
-`undefined` because `shop` doesn't list it.
+A target sees every `autoStart: true` service plus the ones its engine or
+`needs` require. Here, `shop` tests can read `services.seed`, while
+`services.backend` is `undefined` because `shop` doesn't list it.
 
 ## Use a service in agent tools
 
@@ -330,6 +329,6 @@ Twilio, Slack, and AI providers.
     Set up test data before each test and clean it up after.
   </Card>
   <Card title="Config reference" icon="code" href="/reference/config#services">
-    The `services` key and the `env` function.
+    The `services` key, `server()`, and `needs`.
   </Card>
 </CardGroup>

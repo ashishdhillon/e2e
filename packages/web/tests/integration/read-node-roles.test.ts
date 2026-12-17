@@ -5,7 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { LocatorExpression, SemanticNode } from '@e2e-dev/core/engine';
 import { captureDocument } from '../../src/observation.ts';
 import { CLOSED_SHADOW_ROOTS_INIT_SCRIPT } from '../../src/closed-shadow.ts';
-import { appAt, call, openHandle, startWorker, testPage, type AnySurface, type AnyWorker, type OpenedHandle } from '../helpers/harness.ts';
+import { call, openHandle, startWorker, testPage, type AnySurface, type AnyWorker, type OpenedHandle } from '../helpers/harness.ts';
 import { Published } from '../helpers/published.ts';
 
 let browser: Browser;
@@ -618,7 +618,7 @@ describe('HTML-AAM implicit roles in Chromium role queries', () => {
   });
 
   beforeAll(async () => {
-    ({ worker } = await startWorker({}, { app: appAt(undefined) }));
+    ({ worker } = await startWorker({ app: { url: 'http://127.0.0.1/' } }));
     opened = await openHandle(worker);
     handle = opened.handle;
     await handle.navigate({ url: 'about:blank' }, op);

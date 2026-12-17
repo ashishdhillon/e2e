@@ -102,9 +102,7 @@ export async function installConfiguredHeaders(
  * with an IPv6 host (Playwright 1.64 compares the challenge's port 443 with
  * the origin's absent port as 0), so when one of `origins` is such an
  * origin, WebKit gets one unscoped credential that answers every origin, as
- * Playwright's own default does. The harness resolved the password and
- * registered it for redaction before the handle opened, with the
- * `Authorization` credential Playwright sends with it.
+ * Playwright's own default does.
  */
 export function httpCredentials(
   basicAuth: { readonly username: string; readonly password: string },
@@ -123,8 +121,8 @@ function webkitCannotScope(origin: string): boolean {
 }
 
 /**
- * The exact origins the credentials go to: the app's own, when the runner
- * reports one, and each of `credentialOrigins`, normalized as `URL.origin`
+ * The exact origins the credentials go to: the app's own origin
+ * and each of `credentialOrigins`, normalized as `URL.origin`
  * serializes it. Config load has checked every extra is an origin.
  */
 export function credentialOrigins(appOrigin: string | undefined, extras: readonly string[] | undefined): ReadonlySet<string> {

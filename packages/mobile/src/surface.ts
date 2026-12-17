@@ -121,7 +121,7 @@ export interface InstalledApp {
 }
 
 /** Why nothing is pinned with `appPath` alone: the install is the suite's. */
-const UNINSTALLED_BUILD = "the build the target's `app.appPath` names installed first with `app.install()`";
+const UNINSTALLED_BUILD = "the build the engine's `app.appPath` names installed first with `app.install()`";
 
 /** What `app.open()` takes on a device, beside its timeout. */
 export interface AppLaunchOptions {
@@ -129,9 +129,9 @@ export interface AppLaunchOptions {
   readonly app?: string;
   /** Relaunch the app when it runs, keeping its data. */
   readonly restart?: boolean | undefined;
-  /** Arguments a fresh launch hands the app, in place of the target's `app.launchArguments`. */
+  /** Arguments a fresh launch hands the app, in place of the engine's `app.launchArguments`. */
   readonly launchArguments?: LaunchArguments | undefined;
-  /** Permissions the app holds before a fresh launch, in place of the target's `app.permissions`. */
+  /** Permissions the app holds before a fresh launch, in place of the engine's `app.permissions`. */
   readonly permissions?: LaunchPermissions | undefined;
 }
 
@@ -463,6 +463,7 @@ const DEFAULT_SETTLE_QUIET_MS = 150;
 /** Every option `mobile()` takes, kept equal to `MobileOptions` by the compiler. */
 const MOBILE_OPTION_KEYS: readonly string[] = Object.keys({
   platform: true,
+  app: true,
   device: true,
   session: true,
   snapshot: true,
@@ -608,7 +609,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   private launching = false;
   /** The app the build `appPath` installed, once `prepare` has, itself or through a lease. */
   private installedApp: string | undefined;
-  /** The target's app, as `start` received it. */
+  /** The engine's app, as `start` received it. */
   private app: MobileAppDeclaration = {};
   /** Where relative build paths resolve; the run's project root once `prepare` has told us. */
   private projectRoot = process.cwd();
@@ -693,12 +694,12 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     return pinnedApp(this.app, this.installedApp);
   }
 
-  /** The build the target's `app.appPath` names, as declared. */
+  /** The build the engine's `app.appPath` names, as declared. */
   get appPath(): string | undefined {
     return this.app.appPath;
   }
 
-  /** The link base the target's `app.linkBase` names, which a path `navigate` opens joins. */
+  /** The link base the engine's `app.linkBase` names, which a path `navigate` opens joins. */
   get linkBase(): string | undefined {
     return this.app.linkBase;
   }
@@ -1325,7 +1326,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     if (target === undefined && this.options.platform === 'ios') {
       throw new TestError(
         'INVALID_ARGUMENT',
-        "screen.navigate() needs an app on iOS: pass { app }, or pin one with the target's app.bundleId or app.appPath; the session observes the app a link is opened into",
+        "screen.navigate() needs an app on iOS: pass { app }, or pin one with the engine's app.bundleId or app.appPath; the session observes the app a link is opened into",
       );
     }
     const result = await this.appCommand(
@@ -1469,7 +1470,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   /** Resolve the build and its pinned identity when the install reaches the device. */
   private async install(appPath: string | undefined, options: InstallAppOptions, signal: AbortSignal): Promise<InstalledApp> {
     const build = appPath ?? this.app.appPath;
-    if (build === undefined) throw invalidState("installApp needs a build: pass a path, or name one with the target's app.appPath");
+    if (build === undefined) throw invalidState("installApp needs a build: pass a path, or name one with the engine's app.appPath");
     const resolved = path.resolve(this.projectRoot, build);
     // The remote client uploads a runner-visible build and forwards an absent
     // path to the leased daemon. Relative paths belong to the project root.
@@ -1481,7 +1482,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     const engineBuild = appPath === undefined || (this.app.appPath !== undefined && resolved === path.resolve(this.projectRoot, this.app.appPath));
     const app = options.app ?? (engineBuild ? this.app.bundleId : undefined) ?? (options.reinstall === true ? this.pinnedApp : undefined);
     if (options.reinstall === true && app === undefined) {
-      throw invalidState("reinstall needs an app: pass `app`, or pin one with the target's app.bundleId or app.appPath");
+      throw invalidState("reinstall needs an app: pass `app`, or pin one with the engine's app.bundleId or app.appPath");
     }
     const result: InstallIdentity = await this.appCommand(
       `install ${resolved}`,
@@ -1491,7 +1492,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
           : client.apps.install({ ...selection, ...(app === undefined ? {} : { app }), appPath: resolved }),
       signal,
     );
-    const installed: InstalledApp = installedIdentity(result, app, resolved, "the target's `app.bundleId` or installApp's `app` option");
+    const installed: InstalledApp = installedIdentity(result, app, resolved, "the engine's `app.bundleId` or installApp's `app` option");
     if (options.reinstall === true && app !== undefined) this.forgetRemovedApp(app, installed.app);
     // The engine's own build, installed: without `app`, this is what `app.open()` launches from here on.
     if (engineBuild) this.installedApp = installed.app;
@@ -1553,7 +1554,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   private appArgument(method: string, app: string | undefined): string {
     const target = app ?? this.pinnedApp;
     if (target === undefined) {
-      throw invalidState(`${method} needs an app: pass a bundle id or package, pin one with the target's app.bundleId, or ${UNINSTALLED_BUILD}`);
+      throw invalidState(`${method} needs an app: pass a bundle id or package, pin one with the engine's app.bundleId, or ${UNINSTALLED_BUILD}`);
     }
     return target;
   }

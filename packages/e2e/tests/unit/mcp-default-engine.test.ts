@@ -101,6 +101,13 @@ describe('loadEngine', () => {
     expect(await loadEngine({ package: 'engine', options: { package: 'com.example.app' } }, lookup)).toMatchObject({ options: { package: 'com.example.app' } });
   });
 
+  it('passes the app as data, so a launch argument named package is not read as a factory call', async () => {
+    install(lookup.cwd, 'engine', FACTORY);
+    const app = { bundleId: 'com.example.product', launchArguments: { package: 'com.example.product' }, extras: [{ package: 'com.example.other' }] };
+    const engine = (await loadEngine({ package: 'engine', options: { platform: 'android', app } }, lookup)) as unknown as { options: { app: unknown } };
+    expect(engine.options.app).toEqual(app);
+  });
+
   it('keeps a __proto__ key from JSON an own property, so it cannot give the options inherited values', async () => {
     install(lookup.cwd, 'engine', FACTORY);
     const options = JSON.parse('{"platform":"ios","__proto__":{"device":"smuggled"}}') as Record<string, unknown>;

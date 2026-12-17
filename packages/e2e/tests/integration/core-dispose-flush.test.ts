@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { launch, prepare, type LaunchOptions } from '@e2e-dev/core';
-import { createFakeEngine, FAKE_APP } from '../helpers/fake-engine.ts';
+import { createFakeEngine } from '../helpers/fake-engine.ts';
 import { scripted, shop } from '../helpers/core-shop.ts';
 import { gate } from '../helpers/gate.ts';
 
@@ -25,7 +25,6 @@ describe('dispose() with a stalled cache flush', { timeout: 60_000 }, () => {
     let flushing = false;
     const options = {
       cwd: mkdtempSync(path.join(PROJECTS, 'dispose-flush-')),
-      app: FAKE_APP,
       agents: { default: { executor: scripted() } },
       cache: { store: {
         writable: true,

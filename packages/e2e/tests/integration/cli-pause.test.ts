@@ -753,7 +753,7 @@ describe('screen.pause() in a terminal', () => {
   it('reads the screen at a pause only when a command waits for it', async () => {
     const config = `import { appendFileSync } from 'node:fs';
 import type { E2EConfig } from 'e2e';
-import { createFakeEngine, FAKE_APP } from '../../helpers/fake-engine.ts';
+import { createFakeEngine } from '../../helpers/fake-engine.ts';
 
 const engine = createFakeEngine({
   storage: true,
@@ -761,7 +761,7 @@ const engine = createFakeEngine({
 }).engine;
 
 export default {
-  targets: [{ name: 'fake', engine, app: FAKE_APP }],
+  targets: [{ name: 'fake', engine }],
   workers: 1,
   timeout: ${TIMEOUT_MS},
 } satisfies E2EConfig;

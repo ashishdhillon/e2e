@@ -4,7 +4,7 @@ description: "API reference for the request fixture, which sends HTTP calls from
 ---
 
 The `request` fixture sends HTTP requests from a test. A path resolves
-against the target's app URL. Each call is a step in the report, and it
+against the engine's app URL. Each call is a step in the report, and it
 ends when the whole response body is read.
 
 ```ts title="tests/orders.e2e.ts"
@@ -161,7 +161,7 @@ returns the same type.
 
 ## URLs
 
-A path resolves against the target's `app.url` the way
+A path resolves against the engine's `app.url` the way
 [`screen.navigate`](/reference/screen) resolves one. An absolute `http` or `https`
 URL goes where it names, on any target.
 

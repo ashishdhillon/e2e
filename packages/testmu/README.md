@@ -20,8 +20,8 @@ export default {
       engine: mobile({
         platform: 'android',
         device: testmu({ device: 'Galaxy S22 Ultra 5G', osVersion: '14', app: 'https://example.com/app.apk' }),
+        app: { bundleId: 'com.example.app' },
       }),
-      app: { bundleId: 'com.example.app' },
     },
   ],
   workers: 2,
@@ -53,7 +53,7 @@ import { web } from '@e2e-dev/web';
 import { testmuBrowsers } from '@e2e-dev/testmu/web';
 
 export default {
-  targets: [{ engine: web({ browser: testmuBrowsers(), viewport: null }), app: { url: 'https://staging.example.com' } }],
+  targets: [{ engine: web({ browser: testmuBrowsers(), viewport: null, app: { url: 'https://staging.example.com' } }) }],
   workers: 4,
 } satisfies E2EConfig;
 ```

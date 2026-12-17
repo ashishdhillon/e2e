@@ -3,7 +3,7 @@
  * `fetch`: the create input, polling to ready and the queue line, the lease
  * and its log lines, stopping on release and after a failed or cancelled
  * start, the token or eas-cli login, the project id from the app config,
- * and the target's `app.appPath`, installed through the session's daemon.
+ * and the engine's `app.appPath`, installed through the session's daemon.
  */
 
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -565,15 +565,15 @@ describe('expoSimulators()', () => {
     expect(eas.calls).toEqual([]);
   });
 
-  it("refuses the target's app.appPath for an app Expo already installs, and two app sources", async () => {
-    await expect(expoSimulators({ projectId: 'p1', buildId: 'b1' }).acquire(request({ appPath: '/builds/App.app' }))).rejects.toThrow("leave the target's `app.appPath` out");
+  it("refuses the engine's app.appPath for an app Expo already installs, and two app sources", async () => {
+    await expect(expoSimulators({ projectId: 'p1', buildId: 'b1' }).acquire(request({ appPath: '/builds/App.app' }))).rejects.toThrow("leave the engine's `app.appPath` out");
     expect(eas.calls).toEqual([]);
     expect(() => expoSimulators({ projectId: 'p1', buildId: 'b1', applicationArchiveUrl: 'https://example.com/App.tar.gz' })).toThrow(
       expect.objectContaining({ code: 'INVALID_CONFIG', message: expect.stringContaining('not both') }),
     );
   });
 
-  it("installs the target's app.appPath through the session's daemon when Expo installs no app, and reports it on the lease", async () => {
+  it("installs the engine's app.appPath through the session's daemon when Expo installs no app, and reports it on the lease", async () => {
     const acquiring = request({ appPath: '/builds/App.app' });
     const lease = await expoSimulators({ projectId: 'p1' }).acquire(acquiring);
     expect(mocks.install).toHaveBeenCalledWith(acquiring, { id: 's1', daemon: { baseUrl: 'https://agent-device-s1.eas-simulator.ngrok.dev', authToken: 'daemon-token' } });
@@ -586,7 +586,7 @@ describe('expoSimulators()', () => {
     mocks.install.mockRejectedValueOnce(new Error('the simulator refused the build'));
     const acquiring = request({ appPath: '/builds/App.app' });
     await expect(expoSimulators({ projectId: 'p1', maxIdleTimeMinutes: 2 }).acquire(acquiring)).rejects.toThrow(
-      `simulator session s1 did not install the target's \`app.appPath\`: the simulator refused the build; stopped it, ${SESSION_URL}`,
+      `simulator session s1 did not install the engine's \`app.appPath\`: the simulator refused the build; stopped it, ${SESSION_URL}`,
     );
     expect(eas.calls.at(-1)?.operation).toBe('stop');
     const queued = { status: 'NEW', turtleJobRun: { status: 'IN_QUEUE' }, remoteConfig: null };

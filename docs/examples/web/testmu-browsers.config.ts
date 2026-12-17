@@ -6,8 +6,7 @@ export default {
   targets: [
     {
       name: 'testmu-web',
-      engine: web({ browser: testmuBrowsers(), viewport: null }),
-      app: { url: 'https://staging.example.com' },
+      engine: web({ browser: testmuBrowsers(), viewport: null, app: { url: 'https://staging.example.com' } }),
     },
   ],
 } satisfies E2EConfig;

@@ -202,10 +202,10 @@ ${[1, 2, 3, 4].map((n) => `withWorker('t${n}', async ({ perWorker }) => { ran +=
     'cuts the file again for the workers prepare reports, so one worker runs the suite hooks once',
     async () => {
       const prepared = (workers: number): string => `import type { E2EConfig } from 'e2e';
-import { createFakeEngine, FAKE_APP } from '../../helpers/fake-engine.ts';
+import { createFakeEngine } from '../../helpers/fake-engine.ts';
 
 export default {
-  targets: [{ name: 'fake', engine: createFakeEngine({ storage: true, preparedWorkers: ${workers} }).engine, app: FAKE_APP }],
+  targets: [{ name: 'fake', engine: createFakeEngine({ storage: true, preparedWorkers: ${workers} }).engine }],
   workers: 4,
 } satisfies E2EConfig;
 `;

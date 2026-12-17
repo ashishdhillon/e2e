@@ -7,8 +7,8 @@
 export { web, surfaceOf } from './engine.ts';
 /** The engine factory again, as the default export: what `e2e mcp` calls when `open_session` names this package as its `engine`. */
 export { web as default } from './engine.ts';
-export type { PlaywrightLiveSurface, WebEngine } from './engine.ts';
-export type { WebConnectOptions, WebLaunchOptions, WebOptions, WebScreencastOptions } from './options.ts';
+export type { PlaywrightLiveSurface, WebEngine, WebServedEngine } from './engine.ts';
+export type { WebConnectOptions, WebLaunchOptions, WebAppBaseOptions, WebAppOptions, WebOptions, WebScreencastOptions } from './options.ts';
 export type { WebInitScript } from './init-scripts.ts';
 export type { WebMedia } from './media.ts';
 export type { BrowserClock, ClockTicks, ClockTime } from './clock.ts';

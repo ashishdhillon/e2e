@@ -1,7 +1,7 @@
 import { launch } from '@e2e-dev/core';
 import { web } from '@e2e-dev/web/engine';
 
-await using context = await launch(web(), { app: { url: 'https://shop.example.com' } });
+await using context = await launch(web({ app: { url: 'https://shop.example.com' } }));
 
 for (const sku of ['A-1001', 'B-2040']) {
   await context.screen.navigate(`/products/${sku}`);

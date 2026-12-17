@@ -33,7 +33,7 @@ describe('ManagedProcess exit during readiness', () => {
       await expect.poll(() => processRunning(pid)).toBe(false);
       return new Response('ready');
     }));
-    const app = new ManagedProcess('app.command', {
+    const app = new ManagedProcess('command', {
       executable: process.execPath,
       args: ['-e', "require('node:fs').writeFileSync('pid', String(process.pid)); setInterval(() => {}, 1000);"],
       startupTimeout: 5000,

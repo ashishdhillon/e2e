@@ -132,7 +132,7 @@ export function testmu(options: TestmuOptions): DeviceProvider {
     name: PROVIDER,
     async acquire(request: DeviceRequest): Promise<DeviceLease> {
       plugin.assertVersion(request.agentDeviceVersion);
-      if (request.appPath !== undefined) throw new Error("TestMu AI installs the app from `app`; leave the target's `app.appPath` out");
+      if (request.appPath !== undefined) throw new Error("TestMu AI installs the app from `app`; leave the engine's `app.appPath` out");
       const credentials = testmuCredentials(request.env);
       const selectors = {
         device,

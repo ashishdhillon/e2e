@@ -38,9 +38,10 @@ matching it.
 
 ## Where the API runs
 
-A path such as `/api/users` resolves against the target's `app.url`, with
-the port the run picked when the URL declares port `0`. So one file runs
-against the `app.command` the config starts and against a deployed preview.
+A path such as `/api/users` resolves against the app's URL: the engine's
+`app.url`, or the URL its `app: { service }` yields. So one file runs against
+the app a [`server()`](/reference/config#server) service starts and against a
+deployed preview.
 A leading `/` starts at the origin: when `app.url` has a path, such as
 `/shop`, write ``request.get(`${app.baseUrl}/api/users`)``.
 
@@ -114,16 +115,28 @@ tests without a browser, use a target with an engine that drives nothing:
 import type { E2EConfig } from 'e2e';
 import { defineEngine } from 'e2e/engine';
 
-const empty = defineEngine({ name: 'empty', version: '1.0.0', platform: 'none' });
+const empty = defineEngine({
+  name: 'empty',
+  version: '1.0.0',
+  platform: 'none',
+  async start() {
+    return {
+      async launch() {
+        return { baseUrl: 'http://localhost:3000', async dispose() {} };
+      },
+      async dispose() {},
+    };
+  },
+});
 
 export default {
-  targets: [{ name: 'api', engine: empty, app: { url: 'http://localhost:3000' } }],
+  targets: [{ name: 'api', engine: empty }],
 } satisfies E2EConfig;
 ```
 
-`app.url` and [`app.command`](/reference/config#command) work as on any
-target: e2e starts the command, waits for the URL, and resolves `request`
-paths against it. Without `app.url`, pass an absolute URL to `request`.
+The handle's `baseUrl` resolves relative `request` paths, and a
+[`server()`](/reference/config#server) service can start the API process if you
+want e2e to manage it. Without `baseUrl`, pass an absolute URL to `request`.
 
 This target has no screen, so `app.open()` and `screen` fail.
 

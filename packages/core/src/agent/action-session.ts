@@ -1,4 +1,3 @@
-import { isFileApp } from '../config/app.ts';
 import type { AgentParams } from '../types.ts';
 import { redactParams, validateParams } from './act-validation.ts';
 import type { ActionContext } from './executor.ts';
@@ -27,7 +26,7 @@ export function createActionSession(runtime: AgentContext, options: ActionSessio
       ...(options.callSignal === undefined ? {} : { callSignal: options.callSignal }),
     },
     observation: {
-      pixelsAllowed: !isFileApp(runtime.app),
+      pixelsAllowed: runtime.engine.session.allowPixels,
       maxObservationBytes: runtime.config.agent.maxObservationBytes,
       maxInputTokens: runtime.config.agent.maxInputTokens,
     },

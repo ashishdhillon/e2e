@@ -49,7 +49,7 @@ describe('e2e/core', { timeout: 60_000 }, () => {
 
   it('launches straight into a context with screen, storage, and engine members', async () => {
     const fake = createFakeEngine({ scene: shop, gadget: true });
-    const context = await host(fake.engine, { app: FAKE_APP });
+    const context = await host(fake.engine);
     expect(context.platform).toBe('fake');
     await context.screen.navigate('/');
     expect(await context.screen.getByTestId('sale-price').textContent()).toBe('39,000');
@@ -65,7 +65,7 @@ describe('e2e/core', { timeout: 60_000 }, () => {
 
   it('prepares lazily, shares a single start across concurrent launches and owns outstanding contexts', async () => {
     const fake = createFakeEngine({ scene: shop, preparedWorkers: 1 });
-    await using runtime = prepare(fake.engine, { cwd: dir, app: FAKE_APP });
+    await using runtime = prepare(fake.engine, { cwd: dir });
     expect(fake.events).toEqual([]);
     const [alice, bob] = await Promise.all([
       launch(runtime, { name: 'alice' }),
@@ -92,8 +92,8 @@ describe('e2e/core', { timeout: 60_000 }, () => {
 
   it('rejects shared settings on a prepared launch before starting the runtime', async () => {
     const fake = createFakeEngine();
-    await using runtime = prepare(fake.engine, { cwd: dir, app: FAKE_APP });
-    await expect(launch(runtime, { app: FAKE_APP } as never)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    await using runtime = prepare(fake.engine, { cwd: dir });
+    await expect(launch(runtime, { identity: 'shop' } as never)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
     expect(fake.events).toEqual([]);
     await launch(runtime);
     expect(fake.stats()).toMatchObject({ starts: 1, opens: 1 });
@@ -111,7 +111,7 @@ describe('e2e/core', { timeout: 60_000 }, () => {
         dispose: async () => undefined,
       }),
     });
-    await using runtime = prepare(engine, { cwd: dir, app: FAKE_APP });
+    await using runtime = prepare(engine, { cwd: dir });
     const options = { viewport: { width: 390, height: undefined }, locale: undefined };
     const opening = launch(runtime, { overrides: options });
     options.viewport.width = 1200;
@@ -135,7 +135,7 @@ describe('e2e/core', { timeout: 60_000 }, () => {
 
   it('gives a context the engine\'s screens, acted on and read each by itself', async () => {
     const fake = createFakeEngine({ scene: shop, screens: {} });
-    const context = (await host(fake.engine, { app: FAKE_APP })) as FakeContext & WindowContext;
+    const context = (await host(fake.engine)) as FakeContext & WindowContext;
     expect([context.platform, context.metadata]).toEqual(['fake', {}]);
     await context.screen.navigate('/');
     fake.screens!.add('Popup');
@@ -150,20 +150,20 @@ describe('e2e/core', { timeout: 60_000 }, () => {
       scene: shop,
       extend: () => () => ({ context: { dispose: async () => undefined } }),
     });
-    await expect(host(fake.engine, { app: FAKE_APP })).rejects.toMatchObject({ code: 'INVALID_CONFIG', message: expect.stringContaining('the engine\'s context member "dispose" would replace the core one') });
+    await expect(host(fake.engine)).rejects.toMatchObject({ code: 'INVALID_CONFIG', message: expect.stringContaining('the engine\'s context member "dispose" would replace the core one') });
     expect(fake.stats()).toMatchObject({ opens: 1, closes: 1, disposes: 1 });
   });
 
   it('rejects a thenable context before a promise can adopt it', async () => {
     // oxlint-disable-next-line unicorn/no-thenable -- exercise promise assimilation at the engine boundary
     const fake = createFakeEngine({ extend: () => () => ({ context: { then: (resolve: (value: string) => void) => resolve('unexpected') } }) });
-    await expect(host(fake.engine, { app: FAKE_APP })).rejects.toMatchObject({ code: 'INVALID_CONFIG', message: expect.stringContaining('then') });
+    await expect(host(fake.engine)).rejects.toMatchObject({ code: 'INVALID_CONFIG', message: expect.stringContaining('then') });
     expect(fake.stats()).toMatchObject({ opens: 1, closes: 1, disposes: 1 });
   });
 
   it('retires a runtime when a failed launch cannot dispose of its handle', async () => {
     const fake = createFakeEngine({ onClose: () => { throw new Error('isolation did not close'); }, platform: 'kiosk' });
-    const resolved = resolveProjectConfig({ targets: [{ name: 'kiosk', engine: fake.engine, app: FAKE_APP }] }, { projectRoot: dir, env: {} });
+    const resolved = resolveProjectConfig({ targets: [{ name: 'kiosk', engine: fake.engine }] }, { projectRoot: dir, env: {} });
     const worker = await startHost({ config: resolved, target: resolved.targets[0]!, headed: false, signal: new AbortController().signal });
     const output = ({ id, ledger }: SessionOutputOptions) => localArtifacts(path.join(dir, id), id, ledger);
     await expect(launchSession(worker, {
@@ -200,7 +200,7 @@ beforeAll(() => { throw new Error('db down'); });
 test('needs db', async () => {});
 `);
     const fake = createFakeEngine({ platform: 'kiosk' });
-    const resolved = resolveConfig({ targets: [{ name: 'kiosk', engine: fake.engine, app: FAKE_APP }], tests: ['hooks.e2e.ts'] }, { projectRoot: dir, env: {} });
+    const resolved = resolveConfig({ targets: [{ name: 'kiosk', engine: fake.engine }], tests: ['hooks.e2e.ts'] }, { projectRoot: dir, env: {} });
     const selected = await selectStandaloneTest(resolved, resolved.targets[0]!, 'hooks.e2e.ts', 'before-all-test');
     const mcpSession = await openStandaloneSession({
       config: resolved, target: resolved.targets[0]!, headed: false, env: {}, signal: new AbortController().signal, timeoutMs: 60_000, test: selected,
@@ -214,13 +214,13 @@ test('needs db', async () => {});
     }
     expect(closeErrors).toEqual([]);
 
-    const reopened = await host(fake.engine, { app: FAKE_APP });
+    const reopened = await host(fake.engine);
     expect(reopened.platform).toBe('kiosk');
   });
 
   it('runs past screen.pause() right away in a program', async () => {
     const fake = createFakeEngine({ scene: shop });
-    const context = await host(fake.engine, { app: FAKE_APP });
+    const context = await host(fake.engine);
     await context.screen.navigate('/');
     await context.screen.pause();
     expect(await context.screen.getByTestId('sale-price').textContent()).toBe('39,000');
@@ -245,7 +245,7 @@ test('needs db', async () => {});
     const fake = createFakeEngine();
     const artifactsDir = path.join(dir, 'kept');
     const tokens = { KEY: 'private-download-token' };
-    await using runtime = prepare(fake.engine, { cwd: dir, app: FAKE_APP, artifactsDir, secrets: tokens });
+    await using runtime = prepare(fake.engine, { cwd: dir, artifactsDir, secrets: tokens });
     const context = await launch(runtime);
     const sibling = await launch(runtime);
     fake.emit(1, { type: 'download', data: new Blob([`before: ${tokens.KEY}`]), suggestedFilename: 'before.txt' });
@@ -262,7 +262,6 @@ test('needs db', async () => {});
     });
     const heard: SessionEvent[] = [];
     const context = await launch(fake.engine, {
-      app: FAKE_APP,
       cwd: dir,
       secrets: { NOTICE_TOKEN: 'launch-notice-token-1' },
       onEvent: (event) => {
@@ -289,7 +288,6 @@ test('needs db', async () => {});
     const fake = createFakeEngine();
     const heard: SessionEvent[] = [];
     const context = await host(fake.engine, {
-      app: FAKE_APP,
       secrets: { API_TOKEN: 'launch-event-token-1' },
       onEvent: async (event) => {
         heard.push(event);
@@ -312,30 +310,27 @@ test('needs db', async () => {});
       code: 'INVALID_ARGUMENT', message: expect.not.stringContaining('private-token'),
     });
     await expect(launch(web as never)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT', message: expect.stringContaining('got a function') });
-    await expect(launch(undefined as never)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT', message: expect.stringContaining('launch(web())') });
+    await expect(launch(undefined as never)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT', message: expect.stringContaining('launch(web({ app: { url } }))') });
     await expect(launch({ name: 'toy', version: '1.0.0' } as never)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT', message: expect.stringContaining('engine "toy": platform must be a non-empty string') });
     for (const removed of [{ env: {} }, { handleSignals: false }]) {
       await expect(launch(web(), { cwd: dir, ...removed } as never)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT', message: expect.stringContaining(`has no key "${Object.keys(removed)[0]}"`) });
     }
     await expect(launch(web(), { cwd: dir, storage: 'saved' as never })).rejects.toMatchObject({ code: 'INVALID_ARGUMENT', message: expect.stringContaining('Blob') });
-    await expect(host(web(), { app: { ...FAKE_APP, environment: 'preview' as never } })).rejects.toMatchObject({
-      code: 'INVALID_CONFIG', message: expect.stringContaining('app.environment must be one of test, staging, production'),
-    });
-    for (const refused of [{ command: 'pnpm dev' }, { readyUrl: 'http://127.0.0.1:9/health' }]) {
-      await expect(host(web(), { app: { ...FAKE_APP, ...refused } as never })).rejects.toMatchObject({ code: 'INVALID_ARGUMENT', message: expect.stringContaining(`launch app does not take ${Object.keys(refused)[0]}`) });
+    // The engine factory takes the app: launch() has no app of its own.
+    await expect(launch(web(), { cwd: dir, app: FAKE_APP } as never)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT', message: expect.stringContaining('has no key "app"') });
+    for (const [field, value] of [['identity', ''], ['environment', 'preview']] as const) {
+      await expect(launch(web(), { cwd: dir, [field]: value } as never)).rejects.toMatchObject({ code: 'INVALID_CONFIG', message: expect.stringContaining(`launch ${field} must be`) });
     }
-    // Core leaves engine-specific app keys like flavor to the engine's validate hook.
+    // Overrides are the engine's to check: one its validateOverrides takes passes, one it refuses fails the launch.
     const validated: unknown[] = [];
-    const flavored = defineEngine({ name: 'flavored', version: '1.0.0', platform: 'fake', start: createFakeEngine().engine.start!, validate: (declared) => {
-      validated.push(declared['flavor']);
-      if (declared['flavor'] !== 'beta') throw new Error(`flavor must be beta, got ${String(declared['flavor'])}`);
-      return {};
+    const flavored = defineEngine({ name: 'flavored', version: '1.0.0', platform: 'fake', start: createFakeEngine().engine.start!, validateOverrides: (overrides: { flavor?: string }) => {
+      validated.push(overrides.flavor);
+      if (overrides.flavor !== 'beta') throw new Error(`flavor must be beta, got ${String(overrides.flavor)}`);
     } });
-    const flavoredApp = (flavor: string) => ({ ...FAKE_APP, flavor });
-    await expect(host(flavored, { app: flavoredApp('alpha') })).rejects.toMatchObject({ code: 'INVALID_CONFIG', message: expect.stringContaining('flavor must be beta, got alpha') });
-    await (await host(flavored, { app: flavoredApp('beta') })).dispose();
+    await expect(host(flavored, { overrides: { flavor: 'alpha' } } as never)).rejects.toMatchObject({ message: expect.stringContaining('flavor must be beta, got alpha') });
+    await (await host(flavored, { overrides: { flavor: 'beta' } } as never)).dispose();
     expect(validated).toEqual(['alpha', 'beta']);
-    const context = await host(createFakeEngine({ scene: shop, artifacts: true }).engine, { app: FAKE_APP, artifactsDir: 'shots' });
+    const context = await host(createFakeEngine({ scene: shop, artifacts: true }).engine, { artifactsDir: 'shots' });
     await context.screen.navigate('/');
     expect(await context.screen.screenshot('product')).toContain(path.join(dir, 'shots'));
     expect(String(context)).toBe('[object Object]');
@@ -346,7 +341,7 @@ test('needs db', async () => {});
       scene: shop,
       onNavigate: (url) => { if (url.endsWith('/broken')) throw new Error('the page printed hunter2-secret and stopped'); },
     });
-    const context = await host(fake.engine, { app: FAKE_APP, secrets: { SHOP_PASSWORD: 'hunter2-secret' } });
+    const context = await host(fake.engine, { secrets: { SHOP_PASSWORD: 'hunter2-secret' } });
     const failure = await context.screen.navigate('/broken').then(() => undefined, (cause: Error) => cause);
     // Whatever an engine throws reaches the program with a code.
     expect(failure).toMatchObject({ code: expect.any(String), message: expect.stringContaining('the page printed') });
@@ -363,7 +358,7 @@ test('needs db', async () => {});
       scene: shop,
       onNavigate: () => { throw new AgentError('ACTION_FAILED', 'the step failed', { screenshot: '/artifacts/hunter2-secret/failure.png' }); },
     });
-    const context = await host(fake.engine, { app: FAKE_APP, secrets: { SHOP_PASSWORD: 'hunter2-secret' } });
+    const context = await host(fake.engine, { secrets: { SHOP_PASSWORD: 'hunter2-secret' } });
     const failure = await context.screen.navigate('/broken').then(() => undefined, (cause: unknown) => cause);
     expect(failure).toMatchObject({ code: 'ACTION_FAILED', screenshot: '/artifacts/<secret:SHOP_PASSWORD>/failure.png' });
     await context.dispose();
@@ -372,7 +367,7 @@ test('needs db', async () => {});
   it('cancels only the closing context\'s running calls, each by name at its own line', async () => {
     const slow = gate();
     const fake = createFakeEngine({ scene: shop, onNavigate: (url) => (url.endsWith('/slow') ? slow.promise : undefined) });
-    await using runtime = prepare(fake.engine, { cwd: dir, app: FAKE_APP });
+    await using runtime = prepare(fake.engine, { cwd: dir });
     const root = await launch(runtime);
     const sibling = await launch(runtime);
     await sibling.screen.navigate('/');
@@ -403,7 +398,7 @@ test('needs db', async () => {});
 
   it('restores a storage Blob across shared and independent runtimes', async () => {
     const fake = createFakeEngine({ scene: shop, storage: true });
-    await using runtime = prepare(fake.engine, { cwd: dir, app: FAKE_APP });
+    await using runtime = prepare(fake.engine, { cwd: dir });
     const context = await launch(runtime);
     const storage = await context.storage.get();
     expect(storage).toBeInstanceOf(Blob);
@@ -414,7 +409,7 @@ test('needs db', async () => {});
     // An engine with no reset cannot clear, and says so with nothing of its own attached.
     await expect(sibling.storage.clear()).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
     await sibling.dispose();
-    await (await host(fake.engine, { app: FAKE_APP, storage })).dispose();
+    await (await host(fake.engine, { storage })).dispose();
     expect(fake.restoredStates).toHaveLength(3);
     for (const restored of fake.restoredStates) expect(new Uint8Array(await restored.data.arrayBuffer())).toEqual(FAKE_STORAGE);
     await expect(context.storage.set('saved' as never)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
@@ -427,7 +422,7 @@ test('needs db', async () => {});
       storage: true,
       onCapture: () => { throw Object.assign(new Error('capture failed with capture-secret-123'), { leaked: 'capture-secret-123' }); },
     });
-    const context = await host(fake.engine, { app: FAKE_APP, secrets: { CAPTURE: 'capture-secret-123' } });
+    const context = await host(fake.engine, { secrets: { CAPTURE: 'capture-secret-123' } });
     const failure: unknown = await context.storage.get().then(() => undefined, (cause: unknown) => cause);
     expect(failure).toMatchObject({ code: 'ENGINE_FAILURE' });
     expect(String((failure as Error).message)).not.toContain('capture-secret-123');
@@ -438,12 +433,12 @@ test('needs db', async () => {});
     const BROWSER = 'browser-only-secret-5511';
     const PHONE = 'phone-only-secret-8823';
     const showing = (text: string) => (): ScriptedNode[] => [{ id: 'echo', role: 'paragraph', name: '', text }];
-    const browser = await host(createFakeEngine({ scene: showing(`the phone sent ${PHONE}`) }).engine, { app: FAKE_APP, secrets: { BROWSER }, timeout: 200 });
+    const browser = await host(createFakeEngine({ scene: showing(`the phone sent ${PHONE}`) }).engine, { secrets: { BROWSER }, timeout: 200 });
     await browser.screen.navigate('/');
     expect(await browser.screen.tree()).toContain(PHONE);
 
     // A context opened before the other launch redacts its values from the moment it declares them; one opened after does too.
-    await using runtime = prepare(createFakeEngine({ scene: showing(`the browser sent ${BROWSER}`) }).engine, { cwd: dir, app: FAKE_APP, secrets: { PHONE } });
+    await using runtime = prepare(createFakeEngine({ scene: showing(`the browser sent ${BROWSER}`) }).engine, { cwd: dir, secrets: { PHONE } });
     const phone = await launch(runtime);
     expect(await browser.screen.tree()).toContain('the phone sent <secret:PHONE>');
     await phone.screen.navigate('/');
@@ -463,7 +458,7 @@ test('needs db', async () => {});
 
   it('hands secrets out by name and redacts their values from what the screen reads', async () => {
     const fake = createFakeEngine({ scene: () => [{ id: 'password', role: 'textbox', name: 'Password', value: '' }] });
-    const context = await host(fake.engine, { app: FAKE_APP, secrets: { SHOP_PASSWORD: 'hunter2-secret' } });
+    const context = await host(fake.engine, { secrets: { SHOP_PASSWORD: 'hunter2-secret' } });
     await context.screen.navigate('/');
     await expect(context.screen.getByLabel('Password').fill(secrets.get('NOPE'))).rejects.toMatchObject({ code: 'SECRET_UNAVAILABLE' });
     await context.screen.getByLabel('Password').fill(secrets.get('SHOP_PASSWORD'));
@@ -474,7 +469,7 @@ test('needs db', async () => {});
   it('bounds each operation by the launch timeout, the agent\'s engine operations too, with no context deadline', async () => {
     const fake = createFakeEngine({ scene: shop });
     const observer = { name: 'observer', version: '1', runStep: async (step: StepExecutorContext) => { await step.observe(); return { status: 'passed' as const, summary: 'looked' }; } };
-    const context = await host(fake.engine, { app: FAKE_APP, timeout: 200, agents: { default: { executor: observer } } });
+    const context = await host(fake.engine, { timeout: 200, agents: { default: { executor: observer } } });
     await context.screen.navigate('/');
     const started = Date.now();
     await expect(context.screen.getByRole('button', 'Missing').tap()).rejects.toMatchObject({ code: 'LOCATOR_NOT_FOUND' });
@@ -488,29 +483,28 @@ test('needs db', async () => {});
   });
 
   it('gives a navigation the long default until launch sets a timeout, which then bounds it too', async () => {
-    const device = () => createFakeEngine({ device: true, links: true, scene: shop });
-    const app = { bundleId: 'com.example.shop', linkBase: 'shopapp://' };
+    const device = () => createFakeEngine({ device: true, links: true, scene: shop, app: { linkBase: 'shopapp://' } });
     const navigateTimeout = async (fake: ReturnType<typeof device>, context: FakeContext) => {
       const before = fake.operations.length;
       await context.screen.navigate('/cart');
       return fake.operations.slice(before).find((operation) => operation.method === 'navigate')!.timeoutMs;
     };
     const plain = device();
-    expect(await navigateTimeout(plain, await host(plain.engine, { app }))).toBeGreaterThan(60_000);
+    expect(await navigateTimeout(plain, await host(plain.engine))).toBeGreaterThan(60_000);
     const bounded = device();
-    expect(await navigateTimeout(bounded, await host(bounded.engine, { app, timeout: 5_000 }))).toBeLessThanOrEqual(5_000);
+    expect(await navigateTimeout(bounded, await host(bounded.engine, { timeout: 5_000 }))).toBeLessThanOrEqual(5_000);
   });
 
   it('hands screen.navigate(path) to a device engine as written, for its navigate to resolve against its link base', async () => {
-    const fake = createFakeEngine({ device: true, links: true, scene: shop });
-    const context = await host(fake.engine, { app: { bundleId: 'com.example.shop', linkBase: 'shopapp://' } });
+    const fake = createFakeEngine({ device: true, links: true, scene: shop, app: { linkBase: 'shopapp://' } });
+    const context = await host(fake.engine);
     await context.screen.navigate('/products/A-1001');
     await context.screen.navigate('https://shop.example.com/orders/42');
     expect(fake.callsOf(0, 'session').filter((call) => call.method === 'navigate').map((call) => call.url)).toEqual([
       '/products/A-1001',
       'https://shop.example.com/orders/42',
     ]);
-    const nowhere = await host(createFakeEngine({ device: true }).engine, { app: { bundleId: 'com.example.shop' } });
+    const nowhere = await host(createFakeEngine({ device: true }).engine);
     await expect(nowhere.screen.navigate('/orders')).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
     await expect(nowhere.screen.back()).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
   });
@@ -557,7 +551,7 @@ test('needs db', async () => {});
           const roundSecrets = options.secrets?.(round);
           const strict = options.strictFrom !== undefined && round >= options.strictFrom;
           const session = await host(options.engine, {
-            name: 'step', app: FAKE_APP, secrets: roundSecrets,
+            name: 'step', secrets: roundSecrets,
             agents: { default: {
               model: options.model,
               tools: options.tools(round),
@@ -884,7 +878,7 @@ test('needs db', async () => {});
         inboxDown = true;
         const model = installFakeLoopModel(() => [{ toolName: 'complete_step', input: { status: 'failed', summary: 'no code arrived' } }]);
         const session = await host(createFakeEngine({ scene: shop }).engine, {
-          name: 'step', app: FAKE_APP, agents: { default: { model, tools: { read_code: readCode } } }, cache: { dir: cacheDir, mode: 'read-write' },
+          name: 'step', agents: { default: { model, tools: { read_code: readCode } } }, cache: { dir: cacheDir, mode: 'read-write' },
         });
         await session.screen.navigate('/');
         const failed = session.agent.act('check out');
@@ -976,7 +970,7 @@ test('needs db', async () => {});
           },
         };
         const cacheDir = path.join(dir, 'cache');
-        await using runtime = prepare(createFakeEngine({ scene: shop }).engine, { cwd: dir, app: FAKE_APP, agents: { default: { executor } }, cache: { dir: cacheDir, mode: 'read-write' as const } });
+        await using runtime = prepare(createFakeEngine({ scene: shop }).engine, { cwd: dir, agents: { default: { executor } }, cache: { dir: cacheDir, mode: 'read-write' as const } });
         const results = [];
         for (let round = 1; round <= 2; round += 1) {
           const session = await launch(runtime, { name: 'custom' });
@@ -1015,7 +1009,7 @@ test('needs db', async () => {});
           },
         };
         const cacheDir = path.join(dir, 'cache');
-        await using runtime = prepare(createFakeEngine({ scene: shop }).engine, { cwd: dir, app: FAKE_APP, agents: { default: { executor } }, cache: { dir: cacheDir, mode: 'read-write' as const } });
+        await using runtime = prepare(createFakeEngine({ scene: shop }).engine, { cwd: dir, agents: { default: { executor } }, cache: { dir: cacheDir, mode: 'read-write' as const } });
         const results = [];
         for (let round = 1; round <= 2; round += 1) {
           const session = await launch(runtime, { name: 'custom' });
@@ -1345,7 +1339,7 @@ test('needs db', async () => {});
     it('records a flow under its context name and replays it with no model', async () => {
       const brain = scripted();
       const cacheDir = path.join(dir, 'cache');
-      await using runtime = prepare(createFakeEngine({ scene: shop }).engine, { cwd: dir, app: FAKE_APP, agents: { default: { executor: brain } }, cache: { dir: cacheDir, mode: 'read-write' as const } });
+      await using runtime = prepare(createFakeEngine({ scene: shop }).engine, { cwd: dir, agents: { default: { executor: brain } }, cache: { dir: cacheDir, mode: 'read-write' as const } });
       for (const round of [1, 2]) {
         const session = await launch(runtime, { name: 'checkout' });
         await session.screen.navigate('/');
@@ -1365,7 +1359,7 @@ test('needs db', async () => {});
       const brain = scripted();
       const cacheDir = path.join(dir, 'cache');
       for (const round of [1, 2]) {
-        await using session = await host(createFakeEngine({ scene: shop }).engine, { name: 'checkout', app: FAKE_APP, agents: { default: { executor: brain } }, cache: { dir: cacheDir, mode: 'read-write' } });
+        await using session = await host(createFakeEngine({ scene: shop }).engine, { name: 'checkout', agents: { default: { executor: brain } }, cache: { dir: cacheDir, mode: 'read-write' } });
         await session.screen.navigate('/');
         const { agent } = session;
         const result = await agent.act('checkout with the coupon');
@@ -1381,22 +1375,22 @@ test('needs db', async () => {});
       const brain = scripted();
       const agents = { default: { executor: brain } };
       const engine = createFakeEngine({ scene: shop }).engine;
-      const local = await host(engine, { app: { ...FAKE_APP, identity: 'shop' }, agents, cache: 'read-write' });
+      const local = await host(engine, { identity: 'shop', agents, cache: 'read-write' });
       await local.screen.navigate('/');
       await local.agent.act('checkout with the coupon');
       await local.screen.getByRole('status', 'Paid').waitFor();
       await local.dispose();
 
-      const preview = { url: 'https://preview.example.com', identity: 'shop' };
+      const previewEngine = createFakeEngine({ scene: shop, app: { url: 'https://preview.example.com' } }).engine;
       const cache = { mode: 'read-only', strict: true } as const;
-      await using runtime = prepare(engine, { cwd: dir, app: { ...preview, environment: 'test' }, agents, cache });
+      await using runtime = prepare(previewEngine, { cwd: dir, identity: 'shop', environment: 'test', agents, cache });
       await using session = await launch(runtime);
       await session.screen.navigate('/');
       expect((await session.agent.act('checkout with the coupon')).cache?.mode).toBe('self-finalized');
       await session.screen.getByRole('status', 'Paid').waitFor();
       expect(brain.calls).toBe(1);
 
-      await using production = await host(engine, { app: preview, agents, cache });
+      await using production = await host(previewEngine, { identity: 'shop', environment: 'production', agents, cache });
       await production.screen.navigate('/');
       await expect(production.agent.act('checkout with the coupon')).rejects.toMatchObject({
         code: 'REPLAY_STALE', message: expect.stringContaining('environment changed'),
@@ -1406,7 +1400,7 @@ test('needs db', async () => {});
     it('keeps a confirmed recording when the context closes after a failure the program caught', async () => {
       const brain = scripted();
       const cacheDir = path.join(dir, 'cache');
-      await using session = await host(createFakeEngine({ scene: shop }).engine, { name: 'checkout', app: FAKE_APP, agents: { default: { executor: brain } }, cache: { dir: cacheDir, mode: 'read-write' } });
+      await using session = await host(createFakeEngine({ scene: shop }).engine, { name: 'checkout', agents: { default: { executor: brain } }, cache: { dir: cacheDir, mode: 'read-write' } });
       await session.screen.navigate('/');
       const { agent } = session;
       await agent.act('checkout with the coupon');
@@ -1426,7 +1420,7 @@ test('needs db', async () => {});
       };
       const cacheDir = path.join(dir, 'cache');
       const recordings = () => readdirSync(cacheDir, { recursive: true }).filter((file) => String(file).endsWith('.json'));
-      await using runtime = prepare(createFakeEngine({ scene: shop }).engine, { cwd: dir, app: FAKE_APP, agents: { default: { executor: flaky } }, cache: { dir: cacheDir, mode: 'read-write' as const } });
+      await using runtime = prepare(createFakeEngine({ scene: shop }).engine, { cwd: dir, agents: { default: { executor: flaky } }, cache: { dir: cacheDir, mode: 'read-write' as const } });
       const round = async (steps: (agent: Context['agent'], session: Context) => Promise<void>, name = 'checkout') => {
         const session = await launch(runtime, { name });
         await session.screen.navigate('/');
@@ -1465,7 +1459,7 @@ test('needs db', async () => {});
     });
 
     it('rejects removed act options and runs a named agent without a default model', async () => {
-      const context = await host(createFakeEngine({ scene: shop }).engine, { app: FAKE_APP, agents: { checkout: { executor: scripted() } } });
+      const context = await host(createFakeEngine({ scene: shop }).engine, { agents: { checkout: { executor: scripted() } } });
       await context.screen.navigate('/');
       await expect(context.agent.act('checkout', { agent: 'checkout', cacheKey: 'old' } as never)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
       await expect(context.agent.act('checkout', { agent: 'checkout', cache: false } as never)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });

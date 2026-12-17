@@ -1,5 +1,5 @@
 /**
- * A desktop target's `app.launchArguments`: the shape check at config load,
+ * A desktop engine's `app.launchArguments`: the shape check at config load,
  * and the object form spelled as macOS user defaults.
  */
 

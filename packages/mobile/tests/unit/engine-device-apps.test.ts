@@ -1030,7 +1030,7 @@ describe('context apps and settings', () => {
     const restart = await h.handle.openApp!({ restart: true }, operation()).then(() => undefined, (error: unknown) => error as Error);
     expect(restart).toEqual(notInstalled('open'));
     expect(restart?.message).toContain('app.install(path)');
-    expect(restart?.message).toContain("set the target's app.appPath and call app.install()");
+    expect(restart?.message).toContain("set the engine's app.appPath and call app.install()");
     expect(restart?.message).not.toContain(hint);
     await expect(h.handle.openApp!({ app: 'Settings', restart: true }, operation())).rejects.toEqual(notInstalled('open'));
     await expect(navigatorFor(h)('https://example.com/verify', { app: 'Other' })).rejects.toMatchObject({ code: 'TEST_SETUP_FAILED', message: expect.stringContaining('Other is not installed') });

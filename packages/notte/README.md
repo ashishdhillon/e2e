@@ -17,7 +17,7 @@ import { web } from '@e2e-dev/web';
 import { notte } from '@e2e-dev/notte';
 
 export default {
-  targets: [{ engine: web({ browser: notte({ solve_captchas: true }) }), app: { url: 'https://staging.example.com' } }],
+  targets: [{ engine: web({ browser: notte({ solve_captchas: true }), app: { url: 'https://staging.example.com' } }) }],
   workers: 4,
 } satisfies E2EConfig;
 ```

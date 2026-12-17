@@ -398,8 +398,9 @@ function configFeatures(config: ResolvedRunConfig): Record<string, JsonValue> {
     config_artifact_store: config.artifactStore !== undefined,
     config_trace_modes: unique(config.targets.map((target) => target.trace.mode)),
     config_video_modes: unique(config.targets.map((target) => target.video.mode)),
-    config_app_commands: config.targets.filter((target) => target.app.command !== undefined).length,
-    config_environments: unique(config.targets.map((target) => target.app.environment)),
+    config_services: config.services.length,
+    config_servers: config.services.filter((service) => service.server !== undefined).length,
+    config_environments: unique(config.targets.map((target) => target.environment)),
   };
 }
 

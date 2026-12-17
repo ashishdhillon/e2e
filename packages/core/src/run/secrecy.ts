@@ -2,6 +2,7 @@
 
 import type { ResolvedConfig } from '../config/resolve.ts';
 import { MIN_SECRET_LENGTH, secretLength } from '../config/secrets.ts';
+import type { Engine } from '../engine/index.ts';
 import type { TargetSession } from '../engine/surface.ts';
 import { sharedSecretsBrand } from '../internal/brands.ts';
 import { ConfigurationError, ensureErrorRedactor, setErrorRedactor } from '../internal/errors.ts';
@@ -306,14 +307,19 @@ function staticEntries(secrets: ResolvedConfig['allSecrets']): SecretList {
 const staticLedgers = new WeakMap<ResolvedConfig['allSecrets'], SecretLedger>();
 
 /**
- * A ledger of the static values of `secrets` alone, built once per map. What
+ * The static secrets and engine redactions, built once per map. What
  * text produced before any session exists is redacted with, such as a test
  * title at collection: every process resolving the same config redacts it
  * alike, so a test's id agrees between the runner and its workers. A
  * provider-backed value is not known yet and is not in it. Shared, so it is
- * handed out read-only: nothing registers into it.
+ * handed out read-only to callers.
  */
 export function staticSecretLedger(secrets: ResolvedConfig['allSecrets']): Pick<SecretLedger, 'redact' | 'entries' | 'redactFragments'> {
+  return staticLedger(secrets);
+}
+
+/** Only engine registration adds values after the config has resolved. */
+function staticLedger(secrets: ResolvedConfig['allSecrets']): SecretLedger {
   let ledger = staticLedgers.get(secrets);
   if (ledger === undefined) {
     ledger = new SecretLedger(staticEntries(secrets));
@@ -347,12 +353,41 @@ const staticOutputLedgers = new WeakMap<ResolvedConfig['allSecrets'], SecretLedg
 export function staticOutputLedger(secrets: ResolvedConfig['allSecrets']): Pick<SecretLedger, 'redact' | 'redactFragments'> {
   let ledger = staticOutputLedgers.get(secrets);
   if (ledger === undefined) {
-    ledger = new SecretLedger(staticEntries(secrets), besideStatic);
+    ledger = new SecretLedger(staticSecretLedger(secrets).entries(), besideStatic);
     staticOutputLedgers.set(secrets, ledger);
   }
   // A key exported since the process started, by a config file or a setup step.
   registerProviderKeys(process.env);
   return ledger;
+}
+
+/**
+ * Redact engine credentials in this process and, given a config, in its
+ * reports and sessions. Call before registerStaticSecrets or shareLaunchSecrets
+ * so sibling sessions share the same values. The fillable maps stay untouched.
+ */
+export function registerEngineRedactions(engines: Iterable<Pick<Engine, 'redactions'>>, secrets?: ResolvedConfig['allSecrets']): void {
+  for (const engine of engines) {
+    if (engine.redactions === undefined) continue;
+    if (typeof engine.redactions !== 'function') throw new ConfigurationError('INVALID_CONFIG', 'engine.redactions must be a function');
+    const redactions = engine.redactions();
+    if (!Array.isArray(redactions)) throw new ConfigurationError('INVALID_CONFIG', 'engine.redactions() must return an array');
+    for (const entry of redactions) {
+      if (typeof entry?.name !== 'string' || entry.name.trim() === '' || !Array.isArray(entry.values)) {
+        throw new ConfigurationError('INVALID_CONFIG', 'engine.redactions() entries need a non-empty name and an array of values');
+      }
+      for (const value of entry.values) {
+        if (typeof value !== 'string' || secretLength(value) < MIN_SECRET_LENGTH) {
+          throw new ConfigurationError('INVALID_CONFIG', `engine.redactions() values must be strings of at least ${MIN_SECRET_LENGTH} characters (code points)`);
+        }
+        processSecrets.register(entry.name, value);
+        if (secrets !== undefined) {
+          staticLedger(secrets).register(entry.name, value);
+          staticOutputLedgers.get(secrets)?.register(entry.name, value);
+        }
+      }
+    }
+  }
 }
 
 /** Makes `processSecrets` `serializeError`'s default redactor and seeds it with the static values of `secrets`, which it returns. */
@@ -426,20 +461,6 @@ export async function resolveSecretValue(
   return plaintext;
 }
 
-/**
- * Registers the forms an engine derived from one resolved secret (the base64
- * basic-auth credential) under the secret's name, in `ledger` and in
- * `processSecrets`, so what the app sees in place of the value is redacted
- * wherever the value is. Registered before the engine hands a form to the
- * app, since the resolve that computes them has not returned yet.
- */
-export function registerDerivedSecrets(name: string, derived: readonly string[], ledger: SecretLedger): void {
-  for (const value of derived) {
-    if (typeof value !== 'string' || value === '') continue;
-    learn(ledger, name, value);
-  }
-}
-
 /** Secrets survive every fixture graph that shares the same live isolation. */
 const ledgerBySession = new WeakMap<TargetSession, SecretLedger>();
 
@@ -494,7 +515,8 @@ export type SavedSecrets = readonly (readonly [string, string])[];
  * itself.
  */
 export function carriedSecrets(ledger: SecretLedger, secrets: ResolvedConfig['allSecrets']): SavedSecrets {
-  return ledger.entries().filter(([name, value]) => secrets.get(name)?.value !== value);
+  const known = staticSecretLedger(secrets).entries();
+  return ledger.entries().filter(([name, value]) => !known.some(([key, fixed]) => key === name && fixed === value));
 }
 
 /** Seeds a restored session's ledger with what the saving session knew, so a value the restored state echoes back is still redacted. */

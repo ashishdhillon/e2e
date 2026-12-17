@@ -12,7 +12,7 @@ import type { EngineDisposeOptions } from '@e2e-dev/core/engine';
 import { web } from '../../src/index.ts';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
 import { closeRemoteChrome, launchRemoteChrome, type RemoteChrome } from '../helpers/cdp-host.ts';
-import { appAt, driverOf, call, openHandle, startWorker } from '../helpers/harness.ts';
+import { driverOf, call, openHandle, startWorker } from '../helpers/harness.ts';
 
 function cleanup(): EngineDisposeOptions {
   return { signal: AbortSignal.timeout(30_000) };
@@ -38,6 +38,7 @@ describe('web engine over CDP', () => {
   it('attaches to the remote, drives a context, and detaches on dispose without killing it', async () => {
     let resolved = 0;
     const engine = web({
+      app: { url: app.url },
       connect: {
         cdpEndpoint: () => {
           resolved += 1;
@@ -46,7 +47,7 @@ describe('web engine over CDP', () => {
       },
     });
 
-    const { worker } = await startWorker(engine, { app: appAt(app.url) });
+    const { worker } = await startWorker(engine);
     expect(resolved).toBe(1);
 
     try {
@@ -68,7 +69,7 @@ describe('web engine over CDP', () => {
   }, 60_000);
 
   it('moves through history on the attached remote, and refuses a forward with no page after the current one', async () => {
-    const { worker } = await startWorker(web({ connect: { cdpEndpoint: () => chrome.endpoint } }), { app: appAt(app.url) });
+    const { worker } = await startWorker({ app: { url: app.url }, connect: { cdpEndpoint: () => chrome.endpoint } });
     try {
       const { handle, close } = await openHandle(worker);
       const browser = driverOf(handle, [], { action: 30_000, test: 30_000 });
@@ -93,6 +94,7 @@ describe('web engine over CDP', () => {
     let current = chrome;
     let resolved = 0;
     const engine = web({
+      app: { url: app.url },
       connect: {
         cdpEndpoint: () => {
           resolved += 1;
@@ -100,7 +102,7 @@ describe('web engine over CDP', () => {
         },
       },
     });
-    const { worker } = await startWorker(engine, { app: appAt(app.url) });
+    const { worker } = await startWorker(engine);
     try {
       const first = await openHandle(worker);
       await first.handle.navigate({ url: `${app.url}/` }, operation());
@@ -134,6 +136,7 @@ describe('web engine over CDP', () => {
     let resolved = 0;
     const controller = new AbortController();
     const engine = web({
+      app: { url: app.url },
       connect: {
         cdpEndpoint: () => {
           resolved += 1;
@@ -144,14 +147,14 @@ describe('web engine over CDP', () => {
         },
       },
     });
-    await expect(startWorker(engine, { app: appAt(app.url), signal: controller.signal })).rejects.toMatchObject({
+    await expect(startWorker(engine, { signal: controller.signal })).rejects.toMatchObject({
       code: 'CANCELLED',
     });
     expect(resolved).toBe(1);
 
     // A fresh start must provision again. Were the late browser cached, the pool
     // would hand it back without consulting the resolver.
-    const { worker } = await startWorker(engine, { app: appAt(app.url) });
+    const { worker } = await startWorker(engine);
     try {
       expect(resolved).toBe(2);
     } finally {

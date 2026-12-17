@@ -40,7 +40,7 @@ describe('the main entry without e2e', () => {
   it('loads web(), and test and the hooks throw RUNNER_NOT_INSTALLED', async () => {
     resolveError = Object.assign(new Error("Cannot find module 'e2e'"), { code: 'MODULE_NOT_FOUND' });
     const { web, test, describe: group, beforeEach } = await entry();
-    expect(web().name).toBe('web');
+    expect(web({ app: { url: 'https://app.example' } }).name).toBe('web');
     for (const use of [() => test('t', () => {}), () => test.skip('t', () => {}), () => group('g', () => {}), () => beforeEach(() => {})]) {
       expect(use).toThrow(expect.objectContaining({ code: 'RUNNER_NOT_INSTALLED', message: expect.stringContaining("'@e2e-dev/web/engine'") }));
     }

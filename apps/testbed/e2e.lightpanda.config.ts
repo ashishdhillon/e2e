@@ -1,7 +1,7 @@
 import type { E2EConfig } from 'e2e';
 import { web } from '@e2e-dev/web';
 import { lightpanda } from '@e2e-dev/lightpanda';
-import base from './e2e.config.ts';
+import base, { TESTBED_APP } from './e2e.config.ts';
 
 /**
  * The local suite on Lightpanda, run by hand to see which features its
@@ -11,5 +11,5 @@ import base from './e2e.config.ts';
  */
 export default {
   ...base,
-  targets: base.targets.map((target) => ({ ...target, name: 'lightpanda', engine: web({ browser: lightpanda({ loadResources: ['stylesheet', 'iframe'] }) }) })),
+  targets: base.targets.map((target) => ({ ...target, name: 'lightpanda', engine: web({ browser: lightpanda({ loadResources: ['stylesheet', 'iframe'] }), app: TESTBED_APP }) })),
 } satisfies E2EConfig;

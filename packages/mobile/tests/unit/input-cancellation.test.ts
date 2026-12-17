@@ -11,10 +11,9 @@ import { SETTINGS_SNAPSHOT } from '../helpers/fake-client.ts';
 import { contextOn, PROJECT_ROOT, stepFactory } from '../helpers/harness.ts';
 
 /** A worker on the one scripted device, its handle open, and a way to end both. */
-async function opened(options: MobileOptions, client: AgentDeviceClient, bundleId: string): Promise<{ handle: MobileHandle; dispose(): Promise<void> }> {
-  const engine = buildEngine(mobileRuntime(options, () => client));
+async function opened(options: Omit<MobileOptions, 'app'>, client: AgentDeviceClient, bundleId: string): Promise<{ handle: MobileHandle; dispose(): Promise<void> }> {
+  const engine = buildEngine(mobileRuntime({ ...options, app: { bundleId } }, () => client));
   const worker = await engine.start!({
-    app: { declared: { bundleId } },
     projectRoot: PROJECT_ROOT,
     resource: { binding: {}, session: 'input-cancel', runId: 'run', targetName: options.platform },
     headed: false,

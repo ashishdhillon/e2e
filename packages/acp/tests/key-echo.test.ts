@@ -119,7 +119,7 @@ describe('credentials an agent repeats, through the built CLI', () => {
         'export default {',
         '  tests: "echo.e2e.ts",',
         '  cache: "off",',
-        `  targets: [{ engine: web(), app: { url: ${JSON.stringify(`http://127.0.0.1:${address.port}`)} } }],`,
+        `  targets: [{ engine: web({ app: { url: ${JSON.stringify(`http://127.0.0.1:${address.port}`)} } }) }],`,
         '  agents: { default: { executor: codex({ env: {',
         `    CODEX_PATH: ${JSON.stringify(codexBin)},`,
         `    CODEX_HOME: ${JSON.stringify(codexHome)},`,

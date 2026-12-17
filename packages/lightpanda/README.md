@@ -20,7 +20,7 @@ import { web } from '@e2e-dev/web';
 import { lightpanda } from '@e2e-dev/lightpanda';
 
 export default {
-  targets: [{ engine: web({ browser: lightpanda({ loadResources: ['stylesheet', 'iframe'] }) }), app: { url: 'http://localhost:3000' } }],
+  targets: [{ engine: web({ browser: lightpanda({ loadResources: ['stylesheet', 'iframe'] }), app: { url: 'http://localhost:3000' } }) }],
   workers: 4,
 } satisfies E2EConfig;
 ```

@@ -58,6 +58,7 @@ function loggingEngine(): Engine {
         onEvent?.({ type: 'console', level: 'debug', text: 'started' });
         onEvent?.({ type: 'system', level: 'warning', text: '[engine] handle ready' });
         return {
+          baseUrl: 'http://127.0.0.1:4599',
           logs: true,
           errors: true,
           observe: async () => snapshot([]),
@@ -94,7 +95,7 @@ describe('app.logs and app.errors in a run', { timeout: 120_000 }, () => {
     delete globals.appLogTries;
     project = createProject({ 'tests/logs.e2e.ts': SUITE });
     outcome = await runExisting(project, {
-      config: { targets: [{ name: 'logging', engine: loggingEngine(), app: { url: 'http://127.0.0.1:4599' } }], cache: 'off' },
+      config: { targets: [{ name: 'logging', engine: loggingEngine() }], cache: 'off' },
     });
   }, 120_000);
 

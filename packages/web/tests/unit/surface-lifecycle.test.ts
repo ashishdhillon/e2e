@@ -7,9 +7,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { VideoRecorder as ChromiumVideo } from '../../src/chromium/video.ts';
 import { launchChromium } from '../../src/chromium/launch.ts';
 import { CdpPage } from '../../src/chromium/page.ts';
+import { browserApp } from '@e2e-dev/dom';
 import { WebWorker, webSettings } from '../../src/worker.ts';
 import { createBrowser } from '../../src/browser.ts';
-import { chromiumOf, fakeChromium, driverOf, appAt, call, openHandle, startWorker, testStep, type OpenedHandle, type RecordedStep, type AnySurface, type AnyWorker, playwrightOf } from '../helpers/harness.ts';
+import { chromiumOf, fakeChromium, driverOf, call, openHandle, startWorker, testStep, type OpenedHandle, type RecordedStep, type AnySurface, type AnyWorker, playwrightOf } from '../helpers/harness.ts';
 
 const acquire = vi.hoisted(() => vi.fn());
 vi.mock('../../src/browser-connection.ts', async (importOriginal) => ({
@@ -31,7 +32,7 @@ describe('Chromium lifecycle', () => {
     browser = fakeChromium('default');
     vi.mocked(launchChromium).mockResolvedValue(browser);
     vi.spyOn(CdpPage.prototype, 'navigate').mockResolvedValue(undefined);
-    ({ worker } = await startWorker({}, { app: appAt('http://127.0.0.1:3000/') }));
+    ({ worker } = await startWorker({ app: { url: 'http://127.0.0.1:3000/' } }));
     opened = await openHandle(worker);
     surface = opened.handle;
   });
@@ -195,8 +196,8 @@ describe('Playwright callbacks, recorder and input dispatch', () => {
     } as unknown as Browser;
     acquire.mockResolvedValue(browser);
     worker = await WebWorker.start(webSettings({}, undefined), {
-      app: appAt('http://127.0.0.1:3000/'), projectRoot: process.cwd(), signal: new AbortController().signal, headed: false, onEvent() {},
-    });
+      projectRoot: process.cwd(), signal: new AbortController().signal, headed: false, onEvent() {},
+    }, browserApp('http://127.0.0.1:3000/'));
     opened = await openHandle(worker);
     surface = opened.handle;
   });
@@ -320,11 +321,15 @@ describe('Playwright callbacks, recorder and input dispatch', () => {
   });
 
   it('scopes the basic-auth credentials the handle opens with to the app origin', async () => {
-    const protectedHandle = await openHandle(worker, { basicAuth: { username: 'ada', password: 'pw' } });
+    const protectedWorker = await WebWorker.start(webSettings({}, undefined), {
+      projectRoot: process.cwd(), signal: new AbortController().signal, headed: false, onEvent() {},
+    }, { ...browserApp('http://127.0.0.1:3000/'), basicAuth: { username: 'ada', password: 'passphrase' } });
+    const protectedHandle = await openHandle(protectedWorker);
     try {
-      expect(vi.mocked(browser.newContext).mock.lastCall?.[0]).toMatchObject({ httpCredentials: [{ username: 'ada', password: 'pw', origin: 'http://127.0.0.1:3000' }] });
+      expect(vi.mocked(browser.newContext).mock.lastCall?.[0]).toMatchObject({ httpCredentials: [{ username: 'ada', password: 'passphrase', origin: 'http://127.0.0.1:3000' }] });
     } finally {
       await protectedHandle.close();
+      await protectedWorker.dispose({ signal: AbortSignal.timeout(10_000) });
     }
   });
 });

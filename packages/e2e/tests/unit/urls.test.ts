@@ -11,11 +11,11 @@ import {
   isFileBase,
   isImplicitTestHost,
   isLoopbackHost,
+  navigationLabel,
   normalizeBaseUrl,
   portOf,
   printableUrl,
   redactUrlsInText,
-  requestsFreePort,
   resolveNavigationUrl,
   sameSite,
   siteOf,
@@ -23,11 +23,7 @@ import {
 } from '@e2e-dev/core/lib/internal/urls';
 
 describe('base URL ports', () => {
-  it('tells a free-port request from a fixed or default port', () => {
-    const requested = normalizeBaseUrl('http://[::1]:0/app/');
-    expect(requestsFreePort(requested)).toBe(true);
-    expect(portOf(requested)).toBe(0);
-    expect(requestsFreePort(normalizeBaseUrl('https://app.test'))).toBe(false);
+  it('reads explicit and scheme-default ports', () => {
     expect(portOf(normalizeBaseUrl('https://app.test'))).toBe(443);
     expect(portOf(normalizeBaseUrl('http://localhost:3000'))).toBe(3000);
   });
@@ -50,12 +46,19 @@ describe('normalizeBaseUrl', () => {
     expect(normalizeBaseUrl('http://127.0.0.1:8080').origin).toBe('http://127.0.0.1:8080');
   });
 
-  it('accepts port 0 on a literal loopback address only, where the run picks a free port', () => {
-    expect(normalizeBaseUrl('http://127.0.0.1:0').origin).toBe('http://127.0.0.1:0');
-    expect(normalizeBaseUrl('http://[::1]:0/app').href).toBe('http://[::1]:0/app');
-    // A name may resolve to another address than the one the command binds.
-    expect(() => normalizeBaseUrl('localhost:0/app')).toThrow(/port 0 .* 127\.0\.0\.1 or \[::1\]/);
-    expect(() => normalizeBaseUrl('https://app.test:0')).toThrow(/port 0 .* 127\.0\.0\.1 or \[::1\]/);
+  it('rejects port 0 everywhere', () => {
+    expect(() => normalizeBaseUrl('http://127.0.0.1:0')).toThrow(/port 0 is not supported/);
+    expect(() => normalizeBaseUrl('http://[::1]:0/app')).toThrow(/port 0 is not supported/);
+    expect(() => normalizeBaseUrl('localhost:0/app')).toThrow(/port 0 is not supported/);
+    expect(() => normalizeBaseUrl('https://app.test:0')).toThrow(/port 0 is not supported/);
+  });
+
+  it('suppresses potential first-segment userinfo in navigationLabel when base is unknown', () => {
+    expect(navigationLabel('123:sample-password@orders/42')).toBe('');
+    expect(navigationLabel('/demo-token@orders/42')).toBe('');
+    expect(navigationLabel('https:/user:pass@host/x')).toBe('https://host/x');
+    expect(navigationLabel('/orders/42?token=secret')).toBe('/orders/42');
+    expect(navigationLabel('/orders/alice@example.com')).toBe('/orders/alice@example.com');
   });
 
   it('treats root-terminated localhost names as loopback, not remote HTTP', () => {
@@ -147,14 +150,16 @@ describe('redactUrlsInText', () => {
   });
 
   it('scrubs driver errors carrying redirected credential or token URLs even for a clean relative path', async () => {
+    const LOCAL_APP = { url: 'http://127.0.0.1:8080' };
     let failMode: 'redirect' | 'clean' = 'redirect';
     const { engine } = createFakeEngine({
+      app: LOCAL_APP,
       onNavigate: () => {
         if (failMode === 'redirect') throw new Error('page.goto: net::ERR_CERT_AUTHORITY_INVALID at https://user:hunter2@sso.test/cb?token=secret123#frag');
         throw new Error('page.goto: net::ERR_ABORTED at http://127.0.0.1:8080/ok');
       },
     });
-    await using context = await launch(engine, { app: { url: 'http://127.0.0.1:8080' } });
+    await using context = await launch(engine);
     const redacted = await context.screen.navigate('/auth').then(() => undefined, (cause: unknown) => cause as Error);
     expect(redacted?.message).toContain('ERR_CERT_AUTHORITY_INVALID');
     expect(redacted?.message).toContain('https://sso.test/cb');
@@ -170,8 +175,8 @@ describe('redactUrlsInText', () => {
       'redirect to .//cb?token=PRIVATE',
       'failed at //user:SECRET[@sso.test/cb?ids[]=1&token=PRIVATE',
     ]) {
-      const { engine: relEngine } = createFakeEngine({ onNavigate: () => { throw new Error(driverMsg); } });
-      await using relCtx = await launch(relEngine, { app: { url: 'http://127.0.0.1:8080' } });
+      const { engine: relEngine } = createFakeEngine({ app: LOCAL_APP, onNavigate: () => { throw new Error(driverMsg); } });
+      await using relCtx = await launch(relEngine);
       const err = await relCtx.screen.navigate('/auth').then(() => undefined, (cause: unknown) => cause as Error);
       expect(err?.message).toBe('navigation to /auth failed');
       expect(err?.message).not.toMatch(/PRIVATE|SECRET/);
@@ -179,29 +184,31 @@ describe('redactUrlsInText', () => {
 
     // Replacement-string tokens like $& must not expand and reintroduce the raw query.
     const { engine: dollarEngine } = createFakeEngine({
+      app: LOCAL_APP,
       onNavigate: () => {
         throw new Error('failed at /$&?token=SECRET');
       },
     });
-    await using dollarCtx = await launch(dollarEngine, { app: { url: 'http://127.0.0.1:8080' } });
+    await using dollarCtx = await launch(dollarEngine);
     const dollarErr = await dollarCtx.screen.navigate('/$&?token=SECRET').then(() => undefined, (cause: unknown) => cause as Error);
     expect(dollarErr?.message).not.toContain('SECRET');
 
     // Deeply nested AggregateError chains must still trigger redaction.
     const { engine: deepEngine } = createFakeEngine({
+      app: LOCAL_APP,
       onNavigate: () => {
         let err: Error = new Error('https://user:deepsecret@sso.test/cb');
         for (let i = 0; i < 8; i += 1) err = new AggregateError([err], 'wrapper');
         throw err;
       },
     });
-    await using deepCtx = await launch(deepEngine, { app: { url: 'http://127.0.0.1:8080' } });
+    await using deepCtx = await launch(deepEngine);
     const deepErr = await deepCtx.screen.navigate('/auth').then(() => undefined, (cause: unknown) => cause as Error);
     expect(deepErr?.cause).toBeUndefined();
     expect(deepErr?.message).not.toContain('deepsecret');
 
-    // Spaced/quoted sensitive inputs with no app.url must fall back to the safe fixed message without leaking raw fragments.
-    const { engine: noBaseEngine } = createFakeEngine();
+    // Spaced/quoted sensitive inputs with no base URL must fall back to the safe fixed message without leaking raw fragments.
+    const { engine: noBaseEngine } = createFakeEngine({ app: {} });
     await using noBaseCtx = await launch(noBaseEngine);
     for (const bad of ['/cb?q=a b&token=SECRET', ' /user:SECRET@sso.test/cb?code=xyz ', '/cb?a="x"&token=SECRET']) {
       const err = await noBaseCtx.screen.navigate(bad).then(() => undefined, (cause: unknown) => cause as Error);

@@ -24,7 +24,7 @@ async function heldOpen() {
       };
     },
   });
-  const worker = await engine.start!({ app: { declared: {} }, projectRoot: process.cwd(), headed: false, signal: call.signal, onEvent: () => undefined });
+  const worker = await engine.start!({ projectRoot: process.cwd(), headed: false, signal: call.signal, onEvent: () => undefined });
   const { session, open } = createHandleSession({ engine, targetName: 'web', artifactsDir: tmpdir() });
   return { session, open: (signal: AbortSignal) => open(worker, { signal }), budgets, release };
 }

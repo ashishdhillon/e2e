@@ -19,7 +19,6 @@ afterEach(() => {
 
 const info = (): EngineDoctorOptions => ({
   projectRoot,
-  app: { declared: {} },
   headed: false,
   signal: new AbortController().signal,
   onEvent: () => {},
@@ -33,24 +32,26 @@ const provider: BrowserProvider = {
 
 describe('web doctor', () => {
   it('skips the browser check for a CDP attach and a browser provider', async () => {
-    expect(await web({ connect: { cdpEndpoint: async () => 'http://127.0.0.1:9222' } }).doctor!(info())).toEqual([
+    expect(await web({ app: { url: 'https://app.example' }, connect: { cdpEndpoint: async () => 'http://127.0.0.1:9222' } }).doctor!(info())).toEqual([
       { id: 'browser', status: 'skip', message: 'the browser is attached over CDP' },
     ]);
-    expect(await web({ browser: provider }).doctor!(info())).toEqual([{ id: 'browser', status: 'skip', message: 'browsers come from the "toy-cloud" provider' }]);
+    expect(await web({ app: { url: 'https://app.example' }, browser: provider }).doctor!(info())).toEqual([{ id: 'browser', status: 'skip', message: 'browsers come from the "toy-cloud" provider' }]);
   });
 
   it('checks the browser of a local launch', async () => {
-    const checks = await web().doctor!(info());
-    expect(checks.map((check) => check.id)).toEqual(['browser']);
+    for (const app of [{ url: 'https://app.example' }, { service: 'frontend' }]) {
+      const checks = await web({ app }).doctor!(info());
+      expect(checks.map((check) => check.id)).toEqual(['browser']);
+    }
   });
 
   it('fails an init script file that does not read, as prepare would', async () => {
     writeFileSync(path.join(projectRoot, 'present.js'), 'window.present = true;');
-    const engine = web({ initScripts: [{ path: 'present.js' }, { path: 'missing.js' }], connect: { cdpEndpoint: async () => 'http://127.0.0.1:9222' } });
+    const engine = web({ app: { url: 'https://app.example' }, initScripts: [{ path: 'present.js' }, { path: 'missing.js' }], connect: { cdpEndpoint: async () => 'http://127.0.0.1:9222' } });
     const [scripts] = await engine.doctor!(info());
     expect(scripts).toMatchObject({ id: 'init-scripts', status: 'fail' });
     expect(scripts?.message).toContain('missing.js');
-    const present = web({ initScripts: [{ path: 'present.js' }], connect: { cdpEndpoint: async () => 'http://127.0.0.1:9222' } });
+    const present = web({ app: { url: 'https://app.example' }, initScripts: [{ path: 'present.js' }], connect: { cdpEndpoint: async () => 'http://127.0.0.1:9222' } });
     expect((await present.doctor!(info()))[0]).toEqual({ id: 'init-scripts', status: 'pass', message: '1 script reads' });
   });
 });

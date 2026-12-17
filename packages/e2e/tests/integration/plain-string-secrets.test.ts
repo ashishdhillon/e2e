@@ -48,7 +48,7 @@ const recording: StepExecutor = {
 };
 
 export default {
-  targets: [{ name: 'web', engine: web(), app: { url: process.env.APP_URL! } }],
+  targets: [{ name: 'web', engine: web({ app: { url: process.env.APP_URL! } }) }],
   workers: 1,
   reporters: ['markdown', 'junit', 'ctrf'],
   secrets: { probe: ${JSON.stringify(SECRET)} },

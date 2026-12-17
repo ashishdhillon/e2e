@@ -9,7 +9,8 @@ import { collectFromRegistration, type CollectedTest } from '../../collect/colle
 import { collectFile } from '../../collect/collect-file.ts';
 import type { ModuleRegistration } from '../../collect/registry.ts';
 import { loadConfigModule } from '../../config/load.ts';
-import { assignPorts, resolveProjectConfig } from '../../config/project.ts';
+import { resolveProjectConfig } from '../../config/project.ts';
+import { configEngines } from '../../config/targets.ts';
 import { setSecretRegistry } from '@e2e-dev/core/lib/secrets';
 import { loadAiSdk } from '@e2e-dev/core/lib/agent/ai-sdk';
 import { AiTraceRecorder, registerAiTraceRecorder } from '@e2e-dev/core/lib/internal/ai-trace';
@@ -17,7 +18,7 @@ import { DebugTrace } from '@e2e-dev/core/lib/internal/debug';
 import { classifyError, ConfigurationError, serializeError } from '@e2e-dev/core/lib/internal/errors';
 import { StreamRedactor } from '@e2e-dev/core/lib/internal/redact';
 import { ConfigLoadHold, writtenChunk } from '../process-output.ts';
-import { processSecrets, registerStaticSecrets, staticSecretLedger } from '@e2e-dev/core/lib/run/secrecy';
+import { processSecrets, registerEngineRedactions, registerStaticSecrets, staticSecretLedger } from '@e2e-dev/core/lib/run/secrecy';
 import type { HostAvailability, ReserveHost } from '@e2e-dev/core/lib/run/reservations';
 import { SessionStore } from '../sessions.ts';
 import { copyServiceValues, type ServiceReply } from '../services.ts';
@@ -193,10 +194,8 @@ async function bootstrap(
   const { config, target } = await configLoad.during(
     async () => {
       const raw = await loadConfigModule(message.configPath);
-      const resolved = assignPorts(
-        resolveProjectConfig(raw, { projectRoot: message.projectRoot, configPath: message.configPath, env: process.env, cli: message.cli }),
-        message.ports,
-      );
+      registerEngineRedactions(configEngines(raw));
+      const resolved = resolveProjectConfig(raw, { projectRoot: message.projectRoot, configPath: message.configPath, env: process.env, cli: message.cli });
       if (resolved.configDigest !== message.configDigest) {
         throw new ConfigurationError(
           'CONFIG_NOT_DETERMINISTIC',
@@ -261,6 +260,24 @@ async function bootstrap(
 
       return reply;
     }),
+    servicesForTarget: (() => {
+      const cache = new Map<string, Readonly<Record<string, unknown>>>();
+      return (targetName: string): Readonly<Record<string, unknown>> => {
+        const existing = cache.get(targetName);
+        if (existing !== undefined) return existing;
+        const wire = message.targetServices?.[targetName];
+        if (wire === undefined) return {};
+        const values = copyServiceValues(wire, (call, args) => {
+          serviceCallCount += 1;
+          const requestId = String(serviceCallCount);
+          const reply = new Promise<ServiceReply>((resolve) => serviceCalls.set(requestId, resolve));
+          void send({ type: 'service-call', requestId, target: targetName, call, args });
+          return reply;
+        });
+        cache.set(targetName, values);
+        return values;
+      };
+    })(),
   };
 }
 

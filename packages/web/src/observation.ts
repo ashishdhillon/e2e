@@ -48,9 +48,8 @@ const FRAME_CAPTURE_TIMEOUT_MS = 3_000;
 export interface CaptureDeps {
   readonly testIdAttribute: string;
   /**
-   * The app's site; a child frame off it stays a boundary node. Undefined (a
-   * file app, or a target with no `app.url`) admits only frames the browser
-   * shows blank or `srcdoc`.
+   * A child frame outside the app's site stays a boundary node. A file app
+   * has no site and admits only blank or `srcdoc` frames.
    */
   readonly site: string | undefined;
   /** Whether a read with non-ASCII text crosses the protocol as base64 (`prefersBase64Transfer`). */

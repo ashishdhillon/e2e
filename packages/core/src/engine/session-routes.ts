@@ -331,7 +331,7 @@ type HeardEvent = Extract<EngineEvent, { readonly type: 'notice' | 'network' | '
 
 /**
  * One event as a program hears it, every text in it redacted: the app can
- * print a password it was handed (`app.basicAuth`, a filled secret) to its
+ * print a password it was handed (a filled secret) to its
  * console, a URL, or an error.
  */
 export function redactHeardEvent<T extends HeardEvent>(event: T, redact: (text: string) => string): T {

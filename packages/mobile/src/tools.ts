@@ -104,7 +104,7 @@ function pack(engines: readonly Engine[]): { active(): AgentDeviceSurface; annot
  * the pack dispatches to the one surface with a handle open in this worker.
  *
  * Mutating tools are recorded as replay gaps by the trace cache; a step that
- * stays within the grammar verbs replays zero-turn, so prefer the target's
+ * stays within the grammar verbs replays zero-turn, so prefer the engine's
  * `app.bundleId` over `open_app` when a test always starts in the same app.
  */
 export function mobileTools(

@@ -18,9 +18,9 @@ afterEach(() => {
 
 function project(retain = false) {
   const fixture = createProject({
-    'e2e.config.ts': `import { createFakeEngine, FAKE_APP } from '../../helpers/fake-engine.ts';
+    'e2e.config.ts': `import { createFakeEngine } from '../../helpers/fake-engine.ts';
 export default {
-  targets: [{ name: 'fake', engine: createFakeEngine({ storage: true }).engine, app: FAKE_APP }],
+  targets: [{ name: 'fake', engine: createFakeEngine({ storage: true }).engine }],
   workers: 1, cache: 'off',
   reporters: ['markdown', { name: 'finished', onRunFinished(run) {
     console.log('finished report:', run.report.run.summary.selected);
@@ -332,6 +332,15 @@ it('rejects incompatible target environments and setup agents', () => {
   expect(environment.status).toBe(2);
   expect(environment.stderr).toContain('different targets');
   target.environment = original;
+  // Shards that tested different apps are not one run, even on one environment.
+  const app = target.appIdentity;
+  target.appIdentity = 'https://other-deployment.example/';
+  write();
+  const otherApp = cli(fixture, args);
+  expect(otherApp.status).toBe(2);
+  expect(otherApp.stderr).toContain(`shard 2 ran target "${target.id}" against a different app`);
+  if (app === undefined) delete target.appIdentity;
+  else target.appIdentity = app;
   const setup = run.results.find((row) => row.selected && row.kind === 'setup')!;
   setup.id = '0'.repeat(64);
   setup.agent = 'different-agent';
@@ -525,32 +534,25 @@ it('accepts on the command line every built-in that reports a finished run', () 
   }
 }, 60_000);
 
-it('merges shards whose app requested a different free port each time, and rejects a different fixed port', () => {
+it("rejects a shard run with another target environment, read from the target's config", () => {
   const fixture = project();
   const configPath = path.join(fixture.dir, 'e2e.config.ts');
   const originalConfig = readFileSync(configPath, 'utf8');
-  const config = originalConfig.replace('app: FAKE_APP', `app: {
-    url: 'http://127.0.0.1:0',
-    command: { executable: process.execPath, args: ['server.cjs'], env: { PORT: '{port}' } },
-  }`);
-  writeFileSync(configPath, config);
-  writeFileSync(path.join(fixture.dir, 'server.cjs'), `require('node:http')
-    .createServer((_request, response) => response.end('ready'))
-    .listen(Number(process.env.PORT), '127.0.0.1');`);
   expect(shard(fixture, 1).status).toBe(0);
-  expect(shard(fixture, 2).status).toBe(0);
-  const second = report(fixture, 'shard-2');
-  const firstOrigin = report(fixture, 'shard-1').targets[0]?.baseOrigin;
-  expect(second.targets[0]?.baseOrigin).not.toBe(firstOrigin);
-  const merge = cli(fixture, ['merge-reports', 'shard-1', 'shard-2', '--output', 'merged']);
-  expect(merge.status, merge.stderr).toBe(0);
-  expect(report(fixture, 'merged').targets[0]?.baseOrigin).toBe(firstOrigin);
+  expect(report(fixture, 'shard-1').targets[0]).toMatchObject({ id: 'fake', environment: 'test' });
+  expect(report(fixture, 'shard-1').targets[0]).not.toHaveProperty('baseOrigin');
 
-  writeFileSync(configPath, originalConfig);
+  writeFileSync(configPath, originalConfig.replace("engine: createFakeEngine({ storage: true }).engine }", "engine: createFakeEngine({ storage: true }).engine, environment: 'staging' }"));
   expect(shard(fixture, 2).status).toBe(0);
+  expect(report(fixture, 'shard-2').targets[0]).toMatchObject({ id: 'fake', environment: 'staging' });
   const mismatch = cli(fixture, ['merge-reports', 'shard-1', 'shard-2', '--output', 'invalid']);
   expect(mismatch.status).toBe(2);
   expect(mismatch.stderr).toContain('different targets');
+
+  writeFileSync(configPath, originalConfig);
+  expect(shard(fixture, 2).status).toBe(0);
+  const merge = cli(fixture, ['merge-reports', 'shard-1', 'shard-2', '--output', 'merged']);
+  expect(merge.status, merge.stderr).toBe(0);
 }, 60_000);
 
 it('warns when a shard used different engine metadata', () => {

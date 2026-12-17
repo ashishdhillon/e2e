@@ -28,7 +28,7 @@ const DROPPED_CHECKS = new Set(['metro', 'target-app-device']);
 
 const CHECK_ID = /^[a-z][a-z0-9-]*$/;
 
-/** What the checks read: the target's app, where its paths resolve, and the doctor's signal and progress lines. */
+/** What the checks read: the engine's app, where its paths resolve, and the doctor's signal and progress lines. */
 export interface DoctorInfo {
   readonly app: MobileAppDeclaration;
   readonly projectRoot: string;

@@ -53,10 +53,9 @@ export interface RunEventResult extends WireResultRecord {
  * What one setup step is about. `collect` loads the test files; `filter` is
  * one test filter deciding what runs, by its name;
  * `prepare` is one target's engine provisioning (a first-run browser
- * download); `service` and `app` are the processes the run owns, labelled the
- * way the runner names them (`service "postgres"`, `target "web" command`).
- * An `app` step's `url` is the one its readiness probe polls, with a free
- * port already assigned and without userinfo or query.
+ * download); `service` is one configured service starting, labelled
+ * `service "postgres"`. The runner no longer emits `app`, kept so reporters
+ * written against it still compile.
  */
 export type SetupStep =
   | { readonly kind: 'collect' }
@@ -66,9 +65,9 @@ export type SetupStep =
   | { readonly kind: 'app'; readonly label: string; readonly url?: string };
 
 /**
- * How a setup step ended other than plainly done: `reused` when a service
- * or app command attached to a process already serving its URL instead of
- * spawning; `failed` when a test filter threw or answered with something
+ * How a setup step ended other than plainly done: `reused` when a
+ * `server()` service attached to a process already serving its URL instead
+ * of spawning; `failed` when a test filter threw or answered with something
  * other than `{ exclude, relevance?, note? }`, and `timed-out` when one ran past 5
  * minutes and the run stopped waiting for it. Either way it left nothing out.
  */

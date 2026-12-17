@@ -5,7 +5,7 @@ import { gateway } from 'ai';
 
 const config: E2EConfig = {
   agents: { default: { model: gateway('openai/gpt-6-luna-fast') } },
-  targets: [{ name: 'web', engine: web(), app: { url: 'http://localhost:3000' } }],
+  targets: [{ name: 'web', engine: web({ app: { url: 'http://localhost:3000' } }) }],
 };
 const controller = new AbortController();
 const result = await explore({

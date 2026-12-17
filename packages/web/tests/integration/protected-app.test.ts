@@ -10,9 +10,9 @@
  */
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { web, type WebEngine } from '../../src/index.ts';
+import { web, type WebEngine, type WebOptions } from '../../src/index.ts';
 import { PROTECTED_CREDENTIAL, startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
-import { driverOf, testPage, appAt, call, openHandle, startWorker, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
+import { driverOf, testPage, call, openHandle, startWorker, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
 
 const operation = () => call({ timeoutMs: 30_000 });
 
@@ -25,14 +25,12 @@ interface Booted {
 
 type Credential = { readonly username: string; readonly password: string };
 
-/**
- * Runs `body` on one context of `engine` on `app`, then disposes the worker.
- * `basicAuth` is the app's declared credential, resolved, as core hands it to the context's open alone.
- */
-async function withContext(engine: WebEngine, app: FixtureApp, body: (context: Booted) => Promise<void>, basicAuth?: Credential): Promise<void> {
-  const { worker } = await startWorker(engine, { app: appAt(app.url) });
+/** Runs one context with the app's configured credentials and headers. */
+async function withContext(options: Omit<WebOptions, 'app'>, app: FixtureApp, body: (context: Booted) => Promise<void>, basicAuth?: Credential): Promise<void> {
+  const engine = web({ ...options, app: { url: app.url, basicAuth } });
+  const { worker } = await startWorker(engine);
   try {
-    const { handle } = await openHandle(worker, basicAuth === undefined ? {} : { basicAuth });
+    const { handle } = await openHandle(worker);
     await body({ engine, worker, handle });
   } finally {
     await worker.dispose({ signal: AbortSignal.timeout(30_000) });
@@ -67,7 +65,7 @@ describe('web({ headers }) and app.basicAuth', () => {
   });
 
   it('sends the headers to the app\'s origin only, on every context of the worker', async () => {
-    await withContext(web({ headers: { 'X-Fixture-Header': 'let-me-in' } }), app, async (context) => {
+    await withContext({ headers: { 'X-Fixture-Header': 'let-me-in' } }, app, async (context) => {
       expect(await headingAt(context, `${app.url}/headers`)).toBe('let-me-in');
       // Another port on the same host, and a third-party site, get the request without them.
       expect(await headingAt(context, `${otherPort}/headers`)).toBe('none');
@@ -88,14 +86,14 @@ describe('web({ headers }) and app.basicAuth', () => {
   });
 
   it('sends the headers to an origin credentialOrigins lists, and no other', async () => {
-    await withContext(web({ headers: { 'x-fixture-header': 'listed' }, credentialOrigins: [`${otherPort}/`] }), app, async (context) => {
+    await withContext({ headers: { 'x-fixture-header': 'listed' }, credentialOrigins: [`${otherPort}/`] }, app, async (context) => {
       expect(await headingAt(context, `${otherPort}/headers`)).toBe('listed');
       expect(await headingAt(context, `${otherSite}/headers`)).toBe('none');
     });
   });
 
   it('follows the origin a request starts on through its redirects', async () => {
-    await withContext(web({ headers: { 'x-fixture-header': 'rides-redirects' } }), app, async (context) => {
+    await withContext({ headers: { 'x-fixture-header': 'rides-redirects' } }, app, async (context) => {
       // Playwright reapplies a routed request's headers to its redirects without routing them:
       // they reach whatever origin a redirect names, and a redirect into the app's origin gets none.
       app.redirects.set('/to-other-headers', `${otherSite}/headers`);
@@ -106,7 +104,7 @@ describe('web({ headers }) and app.basicAuth', () => {
   });
 
   it('keeps the headers on a request a test route lets through', async () => {
-    await withContext(web({ headers: { 'x-fixture-header': 'through-the-route' } }), app, async (context) => {
+    await withContext({ headers: { 'x-fixture-header': 'through-the-route' } }, app, async (context) => {
       let routed = 0;
       // Registered after the header route, so it runs first, as a `context.route` handler does.
       await driverOf(context.handle).route('**/headers', async (route) => {
@@ -125,40 +123,60 @@ describe('web({ headers }) and app.basicAuth', () => {
       await navigator.serviceWorker.register('/sw.js').catch(() => undefined);
       return (await navigator.serviceWorker.getRegistrations()).length;
     };
-    await withContext(web(), app, async (plain) => {
+    await withContext({}, app, async (plain) => {
       await headingAt(plain, `${app.url}/`);
       // The fixture itself can register one: 127.0.0.1 is a secure context.
       expect(await (await testPage(plain.handle)).evaluate(registrations)).toBe(1);
     });
-    await withContext(web({ headers: { 'x-fixture-header': 'no-workers' } }), app, async (context) => {
+    await withContext({ headers: { 'x-fixture-header': 'no-workers' } }, app, async (context) => {
       await headingAt(context, `${app.url}/`);
       expect(await (await testPage(context.handle)).evaluate(registrations)).toBe(0);
     });
   });
 
   it('answers a basic-auth challenge from the app\'s origin only', async () => {
-    await withContext(web(), app, async (unauthenticated) => {
+    await withContext({}, app, async (unauthenticated) => {
       expect(await headingAt(unauthenticated, `${app.url}/protected`)).toBe('Unauthorized');
     });
-    await withContext(web(), app, async (context) => {
+    await withContext({}, app, async (context) => {
       expect(await headingAt(context, `${app.url}/protected`)).toBe('Protected');
       expect(await headingAt(context, `${otherPort}/protected`)).toBe('Unauthorized');
       expect(await headingAt(context, `${otherSite}/protected`)).toBe('Unauthorized');
       // The challenge comes from the origin a redirect lands on, so redirects do not carry the credential.
       app.redirects.set('/to-other-protected', `${otherPort}/protected`);
       expect(await headingAt(context, `${app.url}/to-other-protected`)).toBe('Unauthorized');
-      // The credential is the open's, not the worker's: a context opened without one beside it gets none.
+      // Every handle of this engine shares the same origin-scoped credential.
       const { handle, close } = await openHandle(context.worker);
       try {
-        expect(await headingAt({ ...context, handle }, `${app.url}/protected`)).toBe('Unauthorized');
+        expect(await headingAt({ ...context, handle }, `${app.url}/protected`)).toBe('Protected');
+        expect(await headingAt({ ...context, handle }, `${otherPort}/protected`)).toBe('Unauthorized');
       } finally {
         await close();
       }
     }, PROTECTED_CREDENTIAL);
   });
 
+  it('uses the service URL for navigation and limits Basic credentials to that origin', async () => {
+    const engine = web({ app: { service: 'frontend', basicAuth: PROTECTED_CREDENTIAL } });
+    const services = { frontend: { url: app.url } };
+    await engine.provision!({
+      services, runId: 'run', targetName: 'web', demand: 1, projectRoot: process.cwd(),
+      headed: false, signal: AbortSignal.timeout(30_000), onEvent: () => {},
+    });
+    const { worker } = await startWorker(engine, { services });
+    try {
+      const { handle } = await openHandle(worker);
+      expect(handle.baseUrl).toBe(`${app.url}/`);
+      expect(handle.allowPixels).toBe(true);
+      expect(await headingAt({ engine, worker, handle }, '/protected')).toBe('Protected');
+      expect(await headingAt({ engine, worker, handle }, `${otherPort}/protected`)).toBe('Unauthorized');
+    } finally {
+      await worker.dispose({ signal: AbortSignal.timeout(30_000) });
+    }
+  });
+
   it('answers a challenge from an origin credentialOrigins lists, and no other', async () => {
-    await withContext(web({ credentialOrigins: [otherPort] }), app, async (context) => {
+    await withContext({ credentialOrigins: [otherPort] }, app, async (context) => {
       expect(await headingAt(context, `${app.url}/protected`)).toBe('Protected');
       expect(await headingAt(context, `${otherPort}/protected`)).toBe('Protected');
       expect(await headingAt(context, `${otherSite}/protected`)).toBe('Unauthorized');
@@ -166,7 +184,7 @@ describe('web({ headers }) and app.basicAuth', () => {
   });
 
   it('reports the configured user agent to the page, after a context reset too', async () => {
-    await withContext(web({ userAgent: 'Mozilla/5.0 e2e-probe playwright' }), app, async (context) => {
+    await withContext({ userAgent: 'Mozilla/5.0 e2e-probe playwright' }, app, async (context) => {
       await context.handle.navigate({ url: app.url }, operation());
       const userAgent = async () => (await testPage(context.handle)).evaluate(() => navigator.userAgent);
       expect(await userAgent()).toBe('Mozilla/5.0 e2e-probe playwright');
@@ -177,7 +195,7 @@ describe('web({ headers }) and app.basicAuth', () => {
   });
 
   it('runs the page in the configured locale and time zone, after a context reset too', async () => {
-    await withContext(web({ locale: 'de-DE', timezoneId: 'Asia/Tokyo' }), app, async (context) => {
+    await withContext({ locale: 'de-DE', timezoneId: 'Asia/Tokyo' }, app, async (context) => {
       const read = async () =>
         (await testPage(context.handle)).evaluate(() => ({
           language: navigator.language,

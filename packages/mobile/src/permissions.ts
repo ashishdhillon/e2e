@@ -1,4 +1,4 @@
-/** The permission checks a target's `app.permissions`, `app.open`, and `context.setPermission` share. */
+/** The permission checks an engine's `app.permissions`, `app.open`, and `context.setPermission` share. */
 
 import { ConfigurationError, rejectUnknownKeys, TestError } from '@e2e-dev/core/engine';
 import { DEVICE_PERMISSIONS, type PermissionState } from './options.ts';
@@ -10,7 +10,7 @@ const PERMISSION_STATES: readonly string[] = Object.keys({ grant: true, deny: tr
  * Refuses a permissions map before any device command: anything but `'all'`
  * or a plain object, a name agent-device does not set, naming the nearest,
  * or a state other than grant, deny, or reset. `INVALID_CONFIG` for a
- * target's `app.permissions`, `INVALID_ARGUMENT` for a test's
+ * engine's `app.permissions`, `INVALID_ARGUMENT` for a test's
  * `app.open`. An `undefined` state is skipped, as the preset skips it.
  */
 export function assertPermissions(label: string, permissions: unknown, code: 'INVALID_CONFIG' | 'INVALID_ARGUMENT'): void {

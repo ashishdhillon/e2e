@@ -37,10 +37,10 @@ export type { ContextBase, WindowScreens } from '../types/context.ts';
 export type { TextMatch } from '../types.ts';
 export { callAborted, CallBudget, raceAbort, translateCallFailure, waitDeadline, type CallFailureTranslation } from './timing.ts';
 export { Deadline, pollCondition, sleep, withTimeout, withinCleanupBudget, type PollConditionOptions } from '../internal/time.ts';
-export { navigationLabel, resolveNavigationUrl, sameSite, urlMatches, type NormalizedBaseUrl } from '../internal/urls.ts';
+export { navigationLabel, normalizeBaseUrl, resolveNavigationUrl, sameSite, siteOf, urlMatches, type NormalizedBaseUrl } from '../internal/urls.ts';
+export { portableAppPath } from './results.ts';
 export { customLocator, scopeScreen, type CustomLocatorOptions } from './extend.ts';
-import type { NormalizedBaseUrl } from '../internal/urls.ts';
-import type { ActionOptions, AgentTool, App, Keyboard, LogLevel, LogLocation, Screen, ScreenScope, ScreenshotScale, Secret, WindowScreen } from '../types.ts';
+import type { ActionOptions, AgentTool, App, Keyboard, LogLevel, LogLocation, Screen, ScreenScope, ScreenshotScale, WindowScreen } from '../types.ts';
 import type {
   EngineCall,
   KeyModifier,
@@ -97,6 +97,7 @@ export {
   parseKey,
 } from './contract.ts';
 export type { AppPermissionState, JsonValue, Locator, LogLevel, LogLocation, Screen, ScreenQueries, ScreenScope, ScreenshotScale, Secret, WebResponse } from '../types.ts';
+export { MIN_SECRET_LENGTH, secretLength } from '../config/secrets.ts';
 export { isSecret } from '../secrets.ts';
 export { guardKeyboard, keyLabel } from '../internal/keys.ts';
 
@@ -110,8 +111,10 @@ export { guardKeyboard, keyLabel } from '../internal/keys.ts';
  * engine may launch handles that differ (a second device without a camera).
  * `Extension` describes the members its handles return from `extend`.
  */
-export type Engine<Resource = unknown, Platform extends string = string, Extension extends EngineExtension = EngineExtension, Options extends object = object> =
-  Definition<Resource, Platform, Options, EngineRuntime<Extension, Options>>;
+export type Engine<
+  Resource = unknown, Platform extends string = string, Extension extends EngineExtension = EngineExtension,
+  Options extends object = object,
+> = Definition<Resource, Platform, Options, EngineRuntime<Extension, Options>>;
 
 // An engine with no start() can only supply the default, disposable handle.
 type Definition<R, P extends string, O extends object, Started extends EngineRuntime> =
@@ -135,18 +138,16 @@ export interface EngineDefinition<Resource, Platform extends string, Options ext
    * are scoped by it; the harness attaches no meaning to any value.
    */
   readonly platform: Platform;
-  /**
-   * Checks the app a target declares, at config load, synchronously. Throw
-   * `INVALID_CONFIG` for a field the platform needs and the target left out,
-   * or one it cannot drive; core prefixes the target's name. Core checks
-   * `url`, `basicAuth`, `identity`, and `environment` and passes every other
-   * field through as written (`linkBase` among them), so this is the only
-   * check they get. `basicAuth.password` arrives as a placeholder: the password itself
-   * reaches `launch`. May return a stable, non-secret `appIdentity` (a bundle
-   * id, a resolved build path) that binds saved sessions when the app has no
-   * `url`, and names the pinned app `app.open()` launches.
-   */
-  validate?(app: EngineAppDeclaration, options: EngineValidateOptions): EngineValidateResult | void;
+  /** Stable, non-secret app identifier for config, storage and replay when the target omits identity. */
+  readonly appIdentity?: string;
+  /** Runner service whose value this engine needs at provision and start. */
+  readonly service?: string;
+  /** Returns credential spellings to redact from output. These never become fillable secrets. */
+  redactions?(): readonly { readonly name: string; readonly values: readonly string[] }[];
+  /** Check per-client overrides before provisioning resources. */
+  validateOverrides?(overrides: Options): void;
+  /** Effective non-secret settings that distinguish replays, including factory defaults. Omit for the default profile. */
+  replayProfile?(overrides?: Options): object | undefined;
   /**
    * Read-only checks of this machine for `e2e doctor`: never install,
    * launch, lease, or start anything a check could instead look up. A check
@@ -155,8 +156,6 @@ export interface EngineDefinition<Resource, Platform extends string, Options ext
    */
   doctor?(options: EngineDoctorOptions): Promise<readonly EngineDoctorCheck[]>;
 
-  /** Effective non-secret settings that distinguish replays, including factory defaults. Omit for the default profile. */
-  replayProfile?(overrides?: Options): object | undefined;
   /** Optional installation, resource reservation, or runtime limit outside the startup budget. */
   provision?(options: EngineProvisionOptions): Promise<EngineProvisionResult<Resource>>;
   /** Prepare one runtime. Its owner closes it after the last launched handle closes. */
@@ -186,6 +185,15 @@ type WindowOperations<X> = X extends { readonly [engineSurfaceTypes]?: { context
   : {};
 
 interface HandleOperations<Extension extends EngineExtension> extends EngineDisposable {
+  /**
+   * Navigation and route base, also the fallback storage and replay identity.
+   * Use HTTPS, HTTP on loopback, or a local file URL naming one file.
+   * A bare host implies HTTPS (HTTP on loopback). No userinfo, query,
+   * fragment or port zero. Core always disables automated pixels for files.
+   */
+  readonly baseUrl?: string;
+  /** Whether automated observations may include screenshots. Defaults to true except for local files. */
+  readonly allowPixels?: boolean;
   /** One fresh semantic snapshot of the surface. */
   observe?(options: EngineObserveOptions, call: EngineCall): Promise<EngineSnapshot>;
   /**
@@ -301,93 +309,9 @@ interface HandleOperations<Extension extends EngineExtension> extends EngineDisp
   extend?(step: EngineStepFactory, screen: ScreenScope): Extension;
 }
 
-// =====================================================================
-// App
-// =====================================================================
-
-/** The app as the harness resolved it from the target's declaration. */
-export interface EngineApp {
-  /**
-   * The origin of the app's `url` on the run's port (`scheme://host:port`):
-   * where credentials an engine injects into requests go by default. Absent
-   * for an app without a URL, a file URL, and a free port the run has not
-   * assigned (`e2e doctor`).
-   */
-  readonly origin?: string;
-  /**
-   * The app's `url`, normalized, on the run's port: what a relative URL a
-   * test writes resolves against, through `resolveNavigationUrl`. A file app
-   * has one too. Absent where `origin` is, but for a file app.
-   */
-  readonly base?: NormalizedBaseUrl;
-  /**
-   * The registrable domain of the app's `url`, as `siteOf` reads it: whose
-   * child frames an observation reads. Absent for an app without a URL or
-   * with a file for one.
-   */
-  readonly site?: string;
-  /**
-   * The declaration `validate` accepted, with every relative path as
-   * written. `validate` sees `basicAuth` with its password withheld;
-   * `provision`, `start`, and `doctor` never see it: `launch()` gets the
-   * resolved credentials.
-   */
-  readonly declared: EngineAppDeclaration & { readonly basicAuth?: undefined };
-}
-
-/** HTTP Basic credentials for the app's origin, as a target declares them. */
-export interface EngineBasicAuth {
-  readonly username: string;
-  readonly password: string | Secret;
-}
-
-/**
- * The app a target declares, as written, without the app process core runs
- * (`command`, `readyUrl`). Core checks `url`, `basicAuth`, `identity`, and
- * `environment`; every other field (a bundle id, a build path, a link base,
- * launch arguments, permissions) passes through unchecked, the engine's to
- * check in `validate` and read in `provision` and `start`.
- */
-export interface EngineAppDeclaration {
-  /** Base URL the target opens, as declared. */
-  readonly url?: string;
-  /** HTTP Basic credentials for the app's origin. */
-  readonly basicAuth?: EngineBasicAuth;
-  readonly [field: string]: unknown;
-}
-
-// =====================================================================
-// Static
-// =====================================================================
-
-/** Handed to `validate` beside the declaration. */
-export interface EngineValidateOptions {
-  /** Check the first standalone client's input before a shared runtime acquires resources. */
-  readonly overrides?: object | undefined;
-  /**
-   * The `url` names a file on the runner's disk. Refuse it if this surface
-   * cannot read local files. The harness checks only `EngineSnapshot.location`,
-   * so `observe` must report the location of the top-level document it read,
-   * and leave out a child document unless both the document read and the
-   * browser's URL for it after the read are the app's. A URL taken before the
-   * read decides nothing.
-   */
-  readonly fileApp?: boolean;
-}
-
-/** What `validate` may return. */
-export interface EngineValidateResult {
-  /**
-   * Stable, non-secret identity of the app (a bundle id, a resolved build
-   * path) that binds saved sessions when the app has no `url`.
-   */
-  readonly appIdentity?: string;
-}
-
 /** Handed to `doctor`, once per target in the process `e2e doctor` runs in. */
 export interface EngineDoctorOptions {
-  readonly app: EngineApp;
-  /** Directory relative paths in options and `app` resolve against. */
+  /** Directory relative paths in options resolve against. */
   readonly projectRoot: string;
   /** Whether `--headed` was passed. */
   readonly headed: boolean;
@@ -445,6 +369,8 @@ export interface EngineDisposable {
 
 /** Handed to `provision` for a scheduled target or a dedicated runtime. */
 export interface EngineProvisionOptions {
+  /** Values of the runner services available to this target. */
+  readonly services?: Readonly<Record<string, unknown>> | undefined;
   /** Resource IDs reserved for this engine across the run. */
   readonly reservedResources?: readonly string[] | undefined;
   /** Client overrides when provisioning for a dedicated launch. */
@@ -453,12 +379,11 @@ export interface EngineProvisionOptions {
   readonly runId: string;
   /** The target being provisioned, for a cloud provider's tags and logs. */
   readonly targetName: string;
-  readonly app: EngineApp;
-  /** Directory relative paths in options and `app` resolve against. */
+  /** Directory relative paths in options resolve against. */
   readonly projectRoot: string;
   /** The run asked for a visible surface (`--headed`). */
   readonly headed: boolean;
-  /** Maximum number of runtimes requested. Zero means preflight only. */
+  /** Maximum number of runtimes requested. */
   readonly demand: number;
   /** Aborts on interruption or cancellation of a dedicated client. */
   readonly signal: AbortSignal;
@@ -478,11 +403,12 @@ export interface EngineProvisionResult<Resource> extends Partial<EngineDisposabl
 
 /** Handed to `start` once per runtime. */
 export interface EngineStartOptions<Resource> {
+  /** Values of the runner services available to this target. */
+  readonly services?: Readonly<Record<string, unknown>> | undefined;
   /** Only for a dedicated runtime. Shared runtimes keep the factory defaults. */
   readonly overrides?: object | undefined;
   /** Read current reservations before acquiring an extra resource. Dedicated clients can come and go. */
   readonly getReservedResources?: (signal: AbortSignal) => Promise<readonly string[]>;
-  readonly app: EngineApp;
   readonly projectRoot: string;
   /** A reservation from `provision`, if this engine needs one. */
   readonly resource?: Resource;
@@ -518,12 +444,6 @@ export interface EngineLaunchOptions<Options extends object = object> {
   readonly overrides?: Options;
   /** Opaque client identifier for external leases and recordings. */
   readonly id?: string;
-  /**
-   * Resolved HTTP Basic credentials for `app.origin`, when the target's app
-   * declares `basicAuth`. The harness has already registered the password
-   * and the base64 forms of `username:password` for redaction.
-   */
-  readonly basicAuth?: { readonly username: string; readonly password: string };
   /** The handle keeps a trace: the engine may emit `snapshot` events. */
   readonly traced?: boolean;
   /** Present with --debug. Use fixed phase names only, never commands, arguments or app content. */
@@ -707,6 +627,8 @@ export interface EngineObserveOptions {
  * budget apply to every engine equally.
  */
 export interface EngineSnapshot {
+  /** Why automated consumers must omit this screen. Explicit test reads still see the tree. */
+  readonly withheld?: string;
   /**
    * Where the surface is, as an opaque address the platform understands: a
    * URL, the foreground screen or activity, the front window. Omit when the

@@ -29,7 +29,7 @@ import type { E2EConfig } from 'e2e';
 import { desktop } from '@e2e-dev/desktop';
 
 export default {
-  targets: [{ name: 'mac', engine: desktop(), app: { appPath: 'build/MyApp.app' } }],
+  targets: [{ name: 'mac', engine: desktop({ app: { appPath: 'build/MyApp.app' } }) }],
 } satisfies E2EConfig;
 ```
 
@@ -53,15 +53,16 @@ test('opens settings in its own window', async ({ app, context, screen }) => {
 
 ### Options
 
-`desktop(options)` sets how the engine drives the app. The app itself is the
-target's `app`; see [The app under test](#the-app-under-test).
+`desktop(options)` takes the app under test in `app` and sets how the engine
+drives it; see [The app under test](#the-app-under-test).
 
 ```ts
-desktop({ physicalInput: true, maxDepth: 32 });
+desktop({ app: { bundleId: 'com.example.app' }, physicalInput: true, maxDepth: 32 });
 ```
 
 | Option | Type | Default |
 | --- | --- | --- |
+| [`app`](#the-app-under-test) | `{ bundleId?, appPath?, launchArguments? }` | required |
 | [`snapshot`](#snapshot) | `'full' \| 'interactive'` | `'full'` |
 | [`physicalInput`](#physicalinput) | `boolean` | `false` |
 | [`settle`](#settle) | `number \| false` | `150` |
@@ -147,8 +148,7 @@ readonly attach?: boolean | undefined;
 
 ```json title="open_session"
 {
-  "engine": { "package": "@e2e-dev/desktop", "options": { "attach": true } },
-  "app": { "bundleId": "com.apple.Notes" }
+  "engine": { "package": "@e2e-dev/desktop", "options": { "attach": true, "app": { "bundleId": "com.apple.Notes" } } }
 }
 ```
 
@@ -191,16 +191,16 @@ documents, as on any screen the agent observes. See
 
 #### The app under test
 
-The app is the target's `app`, documented under
-[the app under test](/reference/config#the-app-under-test).
+`desktop({ app })` takes the app, with the fields documented under
+[the app under test](/reference/config#the-app-under-test). It needs
+`app.bundleId` or `app.appPath`.
 
 ```ts title="e2e.config.ts"
 export default {
   targets: [
     {
       name: 'mac',
-      engine: desktop(),
-      app: { appPath: 'build/MyApp.app', launchArguments: { AppleLanguages: ['fr'] } },
+      engine: desktop({ app: { appPath: 'build/MyApp.app', launchArguments: { AppleLanguages: ['fr'] } } }),
     },
   ],
 } satisfies E2EConfig;

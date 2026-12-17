@@ -103,7 +103,7 @@ export interface SmolOptions {
   /**
    * Runs the app under test inside each browser machine instead of on this
    * computer: its code never runs on the host, and every attempt gets its
-   * own copy of the running app and its data. Point the target's `app.url`
+   * own copy of the running app and its data. Point the engine's `app.url`
    * at `http://localhost:<port>` and declare no `app.command`.
    */
   readonly app?: SmolApp | undefined;

@@ -22,7 +22,7 @@ lists the rules behind it, as the code enforces them.
 | [Screenshots after a secret fill](#screenshots-after-a-secret-fill) | What masking covers |
 | [Secrets in `app.basicAuth`](#secrets-in-app-basicauth) | The app's HTTP Basic password |
 | [Redaction](#redaction) | Model input, reports, downloads, output |
-| [Where redaction stops](#where-redaction-stops) | Transformed values, video, `command.log` |
+| [Where redaction stops](#where-redaction-stops) | Transformed values, video, a `server()` `log` |
 | [Downloads](#downloads) | Files the app served |
 | [Sessions](#sessions) | Saved authentication state |
 | [Cache trust](#cache-trust) | Replay cache files and `cache.store` |
@@ -83,7 +83,7 @@ These calls fail with `POLICY_DENIED`.
 | --- | --- |
 | Navigation to any scheme but `http:` and `https:`, other than `about:blank` | `file:`, `data:`, `javascript:`, and wrappers such as `view-source:file:` would load local or inline content. |
 | A `request` call to any scheme but `http:` and `https:`, `about:blank` included | It sends an HTTP request; nothing else has an answer to read. |
-| On a target whose `app.url` is a file: navigation to a file outside that file's directory, or to a directory | The agent could open any file you can read, and carry it to an http(s) address. |
+| On an engine whose `app.url` is a file: navigation to a file outside that file's directory, or to a directory | The agent could open any file you can read, and carry it to an http(s) address. |
 | On such a target: an agent step's observation once the page itself has gone to a file outside the directory, or to a directory | The screen is withheld from the model, the trace, and the failure evidence. |
 | A malformed URL | Nothing is repaired. |
 | A `Secret` reaching a JSON sink | Handles carry no value, and no value may be serialized. |
@@ -210,36 +210,38 @@ test credentials, and treat screenshots like [videos](#where-redaction-stops).
 
 ### Secrets in `app.basicAuth`
 
-The password in `app.basicAuth`, a `secrets.get(name)` handle or a plain
-string, isn't a fill.
+The password in `app.basicAuth` is a plain string the engine sends, not a
+fill and not a `secrets.get()` handle. `web()` hands it to the runner as an
+engine [redaction](/reference/engine#engine), so it needs no `secrets`
+entry:
 
 ```ts title="e2e.config.ts"
 import type { E2EConfig } from 'e2e';
-import { secrets } from 'e2e';
 import { web } from '@e2e-dev/web';
+
+const previewPassword = process.env.PREVIEW_PASSWORD ?? '';
 
 export default {
   targets: [
     {
-      engine: web(),
-      app: {
-        url: 'https://staging.example.com',
-        basicAuth: { username: 'preview', password: secrets.get('previewPassword') },
-      },
+      engine: web({
+        app: {
+          url: 'https://staging.example.com',
+          basicAuth: { username: 'preview', password: previewPassword },
+        },
+      }),
     },
   ],
-  secrets: { previewPassword: () => process.env.PREVIEW_PASSWORD ?? '' },
 } satisfies E2EConfig;
 ```
 
-- The runner resolves it on the host when each test's context opens and
-  hands the engine the value.
-- It registers the value for redaction, together with what the engine
-  derives from it. A plain string is registered at config load as
-  `<target>.basicAuth.password`. For basic auth, that is the base64 `user:password` in the
-  `Authorization` header.
-- It's redacted from reports, `screen-at-failure.txt`, trace pages, what the
-  model and an `e2e mcp` session read, and text downloads.
+- The password is registered at config load like a static `secrets` entry,
+  so it is redacted from reports, `screen-at-failure.txt`, trace pages, what
+  the model and an `e2e mcp` session read, and text downloads. It must be at
+  least 6 characters.
+- The base64 `user:password` of the `Authorization` header is registered
+  too, with and without padding, so a page that echoes its request headers
+  shows `<secret:basicAuth.password>`.
 - Screenshots and the model's pixels stay on. A page that shows the password
   on screen isn't masked in pixels.
 
@@ -300,7 +302,7 @@ older `e2e` installations in the supported peer range (`>=0.26.0 <1`).
 | Length | A value shorter than 20 characters, such as the placeholder `ollama` for a local model server, is left alone. Name a shorter real key under [`secrets`](/reference/config#secrets). A value longer than 8,192 characters is left alone too. |
 | Output | The run holds back the end of an unfinished line that could still become a key, as it does for a secret. A prompt printed without a newline shows with the next output, and is lost if the test then blocks the process until it is stopped. |
 | Keys loaded during a test | The named provider variables are read again before each step is recorded. A key loaded in `beforeEach` is covered by the following steps. |
-| Downloads | An app can serve a runner key passed through `inheritEnv`. To cover a key supplied only through `command.env`, also declare its value under `secrets`. See [Downloads](#downloads) for scan limits. |
+| Downloads | An app can serve a runner key passed through `inheritEnv`. To cover a key supplied only through a `server()`'s `env`, also declare its value under `secrets`. See [Downloads](#downloads) for scan limits. |
 | Errors | When a step throws `MODEL_PROVIDER_FAILED`, `CONTEXT_OVERFLOW`, or `MODEL_OUTPUT_INVALID`, the caught error has redacted text and omits the provider SDK's raw cause. Match by `error.code`. |
 | Sessions | A provider key is never added to a [session](#sessions)'s saved secrets. What the app keeps in its own state, such as browser storage, is saved as the app wrote it, encrypted. |
 | A key that is also a secret | Stays your secret: its name, and its parts are matched too, as for any secret. |
@@ -312,7 +314,7 @@ These keys are not redacted:
 - a key in another variable, such as a custom provider's,
 - a key spelled into a test or `describe` title, a skip reason, or an
   `e2e explore` goal. Name it under `secrets`,
-- `command.log`, as for every secret,
+- a `server()` `log`, as for every secret,
 - a login a coding agent keeps in the OS keyring, and Claude Code's own
   login file,
 - the model's reasoning and the arguments of its own tool calls when
@@ -364,7 +366,7 @@ Redaction matches strings. These pass through:
 - in an `e2e explore --changed-since` brief, a run of fewer than 8
   characters of a value, such as a short last line of a multiline key that
   git prints on a line of its own,
-- `command.log`: the runner captures your app's output as written,
+- a `server()` `log`: the runner captures your app's output as written,
 - a [project tool](/tools)'s definition outside its descriptions: its name,
   its input schema's field names, allowed and default values, limits,
   patterns, examples and keys JSON Schema does not define, its input
@@ -451,7 +453,7 @@ Cache entries replay actions without a model and aren't signed.
 | Tool inputs | Before calling `execute`, e2e checks the stored input against the tool's `inputSchema` and passes that input unchanged. Anyone who edits a cache entry can choose any input the schema accepts, and on hand-off the tool's output reaches the agent. Review changes to committed cache entries like test code. |
 | Secret fills | Store a name and authorize the fill again on replay. |
 | Agent | An entry recorded by one agent never replays for another. |
-| Start screen | An entry that doesn't start with a navigation replays only on the route where it was recorded: the same path and query, with generated ids ignored. A route on the app's own origin matches on any deployment that shares `app.identity`. A route on another origin keeps that origin. See [Caching](/cache). |
+| Start screen | An entry that doesn't start with a navigation replays only on the route where it was recorded: the same path and query, with generated ids ignored. A route on the app's own origin matches on any deployment that shares the target's `identity`. A route on another origin keeps that origin. See [Caching](/cache). |
 | CI | A cache mode you didn't set becomes `read-only`, unless you configure a `cache.store`. |
 | Git | `e2e init` ignores `.e2e/cache/`. If you [commit recordings](/cache#commit-the-replay-cache), review their actions and typed values. |
 | `cache.store` | Receives every recorded entry and supplies every replayed one. What comes back is validated again. |
@@ -460,7 +462,7 @@ Cache entries replay actions without a model and aren't signed.
 
 A run writes under `.e2e/` by default. The
 [`output`](/reference/config#output) option or `--output` moves it. The
-replay cache stays at `cache.dir`, and `command.log` goes to the
+replay cache stays at `cache.dir`, and a `server()` `log` goes to the
 project-relative path you configure.
 
 | Path | Contents | Redaction |
@@ -476,7 +478,7 @@ project-relative path you configure.
 | `sessions/<runId>/` | Encrypted sessions, deleted at cleanup. | encrypted |
 | `videos/<session>/*.webm`, `*.mp4` | Videos an `e2e mcp` session recorded with `start_recording`, kept until you delete them. Never handed to `artifacts.store`. | none |
 | `cache.dir` (default `.e2e/cache/`) | Replay cache entries. | secrets known when recorded |
-| The path in `command.log` | Your app's stdout and stderr, verbatim. Must be inside the project root. | none |
+| The path in a `server()` `log` | Your app's stdout and stderr, verbatim. Must be inside the project root. | none |
 
 An `artifacts.store` receives each artifact's bytes as they're produced,
 after download redaction, with the `redaction` label the report records.
@@ -488,7 +490,7 @@ after download redaction, with the `redaction` label the report records.
 | `eu.i.posthog.com` | One telemetry request per CLI invocation or per `run()` or `explore()` from `e2e/runner` that returns a report, plus at most one per session `e2e mcp` serves, unless you opt out ([Telemetry](/telemetry)). One request per `e2e feedback` report sent: none under `--dry-run` or `E2E_TELEMETRY_DEBUG`, for a bug without `--repro`, or under `E2E_TELEMETRY_DISABLED` or `DO_NOT_TRACK`. |
 | Your model provider | Agent steps that call a model. Deterministic tests and fully replayed steps make no model call. |
 | A subscription provider's sign-in and model-list endpoints | `e2e login` and `e2e models` ([Subscriptions](/subscriptions)). A token request answered with a redirect fails instead of following it, and `opencodeConsole()` sends its login only over `https:` to `opencode.ai` and hosts under it. |
-| The app's `readyUrl` | Readiness probes for an app the runner starts. |
+| A `server()` service's readiness URL | Readiness probes for a server the runner starts. |
 | Playwright's browser download | One time, when the browser is missing. |
 | `github.com` (`eugeneware/ffmpeg-static` releases) | One time, on the first Chromium (`@e2e-dev/web`) or Electron (`@e2e-dev/electron`) video recording when `E2E_FFMPEG_PATH` is unset and no VP9-capable `ffmpeg` is cached, on `PATH`, or installed with Playwright (`@e2e-dev/web`). Verified against a pinned SHA-256 before running. |
 | The DevTools endpoint in `web({ connect })` | Every run of that target. |

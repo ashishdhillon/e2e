@@ -8,7 +8,8 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import type { EngineApp, EngineCall } from '@e2e-dev/core/engine';
+import type { DesktopApp } from '../../src/app.ts';
+import type { EngineCall } from '@e2e-dev/core/engine';
 import { expect, vi } from 'vitest';
 import type { ResolvedLaunchArguments } from '../../src/launch-arguments.ts';
 import { resolveOptions, type DesktopPlatform } from '../../src/options.ts';
@@ -48,7 +49,7 @@ export interface Launch {
   readonly options?: Parameters<typeof resolveOptions>[0];
   readonly launchArguments?: ResolvedLaunchArguments;
   /** The target's `app` as declared. */
-  readonly app?: EngineApp['declared'];
+  readonly app?: DesktopApp;
   readonly projectRoot?: string;
   /** The OS the surface drives; macOS unless a test says otherwise. */
   readonly platform?: DesktopPlatform;
@@ -64,7 +65,7 @@ export async function startedSurface(scenario: Scenario | FakeDriver = {}, { opt
   const logs: string[] = [];
   await surface.start({
     projectRoot,
-    app: { declared: app ?? { bundleId: 'dev.e2e.spike.form', ...(launchArguments === undefined ? {} : { launchArguments }) } },
+    app: app ?? { bundleId: 'dev.e2e.spike.form', ...(launchArguments === undefined ? {} : { launchArguments }) },
     // A secret in the run's environment, which the app the engine launches may not see.
     env: env ?? { HOME: '/Users/ada', PATH: '/usr/bin:/bin', LANG: 'en_US.UTF-8', LC_ALL: 'C', E2E_PROBE_SECRET: 'hunter2' },
     headed: runHeaded,

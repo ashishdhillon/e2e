@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { createFakeEngine, FAKE_APP, type FakeEngineBehavior } from '../helpers/fake-engine.ts';
+import { createFakeEngine, type FakeEngineBehavior } from '../helpers/fake-engine.ts';
 import { engineConfig } from '../helpers/fixture-config.ts';
 import { resultByTitle, runProject } from '../helpers/run-project.ts';
 
@@ -56,8 +56,8 @@ async function crossTargetAttempt(behavior: FakeEngineBehavior, body: string, ne
   }, {
     runOptions: { targetIds: ['site'] },
     config: { cleanupTimeout: 200, targets: [
-      { name: 'site', engine: site.engine, app: FAKE_APP },
-      { name: 'phone', engine: singlePhone, app: FAKE_APP },
+      { name: 'site', engine: site.engine },
+      { name: 'phone', engine: singlePhone },
     ] },
   });
   try {

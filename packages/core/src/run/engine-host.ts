@@ -5,11 +5,10 @@ import { diagnosticCall, type TargetSession, type EngineCall, type SessionVideoS
 import type { ResolvedConfig, ResolvedTarget } from '../config/resolve.ts';
 import { ConfigurationError, InfrastructureError, translateEngineError } from '../internal/errors.ts';
 import { DebugTrace } from '../internal/debug.ts';
-import { engineApp } from '../config/app.ts';
 import { abortError, cancelledError, NEVER_ABORTS, waitAtMost, withAbort, withScopedBudget } from '../internal/time.ts';
 import { createHandleSession, type SessionEvent } from '../engine/session.ts';
 import type { ArtifactSink } from './client.ts';
-import { adoptSecrets, registerDerivedSecrets, releaseSessionLedger, resolveSecretValue, sessionLedger, type SavedSecrets } from './secrecy.ts';
+import { adoptSecrets, registerEngineRedactions, releaseSessionLedger, sessionLedger, type SavedSecrets } from './secrecy.ts';
 import { EngineError } from '../engine/contract.ts';
 import { hostedVideoUrl } from '../internal/urls.ts';
 import { availability, type ReserveHost } from './reservations.ts';
@@ -17,6 +16,7 @@ import { sessionRecordings } from './recordings.ts';
 
 /** Settings shared by all clients of one engine runtime. */
 export interface EngineHostOptions {
+  readonly services?: Readonly<Record<string, unknown>> | undefined;
   readonly config: ResolvedConfig;
   readonly target: ResolvedTarget;
   readonly headed: boolean;
@@ -45,7 +45,7 @@ export interface SessionPlan {
   /** Opaque identity passed through to the engine. */
   readonly attemptId: string;
   /** Resolve saved state after opening the handle and checking its storage support. */
-  readonly session: RestoredState | (() => Promise<RestoredState>) | undefined;
+  readonly session: RestoredState | ((session: TargetSession) => Promise<RestoredState>) | undefined;
   readonly traced: boolean;
   readonly video: VideoPolicy | undefined;
   readonly onVideoUnavailable?: () => void;
@@ -56,7 +56,7 @@ export interface RestoredState {
   readonly state: EngineStorageData;
   readonly secrets: SavedSecrets;
   /** Refuses the state once it can no longer be restored, such as storage past its expiry; called right before it is. */
-  readonly check?: () => void;
+  readonly check?: (baseUrl: TargetSession['baseUrl']) => void;
 }
 
 /** The caller decides whether to keep a recording before closing the handle. */
@@ -80,6 +80,7 @@ export class EngineHost {
 
   constructor(private readonly options: EngineHostOptions) {
     this.target = options.target;
+    registerEngineRedactions([this.target.engine], options.config.allSecrets);
     this.interruptSignal = options.interruptSignal;
     this.debug = options.debug ?? new DebugTrace(false);
   }
@@ -129,8 +130,8 @@ export class EngineHost {
     const { engine } = this.target;
     if (!engine.start) return { launch: async () => ({ dispose: async () => undefined }), dispose: async () => undefined };
     return engine.start({
-      app: engineApp(this.target.app),
       projectRoot: this.config.projectRoot,
+      services: this.options.services,
       ...(this.options.overrides === undefined ? {} : { overrides: this.options.overrides }),
       getReservedResources: async (launchSignal) => {
         const reservation = this.options.reserveHost(engine.name, this.target.name);
@@ -257,10 +258,6 @@ export class EngineHost {
     const launchOp = (launchSignal: AbortSignal) => this.op(this.config.launchTimeout, launchSignal);
     let opening = false;
     try {
-      // A password provider is user code: bounded like the open it feeds, by the launch budget and the attempt's signal.
-      const basicAuth = this.target.app.basicAuth === undefined
-        ? undefined
-        : await launch('resolving app.basicAuth', (launchSignal) => withAbort(this.resolveBasicAuth(session), launchSignal, cancelledError));
       await this.debug.time('session.launch', () =>
         launch(`opening a handle on engine ${engine.name}`, async (launchSignal) => {
           this.checkAvailable();
@@ -269,7 +266,6 @@ export class EngineHost {
             await open(runtime, {
               id: plan.attemptId, signal: launchSignal,
               ...(plan.overrides === undefined ? {} : { overrides: plan.overrides }),
-              ...(basicAuth === undefined ? {} : { basicAuth }),
             });
           } finally {
             opening = false;
@@ -283,8 +279,8 @@ export class EngineHost {
         if (restoreState === undefined) {
           throw new ConfigurationError('UNSUPPORTED_CAPABILITY', `target "${this.target.name}" has no engine storage capability for session restore: the handle engine ${engine.name} opened declares no storage`);
         }
-        const saved = typeof restore === 'function' ? await restore() : restore;
-        saved.check?.();
+        const saved = typeof restore === 'function' ? await restore(session) : restore;
+        saved.check?.(session.baseUrl);
         // The values the saving session learned come back with its state, so
         // a stored value the app echoes is redacted here too.
         adoptSecrets(sessionLedger(session, this.config.allSecrets), saved.secrets);
@@ -305,27 +301,6 @@ export class EngineHost {
       throw cause;
     }
     return session;
-  }
-
-  /**
-   * The target's `app.basicAuth` with its password's plaintext, registered
-   * for the session's and the process's redaction before the engine sees
-   * it, with the base64 `username:password` an `Authorization` header
-   * carries (padded and unpadded) under the same name, so its text and text
-   * downloads are redacted of them. Its pixels stay as they are, since
-   * nothing was typed.
-   */
-  private async resolveBasicAuth(session: TargetSession): Promise<{ username: string; password: string } | undefined> {
-    const declared = this.target.app.basicAuth;
-    if (declared === undefined) return undefined;
-    const ledger = sessionLedger(session, this.config.allSecrets);
-    const { username } = declared;
-    const name = typeof declared.password === 'string' ? `${this.target.name}.basicAuth.password` : declared.password.name;
-    const password =
-      typeof declared.password === 'string' ? declared.password : await resolveSecretValue(declared.password, this.config, ledger);
-    const encoded = Buffer.from(`${username}:${password}`, 'utf8').toString('base64');
-    registerDerivedSecrets(name, [password, encoded, encoded.replace(/=+$/, '')], ledger);
-    return { username, password };
   }
 
   /**

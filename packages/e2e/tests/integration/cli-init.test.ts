@@ -156,7 +156,8 @@ describe('initializing standalone projects', () => {
       // --yes writes the default gateway as its provider's constructor; the runner implies none, and no key is needed to load it.
       expect(readFileSync(path.join(dir, 'e2e.config.ts'), 'utf8')).toContain("model: gateway('openai/gpt-6-luna-fast'),");
       expect(config.agent.model).toMatchObject({ provider: 'gateway', id: 'openai/gpt-6-luna-fast' });
-      expect(config.targets[0]!.app.base).toMatchObject({ origin: appUrl ?? 'http://localhost:3000' });
+      // The engine takes the app URL, read from APP_URL when the config loads.
+      expect(readFileSync(path.join(dir, 'e2e.config.ts'), 'utf8')).toContain("engine: web({ app: { url: process.env.APP_URL ?? 'http://localhost:3000' } })");
       expect(collection.tests.map((test) => ({ title: test.title, file: test.file }))).toEqual([
         { title: 'app opens', file: 'tests/example.e2e.ts' },
       ]);
@@ -178,9 +179,12 @@ describe('initializing standalone projects', () => {
     const config = resolveConfig(raw, { projectRoot: dir, env: {} });
 
     expect(scaffold.needsAppUrl).toBe(false);
-    expect(config.targets[0]!.app.base).toMatchObject({ origin: 'http://localhost:3100' });
-    expect(config.targets[0]!.app.command).toMatchObject({ executable: 'pnpm', args: ['run', script] });
-    expect(config.targets[0]!.app.command?.reuseExisting).toBe(reuseExisting);
+    expect(scaffold.config).toContain("engine: web({ app: { service: 'app' } })");
+    expect(config.targets[0]!.engine.service).toBe('app');
+    const service = config.services.find((entry) => entry.name === 'app');
+    expect(service?.service.autoStart).toBe(false);
+    expect(service?.server).toMatchObject({ executable: 'pnpm', args: ['run', script], port: 3100, host: 'localhost' });
+    expect(service?.server?.reuseExisting).toBe(reuseExisting);
   });
 
   it.each([
@@ -201,10 +205,8 @@ describe('initializing standalone projects', () => {
     const config = resolveConfig(raw, { projectRoot: dir, env: {} });
     const collection = await collect(config);
 
-    expect(config.targets[0]!.app).toMatchObject({
-      base: undefined,
-      identity: platform === 'ios' ? 'Settings' : 'com.android.settings',
-    });
+    expect(scaffold.config).toContain(`app: { bundleId: '${platform === 'ios' ? 'Settings' : 'com.android.settings'}' }`);
+    expect(config.targets[0]).not.toHaveProperty('app');
     expect(config.workers).toBe(1);
     expect(config.targets).toMatchObject([{ name: platform, platform, engine: { name: 'mobile' } }]);
     expect(collection.tests.map((test) => test.title)).toEqual(['Settings opens']);

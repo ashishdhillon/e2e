@@ -5,7 +5,7 @@ import { electron, test, type ElectronContextMembers, type ElectronScreen } from
 
 // A literal platform keeps a config-typed `test` narrowing on `platform`: a
 // `string` one would widen every target's `platform` to `string`.
-void (electron().platform satisfies 'electron' | undefined);
+void (electron({ app: { appPath: '.' } }).platform satisfies 'electron' | undefined);
 
 test('a window the app opens on its own is a screen, waited for by title or URL', async ({ context }) => {
   const updates = await context.waitForScreen({ title: 'Updates', url: /updates\.html$/ });
@@ -64,14 +64,14 @@ test('no alias', ({ electron: alias }) => void alias);
 // `context` is a test fixture, on the engine's own `test` and inferred from a config.
 // @ts-expect-error context is a test fixture: a suite hook does not get it
 test.beforeAll(({ context }) => void context);
-const electronConfig = { targets: [{ engine: electron() }] } as const;
+const electronConfig = { targets: [{ engine: electron({ app: { appPath: '.' } }) }] } as const;
 const electronConfigTest = baseTest.extend<{}, {}, typeof electronConfig>();
 electronConfigTest('reads the electron context', async ({ context }) => { await context.screens(); });
 // @ts-expect-error context is a test fixture: a suite hook does not get it
 electronConfigTest.beforeAll(({ context }) => void context);
 
 // createTest preserves the electron context type on launch().
-const createdElectronTest = createTest(defineConfig({ targets: [{ engine: electron() }] }));
+const createdElectronTest = createTest(defineConfig({ targets: [{ engine: electron({ app: { appPath: '.' } }) }] }));
 createdElectronTest('preserves electron context on launch()', async ({ launch: launchClient }) => {
   const second = await launchClient({ name: 'second' });
   await second.waitForScreen({ title: 'Updates' });
@@ -81,7 +81,7 @@ createdElectronTest('preserves electron context on launch()', async ({ launch: l
 
 // A context `launch()` opens opens the app with Electron's launch options too, and only those.
 export async function launchedApp(): Promise<void> {
-  const context = await launch(electron());
+  const context = await launch(electron({ app: { appPath: '.' } }));
   await context.app.open();
   await context.app.close();
   await context.app.open({ launchArguments: ['--lang=de'] });

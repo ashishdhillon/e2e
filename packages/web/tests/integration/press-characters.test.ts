@@ -58,7 +58,7 @@ async function servePage(): Promise<{ readonly url: string; readonly close: () =
   };
 }
 
-async function start(options: WebOptions): Promise<Harness> {
+async function start(options: Omit<WebOptions, 'app'>): Promise<Harness> {
   const page = await servePage();
   const { worker } = await startWorker(options);
   const opened = await openHandle(worker);

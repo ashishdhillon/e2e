@@ -1,11 +1,8 @@
 /**
- * Who starts the app processes an attempt declares. `UNSHARED` starts each
- * one for the attempt alone, as a run does; `SharedProcesses` hands every
- * attempt that declares the same process one instance of it, so live
- * sessions on one dev server share it. Either way the attempt starts and
- * stops through `startDeclaredProcesses`: the pool only decides whether a
- * process is started or reused. `e2e mcp` also uses a separate
- * `SharedProcesses` to share services across sessions.
+ * Shares what `e2e mcp` sessions start: `SharedProcesses` hands every session
+ * that needs the same service one instance of it, so live sessions on one dev
+ * server share it. The pool only decides whether a service is started or
+ * reused; the session starts and stops it.
  */
 
 import { InfrastructureError } from '@e2e-dev/core/lib/internal/errors';
@@ -22,9 +19,6 @@ export interface ProcessPool {
    */
   acquire(key: string, start: (signal: AbortSignal, exited: () => void) => Promise<AppProcesses>, signal: AbortSignal): Promise<AppProcesses>;
 }
-
-/** Every attempt starts its own processes, under its own signal. */
-export const UNSHARED: ProcessPool = { acquire: (_key, start, signal) => start(signal, () => undefined) };
 
 interface SharedEntry<Held extends AppProcesses> {
   users: number;

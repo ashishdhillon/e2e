@@ -16,7 +16,7 @@ import type { E2EConfig } from 'e2e';
 import { web } from '@e2e-dev/web';
 
 export default {
-  targets: [{ engine: web(), app: { url: 'http://localhost:3000' } }],
+  targets: [{ engine: web({ app: { url: 'http://localhost:3000' } }) }],
 } satisfies E2EConfig;
 ```
 
@@ -38,17 +38,18 @@ test('orders in dark mode', async ({ screen, context }) => {
 
 ### Options
 
-`web(options)` sets how the engine drives the app. The app itself (its
-`url`, `environment`, `identity`, and the command that starts it) is the
-target's `app`, documented under
-[the app under test](/reference/config#the-app-under-test).
+`web(options)` takes the app under test in `app` and sets how the engine
+drives it. The `app` fields are documented under
+[the app under test](/reference/config#the-app-under-test). The command that
+starts the app, its `identity`, and its `environment` stay on the target.
 
 ```ts
-web({ viewport: { width: 390, height: 844 }, locale: 'de-DE' });
+web({ app: { url: 'http://localhost:3000' }, viewport: { width: 390, height: 844 }, locale: 'de-DE' });
 ```
 
 | Option | Type | Default |
 | --- | --- | --- |
+| [`app`](/reference/config#the-app-under-test) | `WebAppOptions` | required |
 | [`browser`](#browser) | `BrowserName \| BrowserProvider` | `'chromium'` |
 | [`chromiumSandbox`](#chromiumsandbox) | `boolean` | `true`, `false` on Linux |
 | [`dedicatedProcess`](#dedicatedprocess) | `boolean` | `false` |
@@ -67,16 +68,17 @@ web({ viewport: { width: 390, height: 844 }, locale: 'de-DE' });
 | [`initScripts`](#init-scripts) | `WebInitScript[]` | - |
 | [`webMcp`](#webmcp) | `boolean` | `false` |
 
-- A `web()` target needs `app.url` and refuses the device keys (`bundleId`,
-  `appPath`, `launchArguments`). Its `app.permissions` takes `'grant'` only,
+- `web()` needs `app.url`, or `app.service` to open the URL a
+  [service](/reference/config#a-served-app) yields, and takes `app.basicAuth`
+  and `app.permissions` beside it. Its `app.permissions` takes `'grant'` only,
   for names its browser grants, or `'all'` for every one; see
   [`permissions`](/reference/config#permissions).
 - The full declaration is [`WebOptions`](#weboptions) under Types.
 
 | Throws | When |
 | --- | --- |
-| `INVALID_CONFIG` | An option `web()` does not take (`url`, `basicAuth`, or any other app key included), or an unknown key inside `connect`. The message names the nearest known key for a likely typo (`viewprt` is `viewport`), or lists every key. |
-| `INVALID_CONFIG` | A browser provider, `connect`, `headers`, or `app.basicAuth` on a target whose [`app.url` is a file](/reference/config#a-file-as-the-app). |
+| `INVALID_CONFIG` | Neither or both of `app.url` and `app.service`, an unknown key in `app` (a device key such as `bundleId` included), an option `web()` does not take (`url` and `basicAuth` outside `app` included), or an unknown key inside `connect`. The message names the nearest known key for a likely typo (`viewprt` is `viewport`), or lists every key. |
+| `INVALID_CONFIG` | A browser provider, `connect`, `headers`, or `app.basicAuth` with an [`app.url` that is a file](/reference/config#a-file-as-the-app). |
 | `INVALID_CONFIG` | `headers`, `app.basicAuth`, `userAgent`, `locale`, `timezoneId`, or `deviceScaleFactor` on a [persistent context](#recovering-a-cdp-transport) (`connect.reconnectEndpoint`, or a provider with `scope: 'attempt'`). |
 
 #### Per-context options
@@ -93,7 +95,7 @@ import { launch, prepare } from '@e2e-dev/core';
 import { web } from '@e2e-dev/web/engine';
 
 const app = { url: 'https://example.com' };
-await using browser = prepare(web({ locale: 'en-US' }), { app });
+await using browser = prepare(web({ locale: 'en-US', app }));
 await using alice = await launch(browser, { name: 'alice' });
 await using bob = await launch(browser, {
   name: 'bob',
@@ -127,7 +129,7 @@ web({ browser: 'firefox' }); // default: 'chromium'
   browser by name with the [install command](#installing-browsers).
 
 ```ts title="Target fragment"
-{ name: 'webkit', engine: web({ browser: 'webkit' }), app },
+{ name: 'webkit', engine: web({ app, browser: 'webkit' }) },
 ```
 
 | Throws | When |
@@ -368,32 +370,34 @@ web({ headers: { 'x-preview-token': process.env.PREVIEW_TOKEN ?? '' } });
 
 #### `basicAuth`
 
-HTTP basic authentication, declared as the target's
+HTTP basic authentication, declared as
 [`app.basicAuth`](/reference/config#basicauth). The browser answers a `401`
 challenge from the app's origin with these credentials. A challenge from any
 other origin goes unanswered unless
 [`credentialOrigins`](#credentialorigins) lists it.
 
 ```ts
-import { secrets } from 'e2e';
+const stagingPassword = process.env.STAGING_PASSWORD ?? '';
 
-{
-  engine: web(),
-  app: {
-    url: 'https://staging.example.com',
-    basicAuth: { username: 'staging', password: secrets.get('staging-password') },
-  },
-}
+export default defineConfig({
+  targets: [{
+    engine: web({
+      app: {
+        url: 'https://staging.example.com',
+        basicAuth: { username: 'staging', password: stagingPassword },
+      },
+    }),
+  }],
+});
 ```
 
-The password and the base64 credential of the `Authorization` header it
-becomes are redacted like any configured secret. Type the credentials with
-`EngineBasicAuth` from `e2e/engine`, `{ username: string; password: string
-| Secret }`; `@e2e-dev/web` no longer exports `WebBasicAuth`.
+The password is a plain string of at least 6 characters. `web()` redacts it,
+and the base64 `Authorization` token it makes, from output, reports, traces,
+and model input. A `secrets.get()` reference is `INVALID_CONFIG`.
 
 | Throws | When |
 | --- | --- |
-| `INVALID_CONFIG` | `basicAuth` passed to `web()`. |
+| `INVALID_CONFIG` | `basicAuth` passed to `web()` outside `app`, an empty `username` or one with `:`, a non-string `password` or one shorter than 6 characters, or a persistent context. |
 
 <Note>
 WebKit can't scope a credential to an origin on its scheme's default port
@@ -527,7 +531,7 @@ export type WebInitScript = string | { readonly path: string } | (() => unknown)
 
 ### App
 
-A web target's `app` is the browser's tabs at `app.url`. `app.open()` opens
+A web target's `app` fixture is the browser's tabs at `app.url`. `app.open()` opens
 the first tab there. If it's open, the call activates it without navigating.
 Use `screen.navigate('/')` to go home. `app.open({ restart: true })`
 replaces all tabs with one at `app.url` in the same browser context.
@@ -544,8 +548,7 @@ await screen.navigate('/orders'); // the same screen, open again
 
 #### `baseUrl`
 
-`app.baseUrl` returns the target's required `app.url` with the run's port
-and no trailing slash. To access it on `WebApp`, import `test` from
+`app.baseUrl` returns the engine's `app.url` with no trailing slash. To access it on `WebApp`, import `test` from
 `@e2e-dev/web` or use `createTest(config)`.
 
 ```ts
@@ -869,7 +872,7 @@ import type { E2EConfig } from 'e2e';
 import { web } from '@e2e-dev/web';
 
 export default {
-  targets: [{ engine: web({ webMcp: true }), app: { url: 'http://localhost:3000' } }],
+  targets: [{ engine: web({ webMcp: true, app: { url: 'http://localhost:3000' } }) }],
 } satisfies E2EConfig;
 ```
 
@@ -966,7 +969,7 @@ A web target's `context` holds the operations shared by its tabs. Use
 - A tab the app opens stays in the background until `activate` on its
   screen makes it active. See [Tabs](#tabs).
 - Every call is a recorded `context.<method>` step, such as `context.route`.
-- A relative URL resolves against the target's `app.url`, else
+- A relative URL resolves against the engine's `app.url`, else
   `APP_URL_REQUIRED`.
 - In a suite with device targets, add `{ platforms: ['web'] }` to a test
   that uses these members, so the runner skips it on devices, or check
@@ -1801,8 +1804,8 @@ export default {
       name: 'hosted',
       engine: web({
         browser: hostedBrowsers({ serviceUrl: 'https://browsers.example.com' }),
+        app: { url: 'https://staging.example.com' },
       }),
-      app: { url: 'https://staging.example.com' },
     },
   ],
   workers: 2,
@@ -2086,7 +2089,14 @@ with `context` and `screen` as
 ```ts
 export type WebLaunchOptions = Pick<WebOptions, 'dedicatedProcess' | 'viewport' | 'locale' | 'timezoneId'>;
 
+export interface WebAppOptions {
+  readonly url: string;
+  readonly basicAuth?: { readonly username: string; readonly password: string };
+  readonly permissions?: Readonly<Record<string, AppPermissionState | undefined>> | 'all';
+}
+
 export interface WebOptions {
+  readonly app?: WebAppOptions;
   readonly dedicatedProcess?: boolean;
   readonly browser?: BrowserName | BrowserProvider;
   readonly chromiumSandbox?: boolean;

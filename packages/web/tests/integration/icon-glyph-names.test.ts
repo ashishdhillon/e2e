@@ -11,7 +11,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { EngineCall, LocatorExpression, SemanticNode } from '@e2e-dev/core/engine';
 import { web } from '../../src/index.ts';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
-import { testPage, appAt, call, openHandle, startWorker, type OpenedHandle, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
+import { testPage, call, openHandle, startWorker, type OpenedHandle, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
 
 const PAGE = `
   <style>
@@ -54,7 +54,7 @@ function flatten(node: SemanticNode, out: SemanticNode[] = []): SemanticNode[] {
 
 describe('names with CSS generated content', () => {
   let app: FixtureApp;
-  const engine = web();
+  const engine = web({ app: { url: 'http://127.0.0.1/' } });
   let worker: AnyWorker | undefined;
   let opened: OpenedHandle | undefined;
   let handle: AnySurface;
@@ -63,7 +63,7 @@ describe('names with CSS generated content', () => {
 
   beforeAll(async () => {
     app = await startFixtureApp();
-    ({ worker } = await startWorker(engine, { app: appAt(undefined, { site: new URL(app.url).hostname }) }));
+    ({ worker } = await startWorker(engine));
     opened = await openHandle(worker);
     handle = opened.handle;
     await handle.navigate({ url: `${app.url}/login` }, op);

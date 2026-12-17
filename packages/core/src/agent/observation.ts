@@ -103,7 +103,7 @@ export function prepareObservation(
       pixels: { ...observation.pixels, maskedRegionCount: observation.redaction.maskedRegionCount },
     };
   }
-  const pixels = clearPixels(observation);
+  const pixels = options.pixelsAllowed === false ? {} : clearPixels(observation);
   const tree = redactNode(observation.tree, options);
   const nodes = new Map<string, RedactedNode>();
   const parents = new Map<string, string>();

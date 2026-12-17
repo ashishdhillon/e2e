@@ -1,9 +1,3 @@
-/**
- * What `web()` takes: how the engine drives the app. The app itself (its
- * `url`, `basicAuth`, `permissions`, and the command that starts it) is the
- * target's `app`.
- */
-
 import { ConfigurationError, rejectUnknownOptions, TestError, type ViewportSize } from '@e2e-dev/core/engine';
 import type { BrowserName } from './browser-connection.ts';
 import type { CdpEndpointResolver } from './cdp-recovery.ts';
@@ -54,8 +48,21 @@ export interface WebScreencastOptions {
   readonly quality?: number;
 }
 
+/** Credentials and permissions for either kind of browser destination. */
+export interface WebAppBaseOptions {
+  /** Plain credentials for the app's HTTP challenge. The password is automatically redacted. */
+  readonly basicAuth?: { readonly username: string; readonly password: string } | undefined;
+  readonly permissions?: Readonly<Record<string, 'grant' | undefined>> | 'all' | undefined;
+}
+
+/** Open a fixed URL or the URL a runner service returns. */
+export type WebAppOptions<ServiceName extends string = string> =
+  | (WebAppBaseOptions & { readonly url: string; readonly service?: never })
+  | (WebAppBaseOptions & { readonly service: ServiceName; readonly url?: never });
+
 /** Options of the browser engine. */
-export interface WebOptions {
+export interface WebOptions<ServiceName extends string = never> {
+  readonly app: WebAppOptions<ServiceName>;
   /** Give each context its own local browser process. By default contexts share the worker's browser. */
   readonly dedicatedProcess?: boolean;
   /**
@@ -104,7 +111,7 @@ export interface WebOptions {
   readonly connect?: WebConnectOptions;
   /**
    * HTTP headers added to every request the browser starts at the app's
-   * origin (`app.url`'s scheme, host, and port) or one in
+   * origin (the resolved URL's scheme, host, and port) or one in
    * `credentialOrigins`: a preview-protection bypass token, a tunnel's
    * interstitial skip. A request that starts at any other origin (another
    * port on the same host, a sibling subdomain, a CDN) goes without them.
@@ -122,7 +129,7 @@ export interface WebOptions {
    * More origins that receive `headers` and the app's `basicAuth`, beyond
    * the app's own: an API host or a redirect target behind the same gate.
    * Exact origins, such as `https://api.example.com`; requires `headers`, or
-   * `basicAuth` on the target's `app`.
+   * `basicAuth` on the engine's `app`.
    */
   readonly credentialOrigins?: readonly string[];
   /**

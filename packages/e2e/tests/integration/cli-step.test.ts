@@ -337,12 +337,12 @@ test('taps', async ({ screen }) => {
 });
 `,
       `import type { E2EConfig } from 'e2e';
-import { createFakeEngine, FAKE_APP } from '../../helpers/fake-engine.ts';
+import { createFakeEngine } from '../../helpers/fake-engine.ts';
 
 const engine = createFakeEngine({ perform: () => { throw new Error('line one\\r\\nline two'); } }).engine;
 
 export default {
-  targets: [{ name: 'fake', engine, app: FAKE_APP }],
+  targets: [{ name: 'fake', engine }],
   workers: 1,
 } satisfies E2EConfig;
 `,
@@ -357,12 +357,12 @@ export default {
     const { dir } = project(
       SUITE,
       `import type { E2EConfig } from 'e2e';
-import { createFakeEngine, FAKE_APP } from '../../helpers/fake-engine.ts';
+import { createFakeEngine } from '../../helpers/fake-engine.ts';
 
 const tree = { ref: { id: 'root', revision: '' }, role: 'root', name: '', children: [{ ref: { id: 'label', revision: '' }, role: 'text', name: 'Token held-token-42' }] };
 
 export default {
-  targets: [{ name: 'fake', engine: createFakeEngine({ tree }).engine, app: FAKE_APP }],
+  targets: [{ name: 'fake', engine: createFakeEngine({ tree }).engine }],
   workers: 1,
   secrets: { apiToken: 'held-token-42' },
 } satisfies E2EConfig;

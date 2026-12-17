@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 export interface AppFiles {
   /** `app.getAppPath()`, when the main process answered: the app's directory, or its `.asar` archive. */
   readonly reported: string | undefined;
-  /** The target's `app.appPath`, resolved: a directory or the main script. */
+  /** The engine's `app.appPath`, resolved: a directory or the main script. */
   readonly declared: string | undefined;
   /** The first document the app showed. */
   readonly firstDocument: string;

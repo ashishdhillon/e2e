@@ -14,5 +14,5 @@ export default {
   ...base,
   projectId: 'dev.e2e.desktop-testbed-swiftui',
   tests: 'tests-swiftui/**/*.e2e.ts',
-  targets: [{ name: 'macos', engine: desktop(), app: { appPath: 'build/TaskBoard.app' } }],
+  targets: [{ name: 'macos', engine: desktop({ app: { appPath: 'build/TaskBoard.app' } }) }],
 } satisfies E2EConfig;

@@ -66,9 +66,9 @@ export interface ExpoSimulatorsOptions {
   /**
    * A build from Expo Build that Expo installs and launches on every
    * simulator before the session is ready: a simulator build
-   * (`ios.simulator: true`) or an APK. Pair it with the target's
+   * (`ios.simulator: true`) or an APK. Pair it with the engine's
    * `app.bundleId` and leave `app.appPath` out. With neither this nor
-   * `applicationArchiveUrl`, the target's `app.appPath` is uploaded to each
+   * `applicationArchiveUrl`, the engine's `app.appPath` is uploaded to each
    * simulator and installed there.
    */
   readonly buildId?: string | undefined;
@@ -160,7 +160,7 @@ export function expoSimulators(options: ExpoSimulatorsOptions = {}): DeviceProvi
         throw new ConfigurationError('INVALID_CONFIG', `expoSimulators: \`systemImage\` applies to Android only; target "${request.targetName}" asks for ${request.platform}`);
       }
       if (request.appPath !== undefined && (buildId !== undefined || applicationArchiveUrl !== undefined)) {
-        throw new Error("Expo installs the app from `buildId` or `applicationArchiveUrl`; leave the target's `app.appPath` out");
+        throw new Error("Expo installs the app from `buildId` or `applicationArchiveUrl`; leave the engine's `app.appPath` out");
       }
       const appId = await projectIdFor(request);
       const client = await clientFor(request.env);
@@ -208,7 +208,7 @@ export function expoSimulators(options: ExpoSimulatorsOptions = {}): DeviceProvi
       }
       leaseClients.set(created.id, client);
       const lease: DeviceLease = { id: created.id, daemon: { baseUrl: session.daemonUrl, authToken: session.daemonToken } };
-      return installLeasedApp(request, lease).catch((cause: unknown) => abandon("did not install the target's `app.appPath`", cause));
+      return installLeasedApp(request, lease).catch((cause: unknown) => abandon("did not install the engine's `app.appPath`", cause));
     },
     async release(lease: DeviceLease, context: DeviceReleaseContext): Promise<void> {
       for (const key of projectIds.keys()) if (key.startsWith(`${context.runId}\0`)) projectIds.delete(key);

@@ -120,7 +120,7 @@ const UNCOMPARED_STATES: ReadonlySet<string> = new Set(['focused']);
  * order, up to `maxBytes` of text; undefined for a screen with no tree.
  */
 export function traceScreen(observation: Observation, options: TraceScreenOptions): ScreenText | undefined {
-  if (observation.kind !== 'semantic') return undefined;
+  if (observation.kind !== 'semantic' || observation.withheld !== undefined) return undefined;
   if (leftFileApp(observation.location, options.appBase) !== undefined) return undefined;
   const { redact, redactCut } = options.ledger;
   const lines: ScreenLine[] = [];

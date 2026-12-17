@@ -13,7 +13,7 @@ import { aroundEach, describe, expect, it } from 'vitest';
 import type { EngineObserveOptions, ObservationPixels, SemanticNode } from '@e2e-dev/core/lib/engine/index';
 import type { E2EConfig } from '../../src/index.ts';
 import { engineFailure } from '../helpers/engine-runtime.ts';
-import { createFakeEngine, FAKE_APP, FAKE_APP_URL, type FakeEngineHandle } from '../helpers/fake-engine.ts';
+import { createFakeEngine, FAKE_APP_URL, type FakeEngineHandle } from '../helpers/fake-engine.ts';
 import { assertValidReport } from '../helpers/report-schema.ts';
 import { runExisting, runProject, type RunOutcome } from '../helpers/run-project.ts';
 import { withAcceleratedClock } from '../helpers/accelerated-clock.ts';
@@ -112,7 +112,7 @@ function screenEngine(
 }
 
 function fakeConfig(fake: FakeEngineHandle, extra: Partial<E2EConfig> = {}): E2EConfig {
-  return { targets: [{ name: 'fake', engine: fake.engine, app: FAKE_APP }], ...extra } as E2EConfig;
+  return { targets: [{ name: 'fake', engine: fake.engine }], ...extra } as E2EConfig;
 }
 
 function attemptOf(outcome: RunOutcome, title: string) {

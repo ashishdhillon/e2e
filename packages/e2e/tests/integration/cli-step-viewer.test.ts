@@ -73,7 +73,7 @@ test('checks out', async ({ screen }) => {
 });
 `;
 
-const APP = `import { createFakeEngine, FAKE_APP } from '../../helpers/fake-engine.ts';
+const APP = `import { createFakeEngine } from '../../helpers/fake-engine.ts';
 
 let emit;
 const { engine } = createFakeEngine({
@@ -100,7 +100,7 @@ const { engine } = createFakeEngine({
   },
 });
 
-export default { targets: [{ name: 'fake', engine, app: FAKE_APP }] };
+export default { targets: [{ name: 'fake', engine }] };
 `;
 
 /** Starts a project on the terminal stand-in. The child is stopped before the project is removed. */
@@ -338,7 +338,7 @@ test('checks out', async ({ screen }) => {
 
 describe('the terminal screen and app log viewer', () => {
   it('uses the prompt and trace step number on an app log line after a nested step', async (context) => {
-    const config = `import { createFakeEngine, FAKE_APP } from '../../helpers/fake-engine.ts';
+    const config = `import { createFakeEngine } from '../../helpers/fake-engine.ts';
 
 let emit;
 const { engine } = createFakeEngine({
@@ -353,7 +353,7 @@ const executor = {
     return { status: 'passed', summary: 'Tapped Submit' };
   },
 };
-export default { targets: [{ name: 'fake', engine, app: FAKE_APP }], agents: { default: { executor } } };
+export default { targets: [{ name: 'fake', engine }], agents: { default: { executor } } };
 `;
     const suite = `import { test } from 'e2e';
 
@@ -651,7 +651,7 @@ test('prints while checkout is paused', async () => {
   it('can retry a failed screen read and print the screen once it is ready', async (context) => {
     const config = `import { existsSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { createFakeEngine, FAKE_APP } from '../../helpers/fake-engine.ts';
+import { createFakeEngine } from '../../helpers/fake-engine.ts';
 
 const { engine } = createFakeEngine({
   storage: true,
@@ -665,7 +665,7 @@ const { engine } = createFakeEngine({
     }
   },
 });
-export default { targets: [{ name: 'fake', engine, app: FAKE_APP }] };
+export default { targets: [{ name: 'fake', engine }] };
 `;
     const run = await heldRun(context, { config });
     const opened = run.press('s');

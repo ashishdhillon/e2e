@@ -150,7 +150,7 @@ export interface RunUnitsOptions {
   readonly subscribeTargetFailures?: (receive: (failure: TargetFailure) => void) => () => void;
 }
 
-/** One failed app command and all targets that declared it. */
+/** One failed service and all targets that depend on it. */
 export interface TargetFailure {
   readonly targetNames: readonly string[];
   readonly error: SerializedError;

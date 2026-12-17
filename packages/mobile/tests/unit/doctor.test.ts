@@ -22,7 +22,7 @@ const MACHINE = [
 
 /** A harness whose doctor answers per selected device: found when its name is in `known`. */
 function doctorHarness(options: HarnessOptions, known: readonly string[] = []): Harness {
-  const h = harness(options);
+  const h = harness(options, options.appPath === undefined);
   // agent-device's inventory: one booted iPhone simulator, so the build check knows the target drives simulators.
   h.fake.respond('devices.list', () => [{ platform: 'ios', id: SIMULATOR_UDID, name: 'iPhone 17', kind: 'simulator', booted: true }]);
   h.fake.respond('command.doctor', (args) => {
@@ -45,8 +45,8 @@ function doctorHarness(options: HarnessOptions, known: readonly string[] = []): 
   return h;
 }
 
-function info(h: Harness, projectRoot = PROJECT_ROOT): EngineDoctorOptions {
-  return { projectRoot, app: h.app, headed: false, signal: new AbortController().signal, onEvent: () => undefined };
+function info(_h: Harness, projectRoot = PROJECT_ROOT): EngineDoctorOptions {
+  return { projectRoot, headed: false, signal: new AbortController().signal, onEvent: () => undefined };
 }
 
 let dir: string | undefined;
@@ -182,7 +182,7 @@ describe('doctor', () => {
     });
 
     const unpinned = doctorHarness({ appPath: 'Mismatch.app' });
-    const unpinnedInfo: EngineDoctorOptions = { ...info(unpinned, dir), app: { declared: { appPath: 'Mismatch.app' } } };
+    const unpinnedInfo = info(unpinned, dir);
     expect((await unpinned.engine.doctor!(unpinnedInfo))[0]).toEqual({
       id: 'app-path',
       status: 'pass',

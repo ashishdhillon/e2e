@@ -240,9 +240,8 @@ export interface TestFilterResult {
 
 /**
  * The config an `e2e.config.ts` default-exports, through `defineConfig` or
- * ending in `satisfies E2EConfig`. `Services` is the type of `services`
- * passed to a target's `app.command.env` function, inferred by `defineConfig`
- * from `services`.
+ * ending in `satisfies E2EConfig`. `Services` is the type of the service
+ * values, inferred by `defineConfig` from `services`.
  */
 export interface E2EConfig<Services = Readonly<Record<string, unknown>>> extends ProjectConfig<Services> {
   /**
@@ -256,13 +255,17 @@ export interface E2EConfig<Services = Readonly<Record<string, unknown>>> extends
   /** Test filters, in order, run with `--changed-since`: each judges the tests the one before it kept. */
   filters?: readonly TestFilter[];
   /**
-   * Dependencies of the app under test, keyed by name and defined with
-   * `defineService`. Services start in key order before the app commands,
-   * each after the services in its `needs`, and stop in reverse order after
-   * the app commands. `e2e run` and `e2e explore` share one instance of each
-   * across all workers, and `e2e mcp` shares one across sessions open on one
+   * The app under test and its dependencies, keyed by name: `server()` for a
+   * process such as a dev server, `defineService` for anything else. Services
+   * start in key order before the engines, each after the services in its
+   * `needs`, and stop in reverse order after the engines. A run starts every
+   * service without `autoStart: false`, plus each one a selected target names
+   * in its engine's `app: { service }` or in `needs` (and their `needs`).
+   * `e2e run` and `e2e explore` share one instance of each across all workers
+   * and targets, and `e2e mcp` shares each service across sessions open on one
    * config file. Tests read their values through the `services` fixture, and
-   * an `app.command.env` function receives them through its argument.
+   * `defineService` `start` and `server()` `env` functions receive the values
+   * of their `needs`.
    */
   services?: ServiceMap;
   /**

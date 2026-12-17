@@ -10,7 +10,6 @@ import {
   guardKeyboard,
   navigationLabel,
   TestError,
-  type EngineApp,
   type EngineCall,
   type EngineEvent,
   type EngineLaunchOptions,
@@ -50,41 +49,20 @@ export function call(overrides: Partial<EngineCall> = {}): EngineCall {
   return { signal: new AbortController().signal, timeoutMs: 10_000, origin: 'test', ...overrides };
 }
 
-/**
- * The app core hands an engine: `url` as declared, parsed as core's base
- * URL, at its `origin`. Without core's policy: a test may serve a host core
- * would refuse plain HTTP for.
- */
-export function appAt(url: string | undefined, extra: Partial<EngineApp> & { readonly declared?: Record<string, unknown> } = {}): EngineApp {
-  const parsed = url !== undefined && URL.canParse(url) ? new URL(url) : undefined;
-  const file = parsed?.protocol === 'file:';
-  const base = parsed === undefined ? undefined : { href: parsed.href, origin: file ? 'file://' : parsed.origin, basePath: parsed.pathname };
-  const origin = parsed === undefined || file ? undefined : parsed.origin;
-  const site = parsed === undefined || file ? undefined : parsed.hostname;
-  return {
-    ...(base === undefined ? {} : { base }),
-    ...(origin === undefined ? {} : { origin }),
-    ...(site === undefined ? {} : { site }),
-    ...extra,
-    declared: { ...(url === undefined ? {} : { url }), ...extra.declared },
-  };
-}
-
 export interface StartedWorker {
   readonly engine: WebEngine;
   readonly worker: AnyWorker;
   readonly notices: string[];
 }
 
-/** Starts one worker of `web(options)`, or of `engine`, for `app`. */
+/** Starts one worker of `web(options)`, or of `engine`. */
 export async function startWorker(
-  options: WebOptions | WebEngine = {},
+  options: Partial<WebOptions> | WebEngine = {},
   start: Partial<EngineStartOptions<WebResource>> = {},
 ): Promise<StartedWorker> {
-  const engine = 'name' in options ? options : web(options);
+  const engine = 'name' in options ? options : web({ app: { url: 'http://127.0.0.1/' }, ...options });
   const notices: string[] = [];
   const worker = await engine.start!({
-    app: appAt(undefined),
     projectRoot: process.cwd(),
     headed: false,
     signal: new AbortController().signal,

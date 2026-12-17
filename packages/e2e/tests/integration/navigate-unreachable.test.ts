@@ -27,7 +27,7 @@ test('opens', async ({ screen }) => {
   await screen.navigate('/login');
 });
 `;
-    const { outcome, project } = await runProject({ 'tests/a.e2e.ts': file }, { config: { targets: [{ name: 'web', engine: web(), app: { url } }] } });
+    const { outcome, project } = await runProject({ 'tests/a.e2e.ts': file }, { config: { targets: [{ name: 'web', engine: web({ app: { url } }) }] } });
     const shown = `nothing answered at ${url}/login (ERR_CONNECTION_REFUSED)`;
     for (const title of ['navigates', 'opens']) {
       const result = resultByTitle(outcome, title);
@@ -42,7 +42,7 @@ test('opens', async ({ screen }) => {
 test('unsafe port', async ({ screen }) => {
   await screen.navigate('http://user:hunter2secret@127.0.0.1:1/x?token=abcdef123#private-frag');
 });`;
-    const { outcome, project } = await runProject({ 'tests/a.e2e.ts': file }, { config: { targets: [{ name: 'web', engine: web(), app: { url: 'http://localhost' } }] } });
+    const { outcome, project } = await runProject({ 'tests/a.e2e.ts': file }, { config: { targets: [{ name: 'web', engine: web({ app: { url: 'http://localhost' } }) }] } });
     try {
       const attempt = resultByTitle(outcome, 'unsafe port').attempts[0]!;
       const step = attempt.steps.find((each) => each.api === 'screen.navigate');
@@ -62,7 +62,7 @@ test('navigates', async ({ screen }) => {
   await screen.navigate('/login?token=${token}');
 });
 `;
-    const { outcome, project } = await runProject({ 'tests/a.e2e.ts': file }, { config: { secrets: { token }, targets: [{ name: 'web', engine: web(), app: { url } }] } });
+    const { outcome, project } = await runProject({ 'tests/a.e2e.ts': file }, { config: { secrets: { token }, targets: [{ name: 'web', engine: web({ app: { url } }) }] } });
     try {
       const attempt = resultByTitle(outcome, 'navigates').attempts[0]!;
       expect(attempt.error).toMatchObject({ code: 'APP_UNREACHABLE' });
@@ -78,7 +78,7 @@ test('navigates', async ({ screen }) => {
   it('throws the APP_UNREACHABLE with a secret in the URL redacted from a context launch() returned', async () => {
     const url = await stoppedUrl();
     const token = 'sekret-token-9902';
-    const context = await launch(web(), { app: { url }, secrets: { token } });
+    const context = await launch(web({ app: { url } }), { secrets: { token } });
     try {
       const failure = await context.screen.navigate(`/login?token=${token}`).then(() => undefined, (cause: unknown) => cause as Error);
       expect(failure).toMatchObject({ code: 'APP_UNREACHABLE' });
@@ -98,7 +98,7 @@ test('opens the app', async ({ app }) => {
   await app.open();
 });
 `;
-    const { outcome, project } = await runProject({ 'tests/a.e2e.ts': file }, { config: { secrets: { token }, targets: [{ name: 'web', engine: web(), app: { url: `${url}/${token}` } }] } });
+    const { outcome, project } = await runProject({ 'tests/a.e2e.ts': file }, { config: { secrets: { token }, targets: [{ name: 'web', engine: web({ app: { url: `${url}/${token}` } }) }] } });
     try {
       const attempt = resultByTitle(outcome, 'opens the app').attempts[0]!;
       expect(attempt.error).toMatchObject({ code: 'APP_UNREACHABLE' });

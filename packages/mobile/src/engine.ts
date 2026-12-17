@@ -9,7 +9,7 @@
 
 import { createRequire } from 'node:module';
 import { createAgentDeviceClient, ensureDaemon } from 'agent-device';
-import { ConfigurationError, defineEngine, raceAbort, type Engine, type EngineExtensionOf } from '@e2e-dev/core/engine';
+import { ConfigurationError, defineEngine, portableAppPath, raceAbort, type Engine, type EngineExtensionOf } from '@e2e-dev/core/engine';
 import { obj } from './objects.ts';
 import { mobileApp, validateApp } from './app.ts';
 import type { MobileResource } from './bindings.ts';
@@ -42,21 +42,21 @@ const runtimes = new WeakMap<Engine, MobileRuntime>();
 /** Assembles the engine for one runtime. Exported for tests that script the client. */
 export function buildEngine<Platform extends MobilePlatform>(runtime: MobileRuntime<Platform>): MobileEngine<Platform> {
   const { platform } = runtime.options;
+  const { bundleId, appPath } = runtime.app;
+  const appIdentity = bundleId ?? portableAppPath(appPath);
   const engine = defineEngine<MobileResource, Platform, MobileExtension, MobileLaunchOptions>({
     name: 'mobile',
     version: ownVersion(),
     // The only override selects a local device. Its identifier is machine-specific.
     replayProfile: () => undefined,
     platform,
-    validate: (app, options) => {
-      runtime.pool.launchDevice(options.overrides);
-      return validateApp(app, options.fileApp === true, platform);
-    },
+    ...(appIdentity === undefined ? {} : { appIdentity }),
+    validateOverrides: (overrides) => { runtime.pool.launchDevice(overrides); },
     // Under the `session` option or a session of its own: the checks bind no worker's device.
     doctor: async (options) => {
       if (runtime.pool.drivesLocalDevices) await runtime.ensureDaemon(options.signal);
       return mobileDoctor(runtime.options, runtime.createClient, runtime.options.session ?? 'e2e-doctor', {
-        app: mobileApp(options.app.declared),
+        app: runtime.app,
         projectRoot: options.projectRoot,
         signal: options.signal,
         log: (message) => options.onEvent({ type: 'notice', message }),
@@ -66,7 +66,7 @@ export function buildEngine<Platform extends MobilePlatform>(runtime: MobileRunt
       const info = {
         runId: options.runId,
         targetName: options.targetName,
-        app: mobileApp(options.app.declared),
+        app: runtime.app,
         projectRoot: options.projectRoot,
         slots: options.demand,
         device: runtime.pool.launchDevice(options.overrides),
@@ -95,6 +95,7 @@ export function mobile<Platform extends MobilePlatform>(options: MobileOptions<P
   if (platform !== 'ios' && platform !== 'android') {
     throw new ConfigurationError('INVALID_CONFIG', `mobile() needs platform: 'ios' or 'android', got ${JSON.stringify(platform) ?? 'no platform'}`);
   }
+  validateApp(options.app, platform);
   const factory: ClientFactory = (session, connection) => {
     // A provider's local daemon must not inherit the user's remote-daemon connection.
     const local = connection?.client?.stateDir !== undefined && connection.daemon === undefined;
@@ -126,6 +127,7 @@ export function mobileRuntime<Platform extends MobilePlatform>(options: MobileOp
   const settings = surfaceSettings(options);
   return {
     options,
+    app: mobileApp(options.app),
     createClient,
     pool: new DevicePool(options, createClient),
     settings,

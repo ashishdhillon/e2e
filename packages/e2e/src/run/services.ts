@@ -1,7 +1,7 @@
 /**
  * Starts, stops, and proxies calls for configured services. Each service's
- * generator runs up to `yield` before app commands start and resumes after
- * they stop.
+ * generator runs up to `yield` before the engines start and resumes after
+ * they stop. A `server()` service runs its process through `startServer`.
  *
  * Workers and sessions receive a copy of the yielded values. Each yielded
  * function becomes an async function that sends calls to the process that
@@ -9,10 +9,12 @@
  */
 
 import { deserialize, serialize } from 'node:v8';
-import { errorMessage, InfrastructureError, ConfigurationError, TestError } from '@e2e-dev/core/lib/internal/errors';
+import { errorMessage, InfrastructureError, ConfigurationError, isE2EError, TestError } from '@e2e-dev/core/lib/internal/errors';
 import { isPlainObject } from '@e2e-dev/core/lib/internal/options';
 import { holdSecretRegistry, type SecretRegistry } from '@e2e-dev/core/lib/secrets';
+import type { ServerSpec } from '../config/server.ts';
 import type { Service } from '../types/services.ts';
+import { startServer, type ServerRuntime } from './server-process.ts';
 
 /** Marker returned when a wait ends because the runner stopped waiting. */
 const ABORTED = Symbol('aborted');
@@ -51,6 +53,8 @@ export type ResolvedService = {
   readonly name: string;
   readonly service: Service<object, boolean>;
   readonly needs: readonly string[];
+  /** The options of a `server()` service; undefined for `defineService`. */
+  readonly server: ServerSpec | undefined;
 };
 
 /** Tracks a service generator that has been created so it can be resumed on stop. */
@@ -85,9 +89,24 @@ type CopyCheck = {
 /** Lifecycle callbacks fired while starting services. */
 export type ServiceHooks = {
   starting(name: string): void;
-  ready(name: string, durationMs: number): void;
+  /** `reused` is true for a `server()` that attached to a process already answering, under `reuseExisting`. */
+  ready(name: string, durationMs: number, reused: boolean): void;
   /** Called when stopping an already-started service fails after another service failed to start. */
   stopFailed(cause: unknown): void;
+};
+
+/** What `startServices` needs besides the services: the run a `server()` starts in, and the registry to hold. */
+export type ServiceStartOptions = {
+  /** Where a `server()` resolves paths, what it inherits, and who hears of its exit. */
+  readonly runtime: ServerRuntime;
+  /**
+   * `e2e mcp` starts services before a session holds the config's secrets,
+   * so it passes the registry, which is held while the start and stop code
+   * run. `e2e run` installs it for the whole run instead.
+   */
+  readonly registry?: SecretRegistry | undefined;
+  /** Values of needed services started elsewhere (e.g., held in `e2e mcp`'s `ServicePool`). */
+  readonly needed?: Pick<RunServices, 'wire' | 'call'> | undefined;
 };
 
 /** Started services for an active run. */
@@ -228,18 +247,13 @@ function forwardCalls(functions: readonly { readonly call: ServiceCaller; readon
  *
  * When `force` aborts (a second Ctrl+C), the active service's stop signal
  * aborts along with the signals of any remaining services.
- *
- * `e2e mcp` starts services before a session holds the config's secrets, so
- * it passes `registry`, which is held while the start and stop code run.
- * `e2e run` installs it for the whole run instead.
  */
 export async function startServices(
   services: readonly ResolvedService[],
   signal: AbortSignal,
   force: AbortSignal,
   hooks: ServiceHooks,
-  registry?: SecretRegistry,
-  needed?: Pick<RunServices, 'wire' | 'call'>,
+  { runtime, registry, needed }: ServiceStartOptions,
 ): Promise<RunServices> {
   const hold = (): (() => void) => (registry === undefined ? () => undefined : holdSecretRegistry(registry));
   const started: StartedService[] = [];
@@ -312,16 +326,19 @@ export async function startServices(
   };
 
   const release = hold();
+  const reused = new Set<string>();
 
   try {
-    for (const { name, service, needs } of services) {
+    for (const { name, service: configured, needs, server } of services) {
       if (signal.aborted) {
         break;
       }
 
+      const service: Service<object, boolean> = server === undefined
+        ? configured
+        : { ...configured, start: ({ signal: stopped, services: own }) => startServer(name, server, { ...runtime, reused: () => reused.add(name) }, own, stopped, force) };
       hooks.starting(name);
 
-      // A handler of the starting event can cancel the run.
       if (signal.aborted) {
         break;
       }
@@ -331,7 +348,7 @@ export async function startServices(
       // A null prototype makes a service left out of `needs`, named like a
       // member of `Object.prototype` such as `constructor`, read as `undefined`.
       const received: Record<string, unknown> = Object.assign(Object.create(null), copyServiceValues(available.wire, available.call));
-      const value = await startService(name, service, received, signal, started);
+      const value = await startService(name, service, received, signal, started, server !== undefined);
 
       if (value === ABORTED) {
         break;
@@ -354,7 +371,7 @@ export async function startServices(
         copies: new Map(),
       });
 
-      hooks.ready(name, Date.now() - startedAt);
+      hooks.ready(name, Date.now() - startedAt, reused.has(name));
     }
 
     return {
@@ -387,6 +404,7 @@ async function startService(
   needed: Readonly<Record<string, unknown>>,
   signal: AbortSignal,
   started: StartedService[],
+  keepCodes: boolean,
 ): Promise<unknown> {
   const limitMs = service.startupTimeout ?? 60_000;
 
@@ -410,10 +428,11 @@ async function startService(
   }
 
   // Run inside `then()` so a synchronous throw from `next()` is handled the same way as a rejection.
+  // A server's own failure (`APP_UNREACHABLE`, `APP_ALREADY_RUNNING`) keeps its code.
   const first = Promise.resolve()
     .then(() => generator.next())
     .catch((cause: unknown) => {
-      throw startFailure(name, cause);
+      throw keepCodes && isE2EError(cause) ? cause : startFailure(name, cause);
     });
 
   const entry: StartedService = { name, generator, controller, first, settled: false, shutdownTimeout: service.shutdownTimeout ?? 10_000 };

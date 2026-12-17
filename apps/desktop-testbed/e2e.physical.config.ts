@@ -14,5 +14,5 @@ export default {
   projectId: 'dev.e2e.desktop-testbed-physical',
   tests: 'tests-physical/**/*.e2e.ts',
   workers: 1,
-  targets: [{ ...base.targets[0], engine: desktop({ physicalInput: true }) }],
+  targets: [{ ...base.targets[0], engine: desktop({ physicalInput: true, app: { appPath: 'build/SignInForm.app' } }) }],
 } satisfies E2EConfig;

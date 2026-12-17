@@ -16,8 +16,7 @@ export default {
       name: 'electron',
       // The runner launches the app with the `electron` package installed here,
       // on an empty user-data directory for every test.
-      engine: electron(),
-      app: { appPath: '.' },
+      engine: electron({ app: { appPath: '.' } }),
     },
   ],
 } satisfies E2EConfig;

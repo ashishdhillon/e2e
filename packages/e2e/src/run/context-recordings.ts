@@ -3,6 +3,7 @@
 import { canonicalDigest } from '@e2e-dev/core/lib/internal/ids';
 import { replayIdentity } from '@e2e-dev/core/lib/run/sessions';
 import type { ResolvedTarget } from '@e2e-dev/core/lib/config/resolve';
+import type { NormalizedBaseUrl } from '@e2e-dev/core/lib/internal/urls';
 import { createAgentCacheContext, settleStagedTraces, type AgentCacheContext, type AttemptSettlement, type CacheWrite } from '@e2e-dev/core/lib/cache/context';
 
 /** What keys the attempt's recordings: `createAgentCacheContext`'s options, but for the context's name. */
@@ -14,9 +15,9 @@ export class ContextRecordings {
   constructor(private readonly identity: AttemptCacheIdentity) {}
 
   /** A cross-target client keeps the destination visible, with the parent in its cache key. */
-  cache(key?: string, destination?: ResolvedTarget, overrides?: object): AgentCacheContext | undefined {
+  cache(key?: string, destination?: ResolvedTarget, overrides?: object, baseUrl?: NormalizedBaseUrl): AgentCacheContext | undefined {
     const parent = this.identity.target;
-    const resolved = destination ? replayIdentity(destination, overrides) : parent;
+    const resolved = destination ? replayIdentity(destination, overrides, baseUrl) : parent;
     const target = resolved.targetId === parent.targetId ? resolved : {
       ...resolved,
       appIdentity: canonicalDigest({

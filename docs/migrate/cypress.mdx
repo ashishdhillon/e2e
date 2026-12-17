@@ -38,7 +38,7 @@ For a migration that spans several sessions, install the [`e2e` skill](/migrate#
 
 | Cypress | e2e |
 | --- | --- |
-| `baseUrl`, `start-server-and-test` | `app: { url, command }` on the target, see [Starting your app](/web#starting-your-app) |
+| `baseUrl`, `start-server-and-test` | `web({ app: { url } })`, or a `server()` service opened with `web({ app: { service } })`, see [Starting your app](/web#starting-your-app) |
 | `data-cy` selectors | `web({ testIdAttribute: 'data-cy' })`, then `screen.getByTestId` |
 | `viewportWidth`, `viewportHeight`, `cy.visit(url, { auth, headers })` | `web({ viewport, headers })`, and `app: { url, basicAuth }` |
 | `retries: { runMode: 2, openMode: 0 }` | `retries: process.env.CI ? 2 : 0`, a number only |
@@ -51,8 +51,7 @@ import { web } from '@e2e-dev/web';
 
 export default {
   targets: [{
-    engine: web({ testIdAttribute: 'data-cy' }),
-    app: { url: 'http://localhost:3000' },
+    engine: web({ testIdAttribute: 'data-cy', app: { url: 'http://localhost:3000' } }),
   }],
 } satisfies E2EConfig;
 ```

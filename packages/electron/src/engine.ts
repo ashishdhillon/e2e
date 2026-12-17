@@ -9,27 +9,24 @@
  */
 
 import { createRequire } from 'node:module';
-import path from 'node:path';
 import {
   ConfigurationError,
   defineEngine,
   EngineError,
   LOCATOR_ACTION_KINDS,
   POINTER_ACTION_KINDS,
+  portableAppPath,
   rejectUnknownKeys,
   rejectUnknownOptions,
   type Engine,
-  type EngineAppDeclaration,
   type EngineSessionHandle,
-  type EngineValidateOptions,
-  type EngineValidateResult,
   type EngineRuntime,
 } from '@e2e-dev/core/engine';
 import { electronExtension } from './electron.ts';
 import { readWindow } from './page-reads.ts';
 import { appPathProblem, describeExecutable, ensureElectronBinary, installedVersion, resolveExecutable } from './executable.ts';
 import type { ElectronExtension } from './fixtures.ts';
-import { checkCwd, checkLaunchArguments, electronApp, resolveOptions, type ElectronOptions, type ResolvedElectronOptions } from './options.ts';
+import { checkCwd, checkLaunchArguments, resolveOptions, type ElectronAppOptions, type ElectronOptions, type ResolvedElectronOptions } from './options.ts';
 import { ElectronSurface } from './surface.ts';
 
 /**
@@ -37,7 +34,7 @@ import { ElectronSurface } from './surface.ts';
  * names this package: a project sees `@e2e-dev/core` only through its
  * dependencies, and TypeScript cannot write that path in a declaration.
  */
-export interface ElectronEngine extends Engine<undefined, 'electron', ElectronExtension> {}
+export interface ElectronEngine extends Engine<undefined, 'electron', ElectronExtension, object> {}
 
 /**
  * Each Electron context gets a separate app process and user-data directory.
@@ -47,15 +44,17 @@ export interface ElectronEngine extends Engine<undefined, 'electron', ElectronEx
  */
 export function electron(options: ElectronOptions = {}): ElectronEngine {
   const resolved = resolveOptions(options);
+  const app = validateApp(options.app, resolved.executablePath);
+  const appIdentity = portableAppPath(app.appPath);
   return defineEngine<undefined, 'electron', ElectronExtension>({
     name: 'electron',
     version: ownVersion(),
     platform: 'electron',
-    validate: (app, validateOptions) => validate(app, validateOptions, resolved.executablePath),
-    doctor({ app, projectRoot }) {
+    ...(appIdentity === undefined ? {} : { appIdentity }),
+    doctor({ projectRoot }) {
       const executable = describeExecutable(projectRoot, resolved.executablePath, process.env);
       const checks: { id: string; status: 'pass' | 'warn' | 'fail'; message: string }[] = [{ id: 'electron', status: executable.status, message: executable.message }];
-      const { appPath } = electronApp(app.declared);
+      const { appPath } = app;
       const problem = appPath === undefined ? undefined : appPathProblem(projectRoot, appPath);
       if (problem !== undefined) checks.push({ id: 'electron-app', status: 'fail', message: problem });
       return Promise.resolve(checks);
@@ -64,7 +63,7 @@ export function electron(options: ElectronOptions = {}): ElectronEngine {
       await ensureElectronBinary(projectRoot, resolved.executablePath, process.env, (message) => onEvent({ type: 'notice', message }), signal);
       return {};
     },
-    start: ({ app, projectRoot }) => Promise.resolve(startRuntime(resolved, electronApp(app.declared), projectRoot)),
+    start: ({ projectRoot }) => Promise.resolve(startRuntime(resolved, app, projectRoot)),
   });
 }
 
@@ -72,7 +71,7 @@ export function electron(options: ElectronOptions = {}): ElectronEngine {
  * Resolve the executable and check the app once per runtime. Each context
  * can then open its own app process.
  */
-function startRuntime(options: ResolvedElectronOptions, app: ReturnType<typeof electronApp>, projectRoot: string): EngineRuntime<ElectronExtension> {
+function startRuntime(options: ResolvedElectronOptions, app: ElectronAppOptions, projectRoot: string): EngineRuntime<ElectronExtension> {
   const executable = resolveExecutable(projectRoot, options.executablePath, process.env);
   const problem = app.appPath === undefined ? undefined : appPathProblem(projectRoot, app.appPath);
   if (problem !== undefined) throw new ConfigurationError('INVALID_CONFIG', problem);
@@ -158,10 +157,6 @@ export function electronHandle(surface: ElectronSurface): EngineSessionHandle<El
   };
 }
 
-/** The fields of a target's `app` an Electron target takes: its own, and the core ones it has a use for. */
-const APP_KEYS = ['appPath', 'launchArguments', 'identity', 'environment'];
-
-/** Core fields of a target's `app` an Electron app has no use for, and what to do instead. */
 const REFUSED_APP_KEYS: Readonly<Record<string, string>> = {
   url: 'declares app.url, but an electron() target launches an app that loads its own pages; name the app with app.appPath, its directory or main script',
   basicAuth: 'declares app.basicAuth, but an electron() target has no URL to send it to',
@@ -170,19 +165,12 @@ const REFUSED_APP_KEYS: Readonly<Record<string, string>> = {
   permissions: 'declares app.permissions, which an electron() target cannot set',
 };
 
-/**
- * An Electron target names the app the Electron binary runs, `app.appPath`
- * (its directory or main script), unless `executablePath` names a packaged
- * app that knows its own. It has no URL: the app loads its own pages. The
- * app's identity, which binds saved sessions and keys the cache, is the
- * declared `appPath`; a packaged app gets none, so declare `app.identity`
- * to tell two packaged apps of one target apart.
- */
-function validate(app: EngineAppDeclaration, { fileApp }: EngineValidateOptions, executablePath: string | undefined): EngineValidateResult {
-  if (fileApp === true) throw new ConfigurationError('INVALID_CONFIG', REFUSED_APP_KEYS['url']!);
-  const refused = Object.keys(REFUSED_APP_KEYS).find((key) => app[key] !== undefined);
+/** A packaged executable can locate its own entry point. */
+function validateApp(app: ElectronAppOptions = {}, executablePath: string | undefined): ElectronAppOptions {
+  if (typeof app !== 'object' || app === null || Array.isArray(app)) throw new ConfigurationError('INVALID_CONFIG', 'electron() app must be an object');
+  const refused = Object.keys(REFUSED_APP_KEYS).find((key) => (app as Readonly<Record<string, unknown>>)[key] !== undefined);
   if (refused !== undefined) throw new ConfigurationError('INVALID_CONFIG', REFUSED_APP_KEYS[refused]!);
-  rejectUnknownKeys('app', app, APP_KEYS);
+  rejectUnknownKeys('app', app, ['appPath', 'launchArguments']);
   const { appPath } = app;
   if (appPath !== undefined && (typeof appPath !== 'string' || appPath.trim() === '')) throw new ConfigurationError('INVALID_CONFIG', 'app.appPath must be a path, the app\'s directory or main script');
   const launchArguments = app['launchArguments'];
@@ -198,9 +186,7 @@ function validate(app: EngineAppDeclaration, { fileApp }: EngineValidateOptions,
       "needs app.appPath, the Electron app's directory or main script, such as app: { appPath: '.' }; or name a packaged app with electron({ executablePath })",
     );
   }
-  // The declared path, relative and with `/`, names the same app on every machine and OS. A
-  // packaged app's executablePath is this machine's install location, so it names none.
-  return appPath === undefined ? {} : { appIdentity: path.posix.normalize(appPath.split(path.sep).join('/')) };
+  return { appPath, launchArguments: launchArguments?.slice() };
 }
 
 /** Launch arguments as a list, the one form Electron's command line takes. */

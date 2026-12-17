@@ -11,12 +11,12 @@
 import {
   EngineError,
   raceAbort,
-  type EngineApp,
   type EngineDisposeOptions,
   type EngineLaunchOptions,
   type EngineRuntime,
   type EngineStartOptions,
 } from '@e2e-dev/core/engine';
+import type { ResolvedWebApp } from '../definition.ts';
 import type { WebExtension } from '../fixtures.ts';
 import { missingLibrariesMessage } from '../host-libraries.ts';
 import { ConfiguredInitScripts } from '../init-scripts.ts';
@@ -51,7 +51,7 @@ export interface ChromiumPersistentBinding {
  * is a `ChromiumSurface`.
  */
 export class ChromiumWorker implements EngineRuntime<WebExtension, WebLaunchOptions> {
-  readonly app: EngineApp;
+  readonly app: ResolvedWebApp;
   readonly projectRoot: string;
   readonly headed: boolean;
   /** Where `headers` and `basicAuth` go: the app's origin and each of `credentialOrigins`. */
@@ -67,11 +67,11 @@ export class ChromiumWorker implements EngineRuntime<WebExtension, WebLaunchOpti
   private readonly members = new Set<ChromiumSurface>();
   private disposed = false;
 
-  private constructor(readonly settings: WebSettings, options: EngineStartOptions<unknown>) {
-    this.app = options.app;
+  private constructor(readonly settings: WebSettings, options: EngineStartOptions<unknown>, app: ResolvedWebApp) {
+    this.app = app;
     this.projectRoot = options.projectRoot;
     this.headed = options.headed;
-    this.credentialScope = credentialOrigins(options.app.origin, settings.credentialOrigins);
+    this.credentialScope = credentialOrigins(app.origin, settings.credentialOrigins);
     this.initScripts = new ConfiguredInitScripts(settings.initScripts);
     this.leases = settings.provider === undefined ? undefined : new WorkerLeases(settings.provider, options.resource, (line) => options.onEvent({ type: 'notice', message: line }));
   }
@@ -82,8 +82,8 @@ export class ChromiumWorker implements EngineRuntime<WebExtension, WebLaunchOpti
    * contexts start per handle. A failed start closes what it provisioned
    * before the failure is thrown, unless the start was cancelled.
    */
-  static async start(settings: WebSettings, options: EngineStartOptions<unknown>): Promise<ChromiumWorker> {
-    const worker = new ChromiumWorker(settings, options);
+  static async start(settings: WebSettings, options: EngineStartOptions<unknown>, app: ResolvedWebApp): Promise<ChromiumWorker> {
+    const worker = new ChromiumWorker(settings, options, app);
     const settled = await Promise.allSettled([
       worker.initScripts.load(options.projectRoot),
       isPersistent(settings) || contextSettings(settings, options.overrides).dedicatedProcess ? undefined : worker.acquireBrowser(options.signal),

@@ -1,12 +1,13 @@
 import type { Engine } from '../engine/index.ts';
-import type { ResolvedApp } from './app.ts';
 
 export interface ResolvedTarget {
   readonly name: string;
   readonly platform: string;
   /** The engine that drives the target, as the config declared it. */
   readonly engine: Engine;
-  readonly app: ResolvedApp;
+  readonly identity?: string;
+  readonly environment: 'test' | 'staging' | 'production';
+  readonly unreachableHint?: string;
 }
 
 /** A safe artifact path segment: the filename alphabet, and never `.` or `..`, which would name a directory's self or parent. */

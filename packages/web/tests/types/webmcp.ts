@@ -59,8 +59,8 @@ declare const other: WebScreen;
 screen.webMcp = other.webMcp;
 
 assertTrue<Equal<WebOptions['webMcp'], boolean | undefined>>();
-void ({ webMcp: true } satisfies WebOptions);
+void ({ app: { url: 'https://app.example' }, webMcp: true } satisfies WebOptions);
 // @ts-expect-error webMcp was renamed from webmcp
-void ({ webmcp: true } satisfies WebOptions);
+void ({ app: { url: 'https://app.example' }, webmcp: true } satisfies WebOptions);
 // @ts-expect-error webMcp is a boolean
-void ({ webMcp: 'on' } satisfies WebOptions);
+void ({ app: { url: 'https://app.example' }, webMcp: 'on' } satisfies WebOptions);

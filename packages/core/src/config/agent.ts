@@ -406,7 +406,7 @@ export function resolveAgentTools(
 
 /**
  * Calls the tool factories of every agent in `agents` with `services`, so a
- * factory that throws or returns no tool fails once, before any app command
+ * factory that throws or returns no tool fails once, before any test
  * starts, rather than in every test that runs the agent.
  */
 export function checkAgentTools(

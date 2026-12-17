@@ -3,6 +3,7 @@
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import type { ResolvedTarget } from '../config/resolve.ts';
 import { ConfigurationError } from '../internal/errors.ts';
+import type { NormalizedBaseUrl } from '../internal/urls.ts';
 import { canonicalDigest, canonicalJson } from '../internal/ids.ts';
 import { snapshotJsonOptions } from '../internal/json-value.ts';
 import { isRecord, obj } from '../internal/objects.ts';
@@ -17,22 +18,15 @@ export interface SessionIdentity {
   readonly appIdentity: string;
 }
 
-/**
- * The identity session and replay cache entries key on for one target.
- * It comes from the engine's name and version and the target's resolved
- * app, so an engine swap never restores another engine's state. The app's
- * declared identity (else its URL, bundle id, or build path) keys entries,
- * so an ephemeral per-deploy origin (a PR preview) can share them with the
- * app it is a deployment of. The environment always joins the digest: an
- * identity must never bleed entries across environments.
- */
-export function targetIdentity(target: ResolvedTarget): SessionIdentity {
+/** Prefer an explicit identity, then the engine's stable app identifier, then the live handle URL. */
+export function targetIdentity(target: ResolvedTarget, baseUrl?: NormalizedBaseUrl): SessionIdentity {
+  const identity = target.identity ?? target.engine.appIdentity ?? (baseUrl === undefined ? undefined : baseUrl.origin + baseUrl.basePath);
   return {
     targetId: target.name,
     engineName: target.engine.name,
     engineVersion: target.engine.version,
     platform: target.platform,
-    appIdentity: canonicalDigest(obj({ identity: target.app.identity, environment: target.app.environment })),
+    appIdentity: canonicalDigest(obj({ identity, environment: target.environment })),
   };
 }
 
@@ -40,8 +34,8 @@ export function targetIdentity(target: ResolvedTarget): SessionIdentity {
  * Profiles partition recordings only. A login can still move between
  * different viewports on the same app.
  */
-export function replayIdentity(target: ResolvedTarget, options?: object): SessionIdentity {
-  const identity = targetIdentity(target);
+export function replayIdentity(target: ResolvedTarget, options?: object, baseUrl?: NormalizedBaseUrl): SessionIdentity {
+  const identity = targetIdentity(target, baseUrl);
   try {
     const resolved = target.engine.replayProfile ? target.engine.replayProfile(options) : options;
     if (resolved === undefined) return identity;

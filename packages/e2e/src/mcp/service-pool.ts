@@ -3,8 +3,12 @@
 import { SharedProcesses } from '../run/process-pool.ts';
 import type { RunServices } from '../run/services.ts';
 
-/** A service in the pool, with `order`, its place among the services that sessions started. */
-export type PooledService = RunServices & { readonly order: number };
+/** A service in the pool, with `order` and an `onExit` hook for dependent services. */
+export type PooledService = RunServices & {
+  readonly order: number;
+  /** Runs `notify` if this service exits unexpectedly; returns an unsubscribe function. */
+  readonly onExit: (notify: () => void) => () => void;
+};
 
 export class ServicePool {
   /**
@@ -18,8 +22,40 @@ export class ServicePool {
   private started = 0;
 
   /** Joins the service `key` names, or starts it with `start` once a stop of it still running has finished. */
-  acquire(key: string, start: (signal: AbortSignal) => Promise<PooledService>, signal: AbortSignal): Promise<PooledService> {
-    return this.shared.acquire(key, start, signal);
+  acquire(
+    key: string,
+    start: (signal: AbortSignal, exited: () => void) => Promise<Omit<PooledService, 'onExit'>>,
+    signal: AbortSignal,
+  ): Promise<PooledService> {
+    return this.shared.acquire(
+      key,
+      async (scope, exited) => {
+        const listeners = new Set<() => void>();
+        let evicted = false;
+        const onUnexpectedExit = (): void => {
+          if (evicted) return;
+          evicted = true;
+          exited();
+          for (const notify of listeners) notify();
+          listeners.clear();
+        };
+        const started = await start(scope, onUnexpectedExit);
+        return {
+          ...started,
+          onExit: (notify) => {
+            if (evicted) {
+              notify();
+              return () => undefined;
+            }
+            listeners.add(notify);
+            return () => {
+              listeners.delete(notify);
+            };
+          },
+        };
+      },
+      signal,
+    );
   }
 
   /**

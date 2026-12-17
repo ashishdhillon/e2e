@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { normalizeBaseUrl } from '@e2e-dev/core/lib/internal/urls';
+import { browserApp } from '@e2e-dev/dom';
 import { urlResolver } from '../../src/page-members.ts';
 
 function resolverFor(url: string): (url: string) => string {
-  return urlResolver({ declared: { url }, base: normalizeBaseUrl(url) });
+  return urlResolver(browserApp(url));
 }
 
 describe('urlResolver', () => {
@@ -19,6 +19,6 @@ describe('urlResolver', () => {
   });
 
   it('refuses a relative URL when the app has no base', () => {
-    expect(() => urlResolver({ declared: {} })('item')).toThrow(expect.objectContaining({ code: 'APP_URL_REQUIRED' }));
+    expect(() => urlResolver({})('item')).toThrow(expect.objectContaining({ code: 'APP_URL_REQUIRED' }));
   });
 });

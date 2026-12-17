@@ -64,6 +64,7 @@ import { navigationEvent, screenHooks, urlResolver } from './page-members.ts';
 import { screensOf } from './screens.ts';
 import { storageOf } from './storage-state.ts';
 import type { BrowserLease, LeaseDownloads } from './provider.ts';
+import { applyFileScreenPolicy } from './support.ts';
 import { installAppLog } from './app-log.ts';
 import { environmentFacts, TraceFeed } from './trace-feed.ts';
 import { DialogRouter } from './dialogs.ts';
@@ -156,6 +157,9 @@ export const PLAYWRIGHT_SURFACE = Symbol('e2e.web.surface');
  * member, and the members `extend` adds read the same live state.
  */
 export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
+  get baseUrl(): string { return this.worker.app.base.href; }
+  get allowPixels(): boolean { return !this.worker.app.file; }
+
   readonly actions = WEB_ACTIONS;
   readonly pointerActions = WEB_POINTER_ACTIONS;
   readonly domClasses = true;
@@ -241,7 +245,7 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
     this.leaseLog = onEvent === undefined ? undefined : (line) => this.emit({ type: 'notice', message: line });
     if (!isPersistent(settings)) this.storage = storageOf(this);
     this.trace = options.traced === true
-      ? new TraceFeed((snapshot) => this.emit({ type: 'snapshot', snapshot }), (screen) => this.openTarget(screen), { testIdAttribute: this.testIdAttribute, site: worker.app.site, base64Transfer: prefersBase64Transfer(this.browserName) })
+      ? new TraceFeed((snapshot) => this.emit({ type: 'snapshot', snapshot: this.screenPolicy(snapshot) }), (screen) => this.openTarget(screen), { testIdAttribute: this.testIdAttribute, site: worker.app.site, base64Transfer: prefersBase64Transfer(this.browserName) })
       : undefined;
   }
 
@@ -265,11 +269,10 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
     const settings = contextSettings(worker.settings, options.overrides);
     this.captureDeviceScaleFactor = settings.viewport === null ? undefined : (settings.deviceScaleFactor ?? 1);
     if (settings.dedicatedProcess) this.dedicated = new BrowserConnection();
-    const credentials = options.basicAuth === undefined ? undefined : httpCredentials(options.basicAuth, worker.credentialScope, this.browserName);
+    const credentials = app.basicAuth === undefined ? undefined : httpCredentials(app.basicAuth, worker.credentialScope, this.browserName);
     const persistent = await worker.persistentBinding(this.attemptId, options.signal, this.leaseLog);
     this.lease = persistent?.lease;
-    // `validate` admitted only grants.
-    const permissions = app.declared['permissions'];
+    const { permissions } = app;
     const granted = grantedPermissions(this.browserName, permissions);
     const { documentSetup, routes, dialogs, clockState } = this;
     const session = new AttemptSession({
@@ -707,7 +710,7 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
         if (first !== session.shownTab()) await this.guard(current, 'tab', () => session.showTab(first));
         return;
       }
-      const url = this.worker.app.base?.href ?? urlResolver(this.worker.app)('');
+      const url = this.baseUrl;
       const deadline = new Deadline(current.timeoutMs);
       if (options?.restart) await this.closeTabs(current);
       // Chromium can still be committing its error document after goto rejects.
@@ -1187,6 +1190,11 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
     );
   }
 
+  /** A page can navigate itself outside the directory even when typed navigation is restricted. */
+  private screenPolicy(snapshot: EngineSnapshot): EngineSnapshot {
+    return applyFileScreenPolicy(snapshot, this.worker.app.base);
+  }
+
   /** One observation that holds its tab's turn: captured privately, then published only into the tab and connection that requested it. */
   private async captureInTurn(
     tab: TabTarget,
@@ -1207,7 +1215,7 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
       tab.check();
       refs.publish(capture, captured);
       tab.observed();
-      return withScreens(snapshot, this.requireSession(), tab.tab);
+      return withScreens(this.screenPolicy(snapshot), this.requireSession(), tab.tab);
     } catch (cause) {
       RefRegistry.dispose(generation);
       throw cause;

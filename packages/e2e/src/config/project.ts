@@ -17,13 +17,14 @@ import type { CacheMode, ModelInstance, PassOptions } from '@e2e-dev/core/lib/ty
 import type { ProjectConfig, RecordingMode } from '../types/project.ts';
 import { resolveSnapshotPathTemplate } from './snapshot-path.ts';
 import { isModelInstance, runLimits } from '@e2e-dev/core/lib/config/agent';
-import { basicAuthPasswords, checkBasicAuthSecrets } from '@e2e-dev/core/lib/config/basic-auth';
 import { isCiMode, resolveAgents, resolveCacheConfig, resolveSecrets, withProjectSecrets, type CacheDirSource, type ResolvedConfig as AutomationConfig } from '@e2e-dev/core/lib/config/resolve';
 import { resolveExpectConfig } from './expect-group.ts';
-import { bindTargets, digestTargets, resolveTargets, type PortAssignments, type ResolvedTarget } from './targets.ts';
+import { configEngines, digestTargets, resolveTargets, type ResolvedTarget } from './targets.ts';
+import { registerEngineRedactions } from '@e2e-dev/core/lib/run/secrecy';
+import { digestServer, serverSpec } from './server.ts';
 
 export { isCiMode, resolveAvailableSecrets, type ResolvedCredential, type ResolvedLimits } from '@e2e-dev/core/lib/config/resolve';
-export type { PortAssignments, ResolvedTarget } from './targets.ts';
+export type { ResolvedTarget } from './targets.ts';
 
 export interface ResolvedConfig extends AutomationConfig {
   /** Host store every produced artifact is handed to; undefined keeps files local only. */
@@ -33,8 +34,6 @@ export interface ResolvedConfig extends AutomationConfig {
   readonly projectId: string;
   readonly configPath: string | undefined;
   readonly targets: readonly ResolvedTarget[];
-  /** The free ports the run assigned (`assignPorts`), by target name; empty until it did. */
-  readonly ports: PortAssignments;
   readonly tests: readonly string[];
   readonly toPass: Readonly<Required<PassOptions>>;
   /** The tolerance and scale a `toHaveScreenshot` call starts from: the config's `expect.toHaveScreenshot` over the defaults. */
@@ -121,7 +120,7 @@ const TOP_LEVEL_KEYS = new Set([
 ]);
 
 const APP_BELONGS_TO_TARGET =
-  "the app under test is declared on its target: targets: [{ engine: web(), app: { url } }] for a browser, targets: [{ engine: mobile({ platform }), app: { bundleId } }] for a device";
+  "the engine takes the app under test: targets: [{ engine: web({ app: { url } }) }] for a browser, targets: [{ engine: mobile({ platform, app: { bundleId } }) }] for a device";
 
 /** Keys this runner used to accept, each mapped to what replaces it. */
 const REMOVED_TOP_LEVEL_KEYS: ReadonlyMap<string, string> = new Map([
@@ -140,8 +139,8 @@ const FOREIGN_TOP_LEVEL_KEYS: Readonly<Record<string, string>> = {
   url: APP_BELONGS_TO_TARGET,
   baseURL: APP_BELONGS_TO_TARGET,
   baseUrl: APP_BELONGS_TO_TARGET,
-  webServer: 'the runner starts the app from the target: targets: [{ engine: web(), app: { url, command: { executable, args } } }]',
-  use: "browser options are engine options (engine: web({ ... })), and the app under test is the target's app: { url }",
+  webServer: "the runner starts the app as a service: services: { frontend: server({ executable, args: ({ port }) => [...] }) }, targets: [{ engine: web({ app: { service: 'frontend' } }) }]",
+  use: 'browser options are engine options, and so is the app under test: engine: web({ app: { url }, ... })',
   projects: 'one target per browser or device: targets: [{ engine }]',
   agent: 'agents are named: agents: { default: <what agent held> }; e2e run --agent <name> runs with another',
   screen: 'the test-id attribute is an engine option: engine: web({ testIdAttribute })',
@@ -153,12 +152,7 @@ function unknownTopLevelKeyHint(key: string): string {
   return foreign === undefined ? didYouMean(key, [...TOP_LEVEL_KEYS]) : `; ${foreign}`;
 }
 
-/**
- * Resolves a raw config object plus environment into an immutable resolved
- * config, without the run's ports: a free port reads 0, as declared, which
- * is what identities and the digest key on. `assignPorts` puts a run's
- * ports in.
- */
+/** Resolves a raw config object plus environment into an immutable resolved config. */
 export function resolveProjectConfig(raw: ProjectConfig, options: ConfigOptions): ResolvedConfig {
   const env = options.env ?? process.env;
   return resolveConfig(withProjectSecrets(raw, env), options);
@@ -177,6 +171,8 @@ function resolveConfig(raw: ProjectConfig, options: ConfigOptions): ResolvedConf
   const cli = options.cli ?? {};
   const ci = isCiMode(env);
 
+  // Register raw engine redactions before validation so config errors never echo credentials such as basicAuth.password.
+  registerEngineRedactions(configEngines(raw));
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
     throw new ConfigurationError('INVALID_CONFIG', 'config must be an object');
   }
@@ -196,7 +192,7 @@ function resolveConfig(raw: ProjectConfig, options: ConfigOptions): ResolvedConf
   const recordings = runRecordings(raw, cli);
   const fullyParallel = optionalBoolean(raw.fullyParallel, 'fullyParallel');
   const failOnAppError = optionalBoolean(raw.failOnAppError, 'failOnAppError');
-  const targets = resolveTargets(raw.targets, options.projectRoot, (target, where) => {
+  const targets = resolveTargets(raw.targets, (target, where) => {
     // Read before the flag is consulted, so a broken value fails with or without it.
     const own = optionalBoolean(target.fullyParallel, `${where} fullyParallel`);
     return {
@@ -241,20 +237,20 @@ function resolveConfig(raw: ProjectConfig, options: ConfigOptions): ResolvedConf
   const artifactStore = resolveArtifactStore(raw);
 
   const projectId = resolveProjectId(raw.projectId, options.projectRoot);
-  const { credentials, secrets, allSecrets } = resolveSecrets(raw, env, basicAuthPasswords(targets));
-  checkBasicAuthSecrets(targets, secrets, credentials);
+  const { credentials, secrets, allSecrets } = resolveSecrets(raw, env);
   const { agents, agentNames, agent } = resolveAgents(raw.agents, cli.agents);
   const limits = runLimits(agents.values());
   const { cache, source: cacheSource } = resolveCacheConfig(raw.cache, ci, options.projectRoot, cli, env);
   const output = resolveOutput(raw.output, cli.output, options.projectRoot, cache.dir, cacheSource, tests);
 
+  // Seed the resolved config's static redaction ledger with every target's engine redactions so runner and worker test IDs agree.
+  registerEngineRedactions(targets.map((target) => target.engine), allSecrets);
   const resolved: ResolvedConfig = {
     projectId,
     projectRoot: options.projectRoot,
     configPath: options.configPath,
     ci,
     targets,
-    ports: {},
     tests,
     timeout,
     launchTimeout,
@@ -283,16 +279,6 @@ function resolveConfig(raw: ProjectConfig, options: ConfigOptions): ResolvedConf
     configDigest: computeConfigDigest(raw, projectId, targets),
   };
   return resolved;
-}
-
-/**
- * The config on the free ports the run assigned: each target's app resolved
- * again on its port. Pure, so the runner and each worker reach the same URLs
- * from the same config and ports; the digest and the identities stand,
- * because the ports never enter them.
- */
-export function assignPorts<Config extends ResolvedConfig>(config: Config, ports: PortAssignments): Config {
-  return { ...config, targets: bindTargets(config.targets, config.projectRoot, ports), ports };
 }
 
 /** The directories under the output a run clears or owns, which nothing else may live in. */
@@ -640,13 +626,12 @@ function computeConfigDigest(
   // a target, decides which worker runs a test, never what the test does.
   // A test filter decides what runs before any worker starts and never
   // changes what a test does, so adding one leaves the replays valid, like
-  // a reporter. A service is a dependency the app uses at runtime, so it
-  // isn't included in the digest either, nor is a target's `needs`, which
-  // only decides which services start. `telemetry` decides only what the
-  // CLI sends about the run.
+  // a reporter. Services digest in declaration order by name, whether they
+  // start on their own, their `needs`, and for a `server()` how it spawns,
+  // with env values reduced to their names: a target opening another server is
+  // another app. `telemetry` decides only what the CLI sends about the run.
   // `targets` digest by declaration below and never enter the clone: an
-  // engine handle holds live functions, and `app.basicAuth` may hold a
-  // `secrets.get()` handle, which refuses to serialize.
+  // engine handle holds live functions.
   const {
     expect: matchers,
     failOnSkippedFailure: _failOnSkippedFailure,
@@ -701,7 +686,25 @@ function computeConfigDigest(
   }
   // Targets enter as resolved: see `digestTargets`.
   sanitized['targets'] = digestTargets(targets);
+  const services = digestServices(raw.services);
+  if (services !== undefined) sanitized['services'] = services;
   return canonicalDigest(sanitized);
+}
+
+/** The services as the digest records them, keeping declaration order; undefined when there are none to record. */
+function digestServices(services: unknown): unknown {
+  if (!isRecord(services)) return undefined;
+  const entries = Object.entries(services).flatMap(([name, service]) => {
+    if (!isRecord(service)) return [];
+    const server = serverSpec(service);
+    const needs = isRecord(service['needs']) ? Object.keys(service['needs']).toSorted() : [];
+    return [[name, {
+      autoStart: service['autoStart'] !== false,
+      ...(needs.length === 0 ? {} : { needs }),
+      ...(server === undefined ? {} : { server: digestServer(server) }),
+    }] as const];
+  });
+  return entries.length === 0 ? undefined : entries;
 }
 
 /**

@@ -23,7 +23,7 @@
  *
  * The origin is relative to the app (`appLocation`): a location on the app's
  * own origin is kept as its path, so a recording made against one deployment
- * of the app replays on another that shares its `app.identity`, while a
+ * of the app replays on another that shares its explicit identity, while a
  * screen on any other origin keeps its origin and is another route.
  *
  * Two routes are the same screen only when they read alike. A literal that

@@ -103,7 +103,7 @@ async function waitForProxy(baseUrl: string, signal: AbortSignal): Promise<void>
  * agent-device behind `agent-device proxy`, with a bearer token minted per
  * lease, so the runner needs no adb of its own. The sandbox refuses public
  * traffic: the lease's daemon is a loopback tunnel on the runner's machine
- * that adds E2B's traffic access token. A target's `app.appPath` (an `.apk`)
+ * that adds E2B's traffic access token. An engine's `app.appPath` (an `.apk`)
  * is installed through that daemon. Sandboxes are tagged
  * with the run, target, and slot, killed at release, and killed by E2B after
  * `timeoutMs` if the run died first.

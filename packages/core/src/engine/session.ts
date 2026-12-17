@@ -24,6 +24,7 @@ import {
 } from '../internal/errors.ts';
 import { baseMediaType, writeBlob } from '../internal/blob.ts';
 import { requireKey } from '../internal/keys.ts';
+import { isFileBase, normalizeBaseUrl, type NormalizedBaseUrl } from '../internal/urls.ts';
 import { pollDelay, sleep, withAbort } from '../internal/time.ts';
 import { pixelsProvenMasked, registerProviderKeys } from '../run/secrecy.ts';
 import { screenPixels } from './screen-pixels.ts';
@@ -94,15 +95,12 @@ export interface HandleSessionOpenOptions {
   readonly overrides?: object;
   /** See `EngineLaunchOptions.id`. */
   readonly id?: string;
-  readonly basicAuth?: { readonly username: string; readonly password: string };
   readonly signal: AbortSignal;
 }
 
 /**
- * One session and the handle under it. `session` exists before the handle
- * does, so what must be in its ledger before the engine sees anything (basic
- * auth credentials) is registered first; `open` then launches the handle on a
- * runtime with the session's routes as its callbacks.
+ * Routes are in place before the runtime launches the handle, so events
+ * emitted while it opens reach the same session as later ones.
  */
 export interface HandleSession {
   readonly session: TargetSession;
@@ -546,7 +544,7 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
   /** Hands one screen to the trace; a sink that throws never fails what the session was doing. */
   const traced = options.traced === true;
   const showScreen = (observation: Observation): void => {
-    if (!traced) return;
+    if (!traced || observation.withheld !== undefined) return;
     try {
       screenSink?.(observation);
     } catch {
@@ -590,7 +588,7 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
   };
 
   const pushScreen = (snapshot: EngineSnapshot): void => {
-    if (screenSink === undefined || !isEngineSnapshot(snapshot) || snapshot.treeUnavailable === true) return;
+    if (screenSink === undefined || !isEngineSnapshot(snapshot) || snapshot.withheld !== undefined || snapshot.treeUnavailable === true) return;
     screenRevision += 1;
     const minted = `${SCREEN_REVISION_PREFIX}${screenRevision}`;
     showScreen({
@@ -686,6 +684,9 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
   const restoreState = (state: EngineStorageData, operation: SessionCall): Promise<void> => storageSetRaw(operation, state);
 
   const session: TargetSession = {
+    get baseUrl() { return declared.baseUrl; },
+    get allowPixels() { return declared.allowPixels; },
+    get hasObserve() { return declared.hasObserve; },
     get verbs() {
       return declared.verbs;
     },
@@ -745,6 +746,7 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
         root: { ...snapshot.root.ref, revision: minted },
         revision: minted,
         capturedAt: new Date().toISOString(),
+        ...(snapshot.withheld === undefined ? {} : { withheld: snapshot.withheld }),
         ...(snapshot.location === undefined ? {} : { location: snapshot.location }),
         ...(tabs === undefined ? {} : { tabs }),
         viewport: snapshot.viewport,
@@ -754,6 +756,9 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
         },
       };
       if (snapshot.treeUnavailable === true) {
+        if (snapshot.withheld !== undefined) {
+          throw new ConfigurationError('POLICY_DENIED', snapshot.withheld);
+        }
         if (observeOptions?.pixelFallback !== true || snapshot.pixels === undefined) {
           throw new TestError('UNSUPPORTED_CAPABILITY', 'unavailable semantics require permitted fallback pixels');
         }
@@ -929,7 +934,6 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
         opened = await runtime.launch({
           ...(openOptions.overrides === undefined ? {} : { overrides: openOptions.overrides }),
           ...(openOptions.id === undefined ? {} : { id: openOptions.id }),
-          ...(openOptions.basicAuth === undefined ? {} : { basicAuth: openOptions.basicAuth }),
           ...(traced ? { traced: true } : {}),
           ...(options.onTiming === undefined ? {} : { onTiming: options.onTiming }),
           onEvent: route,
@@ -959,7 +963,7 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
       if (problem !== undefined) {
         throw new EngineError('ENGINE_FAILURE', `engine ${engine.name} opened a handle that ${problem}`, { retryable: false });
       }
-      declared = declaredOf(opening);
+      declared = declaredOf(opening, engine.name);
       await readFacts(openOptions.signal);
       if (ended) {
         throw new EngineError('INVALID_STATE', `the session on target "${targetName}" closed while its handle was opening`, { retryable: false });
@@ -970,6 +974,9 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
 
 /** What a handle declared, as the session reads it on every call. */
 interface Declared {
+  readonly baseUrl: NormalizedBaseUrl | undefined;
+  readonly allowPixels: boolean;
+  readonly hasObserve: boolean;
   readonly verbs: ReadonlySet<GrammarVerb>;
   readonly actions: ReadonlySet<LocatorActionKind>;
   readonly pointerActions: ReadonlySet<PointerActionKind>;
@@ -978,10 +985,28 @@ interface Declared {
 }
 
 /** What a session declares before its handle opens: nothing. */
-const NOTHING_DECLARED: Declared = { verbs: new Set(), actions: new Set(), pointerActions: new Set(), video: false };
+const NOTHING_DECLARED: Declared = { baseUrl: undefined, allowPixels: false, hasObserve: false, verbs: new Set(), actions: new Set(), pointerActions: new Set(), video: false };
 
-function declaredOf(handle: EngineSessionHandle): Declared {
+function declaredOf(handle: EngineSessionHandle, engineName: string): Declared {
+  const { baseUrl, allowPixels } = handle;
+  if (baseUrl !== undefined && (typeof baseUrl !== 'string' || baseUrl.trim() === '')) {
+    throw new EngineError('ENGINE_FAILURE', `engine ${engineName} opened a handle whose baseUrl is not a non-empty string`, { retryable: false });
+  }
+  if (allowPixels !== undefined && typeof allowPixels !== 'boolean') {
+    throw new EngineError('ENGINE_FAILURE', `engine ${engineName} opened a handle whose allowPixels is not a boolean`, { retryable: false });
+  }
+  let base: NormalizedBaseUrl | undefined;
+  if (baseUrl !== undefined) {
+    try {
+      base = normalizeBaseUrl(baseUrl);
+    } catch (cause) {
+      throw new ConfigurationError('INVALID_APP_URL', `engine ${engineName} opened a handle with an invalid baseUrl: ${errorMessage(cause)}`, { cause });
+    }
+  }
   return {
+    baseUrl: base,
+    allowPixels: allowPixels !== false && (base === undefined || !isFileBase(base)),
+    hasObserve: typeof handle.observe === 'function',
     verbs: declaredVerbs(handle),
     actions: new Set(handle.actions?.kinds ?? []),
     pointerActions: new Set(handle.pointerActions?.kinds ?? []),

@@ -41,18 +41,18 @@ describe('web({ connect })', () => {
 
   it('rejects creation-time credentials, headers, user agent, locale, and time zone with persistent recovery', () => {
     const connect = { cdpEndpoint: () => 'ws://localhost:0', reconnectEndpoint: () => 'ws://localhost:0' };
-    expect(() => web({ connect, headers: { 'x-preview': 'synthetic' } })).toThrow(/persistent context/);
-    expect(() => web({ connect }).validate!({ url: 'https://app.test', basicAuth: { username: 'user', password: 'synthetic' } }, {}))
+    expect(() => web({ app: { url: 'https://app.example' }, connect, headers: { 'x-preview': 'synthetic' } })).toThrow(/persistent context/);
+    expect(() => web({ app: { url: 'https://app.test', basicAuth: { username: 'user', password: 'synthetic' } }, connect }))
       .toThrow(/persistent context; app.basicAuth requires/);
-    expect(() => web({ connect, userAgent: 'synthetic playwright' })).toThrow(/persistent context/);
-    expect(() => web({ connect, locale: 'de-DE' })).toThrow(/persistent context; locale requires/);
-    expect(() => web({ connect, timezoneId: 'Europe/Berlin' })).toThrow(/persistent context; timezoneId requires/);
-    expect(() => web({ connect, deviceScaleFactor: 2 })).toThrow(/persistent context; deviceScaleFactor requires/);
+    expect(() => web({ app: { url: 'https://app.example' }, connect, userAgent: 'synthetic playwright' })).toThrow(/persistent context/);
+    expect(() => web({ app: { url: 'https://app.example' }, connect, locale: 'de-DE' })).toThrow(/persistent context; locale requires/);
+    expect(() => web({ app: { url: 'https://app.example' }, connect, timezoneId: 'Europe/Berlin' })).toThrow(/persistent context; timezoneId requires/);
+    expect(() => web({ app: { url: 'https://app.example' }, connect, deviceScaleFactor: 2 })).toThrow(/persistent context; deviceScaleFactor requires/);
   });
 
   it('rejects connect with a non-chromium browser as INVALID_CONFIG', () => {
     for (const browser of ['firefox', 'webkit'] as const) {
-      expect(() => web({ browser, connect: { cdpEndpoint: () => 'ws://x' } })).toThrowError(
+      expect(() => web({ app: { url: 'https://app.example' }, browser, connect: { cdpEndpoint: () => 'ws://x' } })).toThrowError(
         /chromium-only/,
       );
     }
@@ -62,7 +62,7 @@ describe('web({ connect })', () => {
     const refused = (message: RegExp) => expect.objectContaining({ code: 'INVALID_CONFIG', message: expect.stringMatching(message) });
     const resolver = () => 'ws://localhost:0';
     const url = 'ws://host/devtools/browser/session-token';
-    const connect = (value: unknown) => () => web({ connect: value as WebConnectOptions });
+    const connect = (value: unknown) => () => web({ app: { url: 'https://app.example' }, connect: value as WebConnectOptions });
     // reconnectEndpoint alone used to pass load and fail every attempt with "resolve is not a function".
     expect(connect({ reconnectEndpoint: resolver })).toThrow(refused(/requires cdpEndpoint.*reconnectEndpoint only reconnects/));
     expect(connect({})).toThrow(refused(/requires cdpEndpoint, the resolver that provisions the browser/));

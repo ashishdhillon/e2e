@@ -1,4 +1,6 @@
 import { ConfigurationError, E2EError, InfrastructureError, TestError, withHint, type SerializedError } from '@e2e-dev/core/lib/internal/errors';
+import { validateEngineOverrides } from '@e2e-dev/core/lib/engine/results';
+import type { TargetSession } from '@e2e-dev/core/lib/engine/surface';
 import { isRecord } from '@e2e-dev/core/lib/internal/objects';
 import { rejectUnknownOptions } from '@e2e-dev/core/lib/internal/options';
 import { launchSession, type AutomationSession } from '@e2e-dev/core/lib/run/automation-session';
@@ -6,11 +8,13 @@ import type { ClientEnvironment } from '@e2e-dev/core/lib/run/client';
 import { checkContextName, checkOverrides, checkSignal, checkStorage } from '@e2e-dev/core/lib/run/context-options';
 import type { EngineHost, RestoredState } from '@e2e-dev/core/lib/run/engine-host';
 import { throwClosingErrors } from '@e2e-dev/core/lib/run/host-lifecycle';
+import { redactOpeningError } from '@e2e-dev/core/lib/run/redact-opening';
 import { processSecrets } from '@e2e-dev/core/lib/run/secrecy';
 import type { ReserveHost } from '@e2e-dev/core/lib/run/reservations';
 import { startHost, type StandaloneHost } from '@e2e-dev/core/lib/run/standalone';
 import { restoredStorage } from '@e2e-dev/core/lib/run/storage-blob';
 import type { ResolvedConfig } from '../config/project.ts';
+import { targetServiceNames } from '../config/resolve-run.ts';
 import type { LaunchFixture, TestContext } from '../types/context.ts';
 import type { ContextRecordings } from './context-recordings.ts';
 import type { AttemptGuestSessions, GuestName } from './guests.ts';
@@ -23,11 +27,13 @@ interface Hosting {
   readonly reserveHost?: ReserveHost | undefined;
   readonly guests: AttemptGuestSessions;
   readonly sessions?: readonly string[];
-  restore?(session: string): Promise<RestoredState>;
+  restore?(session: string, guestSession: TargetSession): Promise<RestoredState>;
   readonly recordings: ContextRecordings | undefined;
   readonly engine: EngineHost;
   /** Whether the test fails on the app's uncaught errors, so a client whose session reports none is refused. */
   readonly failOnAppError: boolean;
+  /** The started services visible to a destination target, for cross-target `launch({ target })`. */
+  readonly servicesForTarget?: ((targetName: string) => Readonly<Record<string, unknown>>) | undefined;
   onLaunchCleanup(error: SerializedError): void;
   notice?(message: string): void;
 }
@@ -47,8 +53,23 @@ function checkOptions(input: unknown, environment: ClientEnvironment, hosting: H
   const shared = requested === undefined || requested === environment.target.name;
   const destination = shared ? undefined : hosting.config.targets.find((item) => item.name === requested);
   if (!shared && !destination) throw new ConfigurationError('UNKNOWN_TARGET', `launch() needs a configured target name, got ${JSON.stringify(requested)}`);
-  if (destination?.app.command !== undefined) {
-    throw new ConfigurationError('UNSUPPORTED_CAPABILITY', `launch() cannot start app.command on another target "${destination.name}": start the app separately`);
+  const destinationServices = destination === undefined
+    ? (environment.services ?? {})
+    : (hosting.servicesForTarget?.(destination.name) ?? environment.services ?? {});
+  const unstarted = destination === undefined ? undefined : targetServiceNames(destination).find((service) => destinationServices[service] === undefined);
+  if (destination !== undefined && unstarted !== undefined) {
+    throw new ConfigurationError(
+      'UNSUPPORTED_CAPABILITY',
+      `launch() cannot open target "${destination.name}": it needs service "${unstarted}", which this run didn't start. Select that target in the run too, or drop autoStart: false from the service`,
+    );
+  }
+  const effectiveTarget = destination ?? environment.target;
+  if (overrides !== undefined) {
+    try {
+      validateEngineOverrides(effectiveTarget.engine, overrides);
+    } catch (cause) {
+      throw redactOpeningError(cause);
+    }
   }
   if (session !== undefined) {
     if (storage !== undefined) throw new TestError('INVALID_ARGUMENT', 'launch() takes either storage or session, never both');
@@ -130,10 +151,18 @@ async function openClient(
     throwClosingErrors(remaining, `closing context "${name}"`, `context "${name}": `);
   };
   try {
-    const state = storage !== undefined ? restoredStorage('launch()', storage, target) : session === undefined ? undefined : await hosting.restore!(session);
+    const state =
+      storage !== undefined
+        ? restoredStorage('launch()', storage, target)
+        : session === undefined
+          ? undefined
+          : (guestSession: TargetSession) => hosting.restore!(session, guestSession);
+    const clientServices = destination === undefined
+      ? (environment.services ?? {})
+      : (hosting.servicesForTarget?.(destination.name) ?? environment.services ?? {});
     if (destination) {
       dedicated = await startHost({
-        config, target, headed: hosting.headed, signal: interrupt,
+        config, target, headed: hosting.headed, signal: interrupt, services: clientServices,
         reserveHost: hosting.reserveHost, startupSignal: signal, overrides,
         notice: (_target, message) => notice(message), onStartupCleanup: onCleanup,
       });
@@ -141,13 +170,13 @@ async function openClient(
     const engine = dedicated?.engine ?? hosting.engine;
     opened = await launchSession({
       config, target, engine, runId,
-      signal: interrupt, services: environment.services ?? {}, holdSecrets: hosting.guests.holdSecrets, onLaunchCleanup: onCleanup,
+      signal: interrupt, services: clientServices, holdSecrets: hosting.guests.holdSecrets, onLaunchCleanup: onCleanup,
       onEvent: (event) => { if (event.type === 'notice') notice(event.message); },
     }, {
       signal, parentBudget: environment.budget, overrides, onSessionOpen, state,
       test: environment.attempt, ...guest.report,
       agent: environment.agent, agentContext: environment.agentContext, models: environment.models,
-      createCache: () => hosting.recordings?.cache(name, target, overrides),
+      createCache: (guestSession) => hosting.recordings?.cache(name, target, overrides, guestSession.baseUrl),
       ...(hosting.guests.recordsVideo ? { video: 'best-effort' as const } : {}),
       cancelsOnClose: {
         closed: () => new E2EError('infrastructure', 'CANCELLED', `context "${name}" is closed`),

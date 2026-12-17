@@ -5,7 +5,7 @@
 
 import { randomUUID } from 'node:crypto';
 import { EngineError, raceAbort, revocableHandle, type EngineDisposeOptions, type EngineLaunchOptions, type EngineStartOptions, type EngineRuntime } from '@e2e-dev/core/engine';
-import { mobileApp, type MobileAppDeclaration } from './app.ts';
+import type { MobileAppDeclaration } from './app.ts';
 import { deviceKey, reservationId, type MobileResource } from './bindings.ts';
 import type { MobileExtension } from './engine.ts';
 import { deviceHolder } from './errors.ts';
@@ -17,6 +17,7 @@ import { AgentDeviceSurface, type SurfaceSettings } from './surface.ts';
 /** What every worker of one `mobile()` engine shares: its options, client factory, pool, and the surfaces with a handle open. */
 export interface MobileRuntime<Platform extends MobilePlatform = MobilePlatform> {
   readonly options: MobileOptions<Platform>;
+  readonly app: MobileAppDeclaration;
   readonly createClient: ClientFactory;
   readonly pool: DevicePool;
   readonly settings: SurfaceSettings;
@@ -87,7 +88,7 @@ async function startOnFreeDevice(
  * gives back what it took.
  */
 export async function startWorker(runtime: MobileRuntime, options: EngineStartOptions<MobileResource>): Promise<EngineRuntime<MobileExtension>> {
-  const app = mobileApp(options.app.declared);
+  const { app } = runtime;
   const { signal, projectRoot, resource, getReservedResources } = options;
   const notice = (message: string): void => options.onEvent({ type: 'notice', message });
   // A provider's lease brings its own daemon.

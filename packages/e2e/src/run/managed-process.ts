@@ -1,4 +1,4 @@
-/** Spawned-process management for the app commands targets declare. */
+/** Spawned-process management for `server()` services. */
 
 import { spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
@@ -8,11 +8,12 @@ import type { Readiness, SpawnedCommand } from '../config/command.ts';
 import { InfrastructureError } from '@e2e-dev/core/lib/internal/errors';
 import { SecretLedger, StreamRedactor, type SecretList } from '@e2e-dev/core/lib/internal/redact';
 import { sleep } from '@e2e-dev/core/lib/internal/time';
+import { printableUrl } from '@e2e-dev/core/lib/internal/urls';
 import { processSecrets, processSecretsBeside } from '@e2e-dev/core/lib/run/secrecy';
 
 const INHERITED_ENV = ['PATH', 'HOME', 'TMPDIR', 'TMP', 'TEMP', 'SystemRoot', 'COMSPEC'] as const;
 
-/** How long an app command gets to become ready, and its `env` function gets to return, when `startupTimeout` isn't set. */
+/** How long a server gets to become ready, and its `env` function gets to return, when `startupTimeout` isn't set. */
 export const DEFAULT_STARTUP_TIMEOUT_MS = 60_000;
 /** Readiness polling starts fast and backs off; a booting server answers late, not on a schedule. */
 const READY_POLL_MIN_MS = 25;
@@ -208,27 +209,27 @@ export class ManagedProcess {
    * rather than letting the old server pass as the new command's readiness.
    * The probe spends from the same `startupTimeout` budget as the wait.
    */
-  async start(signal?: AbortSignal): Promise<void> {
+  async start(signal?: AbortSignal, force?: AbortSignal): Promise<void> {
     // A function, not a narrowed local: the signal flips while `launch` awaits.
     const aborted = (): boolean => signal?.aborted === true;
     if (aborted()) return;
     const startedAt = Date.now();
-    const url = 'readyUrl' in this.readiness ? this.readiness.readyUrl : undefined;
-    this.hooks.starting?.(this.label, url);
-    await this.launch(signal);
-    if (!aborted()) this.hooks.ready?.(this.label, url, Date.now() - startedAt, this.reusedExisting);
+    const displayUrl = 'readyUrl' in this.readiness ? printableUrl(this.readiness.readyUrl) : undefined;
+    this.hooks.starting?.(this.label, displayUrl);
+    await this.launch(signal, force);
+    if (!aborted()) this.hooks.ready?.(this.label, displayUrl, Date.now() - startedAt, this.reusedExisting);
   }
 
   /** The preflight probe, the spawn, and the readiness wait behind `start`. */
-  private async launch(signal?: AbortSignal): Promise<void> {
+  private async launch(signal?: AbortSignal, force?: AbortSignal): Promise<void> {
     // A function, not a narrowed local: the signal flips while the loop awaits.
     const aborted = (): boolean => signal?.aborted === true;
     if (aborted()) return;
-    // Without a URL to probe, the process exiting 0 is the readiness event.
     const readyUrl = 'readyUrl' in this.readiness ? this.readiness.readyUrl : undefined;
+    const displayUrl = readyUrl === undefined ? undefined : printableUrl(readyUrl);
     const startupTimeout = this.command.startupTimeout ?? DEFAULT_STARTUP_TIMEOUT_MS;
     const deadline = Date.now() + startupTimeout;
-    if (readyUrl !== undefined) {
+    if (readyUrl !== undefined && displayUrl !== undefined) {
       const reuse = this.command.reuseExisting === true && this.hooks.ci !== true;
       if (this.command.reuseExisting === true && !reuse) {
         this.hooks.notice?.(`${this.label}: reuseExisting is ignored in CI, starting the command`);
@@ -236,12 +237,12 @@ export class ManagedProcess {
       if (await answers(readyUrl, Math.min(READY_PROBE_TIMEOUT_MS, startupTimeout), signal)) {
         if (reuse) {
           this.reusedExisting = true;
-          this.hooks.notice?.(`${this.label}: reusing the process already serving ${readyUrl}`);
+          this.hooks.notice?.(`${this.label}: reusing the process already serving ${displayUrl}`);
           return;
         }
         throw new InfrastructureError(
           'APP_ALREADY_RUNNING',
-          `${readyUrl} already answered before ${this.label} started; ${
+          `${displayUrl} already answered before ${this.label} started; ${
             this.hooks.ci === true
               ? 'stop that process (reuseExisting is ignored in CI)'
               : 'stop that process or set reuseExisting: true'
@@ -297,7 +298,7 @@ export class ManagedProcess {
     let pollMs = READY_POLL_MIN_MS;
     for (;;) {
       if (aborted()) {
-        await this.stop();
+        await this.stop(force);
         return;
       }
       if (spawnError !== undefined) {
@@ -316,17 +317,17 @@ export class ManagedProcess {
       }
       const remaining = deadline - Date.now();
       if (remaining <= 0) {
-        await this.stop();
+        await this.stop(force);
         throw this.unreachable(
-          readyUrl === undefined
+          displayUrl === undefined
             ? `${this.label} did not exit within ${startupTimeout} ms`
-            : `${this.label} was not reachable at ${readyUrl} within ${startupTimeout} ms`,
+            : `${this.label} was not reachable at ${displayUrl} within ${startupTimeout} ms`,
           logOffset,
         );
       }
       if (!noticed && remaining <= half) {
         noticed = true;
-        const waitingFor = readyUrl === undefined ? 'waiting for it to exit' : `waiting for ${readyUrl}`;
+        const waitingFor = displayUrl === undefined ? 'waiting for it to exit' : `waiting for ${displayUrl}`;
         const log = this.command.log === undefined ? '' : `; log: ${this.logDisplayPath()}`;
         this.hooks.notice?.(
           `${this.label} still starting after ${Math.round((startupTimeout - remaining) / 1000)}s: ${waitingFor}${log}`,
@@ -335,10 +336,7 @@ export class ManagedProcess {
       // Until the notice is out, neither a probe nor a sleep runs past the
       // half mark, so it lands on time instead of after a 2 s probe.
       const untilHalf = noticed ? Number.POSITIVE_INFINITY : Math.max(READY_POLL_MIN_MS, remaining - half);
-      if (
-        readyUrl !== undefined &&
-        (await answers(readyUrl, Math.min(READY_PROBE_TIMEOUT_MS, remaining, untilHalf), signal))
-      ) {
+      if (readyUrl !== undefined && (await answers(readyUrl, Math.min(READY_PROBE_TIMEOUT_MS, remaining, untilHalf), signal))) {
         if (exit !== undefined || aborted()) continue;
         this.watching = true;
         return;
@@ -452,15 +450,19 @@ export class ManagedProcess {
     }
   }
 
-  /** Gracefully terminates the whole process group, then force-kills. A reused process was never ours to stop. */
-  async stop(): Promise<void> {
+  /**
+   * Gracefully terminates the whole process group, then force-kills it after
+   * `shutdownTimeout`, or as soon as `force` aborts. A reused process was
+   * never ours to stop.
+   */
+  async stop(force?: AbortSignal): Promise<void> {
     if (this.reusedExisting) return;
     if (this.stopping !== undefined) return this.stopping;
     this.watching = false;
     const child = this.child;
     this.child = null;
     if (child === null) return;
-    const stopped = this.terminate(child);
+    const stopped = this.terminate(child, force);
     this.stopping = stopped;
     stopping.add(stopped);
     try {
@@ -471,8 +473,8 @@ export class ManagedProcess {
     }
   }
 
-  /** Sends SIGTERM to the process group behind `child`, then SIGKILL once `shutdownTimeout` passes. */
-  private async terminate(child: ChildProcess): Promise<void> {
+  /** Sends SIGTERM to the process group behind `child`, then SIGKILL once `shutdownTimeout` passes or `force` aborts. */
+  private async terminate(child: ChildProcess, force?: AbortSignal): Promise<void> {
     const shutdownTimeout = this.command.shutdownTimeout ?? 10_000;
     signalProcessGroup(child, 'SIGTERM');
     const exited = child.exitCode !== null || child.signalCode !== null
@@ -485,6 +487,11 @@ export class ManagedProcess {
       () => 'timeout' as const,
       () => 'exited' as const,
     );
+    const forced = new Promise<'timeout'>((resolve) => {
+      if (force === undefined) return;
+      if (force.aborted) resolve('timeout');
+      else force.addEventListener('abort', () => resolve('timeout'), { once: true, signal: timer.signal });
+    });
     const groupExited = (async () => {
       while (processGroupRunning(child)) {
         const poll = sleep(25, timer.signal);
@@ -492,7 +499,7 @@ export class ManagedProcess {
         await (child.exitCode === null && child.signalCode === null ? Promise.race([exited, poll]) : poll);
       }
     })().catch(() => undefined);
-    const winner = await Promise.race([groupExited.then(() => 'exited' as const), timedOut]);
+    const winner = await Promise.race([groupExited.then(() => 'exited' as const), timedOut, forced]);
     timer.abort();
     if (winner === 'timeout') {
       signalProcessGroup(child, 'SIGKILL');

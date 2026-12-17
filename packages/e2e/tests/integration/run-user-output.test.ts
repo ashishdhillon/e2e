@@ -336,10 +336,10 @@ test('prints and pauses', async ({ screen }) => {
 `,
     'e2e.config.ts': `import { defineTool } from 'e2e/agent';
 import { z } from 'zod';
-import { createFakeEngine, FAKE_APP } from '../../helpers/fake-engine.ts';
+import { createFakeEngine } from '../../helpers/fake-engine.ts';
 
 export default {
-  targets: [{ name: 'fake', engine: createFakeEngine({}).engine, app: FAKE_APP }],
+  targets: [{ name: 'fake', engine: createFakeEngine({}).engine }],
   agents: { default: { tools: {
     print_line: defineTool({
       inputSchema: z.object({}),

@@ -10,8 +10,7 @@ import { desktop } from '@e2e-dev/desktop';
  */
 export const target = {
   name: 'macos',
-  engine: desktop(),
-  app: { appPath: 'build/SignInForm.app' },
+  engine: desktop({ app: { appPath: 'build/SignInForm.app' } }),
 };
 
 export default {

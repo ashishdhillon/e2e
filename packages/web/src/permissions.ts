@@ -1,5 +1,5 @@
 /**
- * A web target's `app.permissions`: the browser permissions every page of an
+ * A web engine's `app.permissions`: the browser permissions every page of an
  * attempt holds, or `'all'` for every one its browser grants. The surface
  * grants them on each context the attempt opens.
  */

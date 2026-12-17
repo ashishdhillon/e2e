@@ -8,7 +8,7 @@ import { availability, HostReservations, resourceBusy, type HostAllocation, type
 import { EngineHost } from './engine-host.ts';
 import type { SessionEvent } from '../engine/session.ts';
 import { EngineResources } from './provision.ts';
-import { processSecrets } from './secrecy.ts';
+import { processSecrets, registerEngineRedactions } from './secrecy.ts';
 import type { SessionHost } from './automation-session.ts';
 
 const standalone = new HostReservations();
@@ -39,6 +39,7 @@ export interface StandaloneHost extends SessionHost {
 /** Prepare the runtime. Callers close their own sessions before releasing it. */
 export async function startHost(options: StandaloneHostOptions): Promise<StandaloneHost> {
   const { config, target } = options;
+  registerEngineRedactions([target.engine], config.allSecrets);
   const end = new AbortController();
   const signal = AbortSignal.any([options.signal, end.signal]);
   // A client can cancel startup. Once open, its signal must not interrupt the host's cleanup.
@@ -97,7 +98,7 @@ export async function startHost(options: StandaloneHostOptions): Promise<Standal
     checkCapacity(held.limit);
     const provisioning = engines.provision(target, 1, {
       runId, projectRoot: config.projectRoot, signal, headed: options.headed, notice,
-      reservedResources: held.reservedResources, overrides: options.overrides,
+      reservedResources: held.reservedResources, overrides: options.overrides, services: options.services,
     });
     const { resources, limit } = await withAbort(provisioning, signal, cancelledError).catch(async (cause: unknown) => {
       if (signal.aborted) {
@@ -119,7 +120,7 @@ export async function startHost(options: StandaloneHostOptions): Promise<Standal
     if (signal.aborted) throw cancelled();
     const resource = resources?.[0];
     engine = new EngineHost({
-      config, target, headed: options.headed, reserveHost, overrides: options.overrides,
+      config, target, headed: options.headed, reserveHost, overrides: options.overrides, services: options.services,
       ...(resource === undefined ? {} : { resource }),
       interruptSignal: signal, debug, track,
       onEvent: (event) => {

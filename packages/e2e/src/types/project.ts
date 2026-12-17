@@ -1,88 +1,10 @@
 import type { Engine } from '@e2e-dev/core/engine';
 import type {
   AgentsConfig, CacheConfig, CacheMode, CredentialConfig, PassOptions,
-  ScreenshotOptions, SecretsConfig, AppConfig,
+  ScreenshotOptions, SecretsConfig,
 } from '@e2e-dev/core/lib/types';
 import type { ArtifactsConfig } from './artifacts.ts';
 import type { ServiceNeeds } from './services.ts';
-
-/**
- * The function form of `CommandConfig.env`.
- *
- * TypeScript compares the parameters of a function type one way, so a
- * config from `defineConfig`, whose `env` reads its own services, wouldn't be
- * an `E2EConfig`. It compares a method's parameters both ways, so the
- * function is declared as a method and read back by name.
- */
-type CommandEnvFunction<Services> = {
-  env(context: { readonly services: Services }): Readonly<Record<string, string>> | Promise<Readonly<Record<string, string>>>;
-}['env'];
-
-/**
- * Configuration for an app command. `Services` is the type of `services`
- * passed to an `env` function.
- */
-export interface CommandConfig<Services = Readonly<Record<string, unknown>>> {
-  /** Resolved with `PATH`; never shell-interpreted. */
-  executable: string;
-  /** Passed verbatim; `{port}` expands to the app's port. */
-  args?: readonly string[];
-  /** Working directory, resolved from the project root. */
-  cwd?: string;
-  /**
-   * Added to the inherited set, with `{port}` expanded in values. An `env`
-   * function is called after services start and before any app commands start.
-   * The call happens one time per run in `e2e run` and `e2e explore`, and one
-   * time per session in `e2e mcp`. Targets that share the function but see
-   * different services (from `needs`) each get their own call. The function
-   * still runs when `reuseExisting` is set and a process is already running.
-   * The running process doesn't get the returned variables, and a notice is
-   * printed. The function receives the same `services` object the target's
-   * tests get. The
-   * returned variables are validated the same way as an `env` object. Targets
-   * with the same command and the same variables share one process.
-   */
-  env?: Readonly<Record<string, string>> | CommandEnvFunction<Services>;
-  /**
-   * Variables copied from the runner's environment when set: exact names, or
-   * prefixes ending in `*` (`'STRIPE_*'`). `env` wins over an inherited value.
-   * A bare `'*'` is `INVALID_CONFIG`.
-   */
-  inheritEnv?: readonly string[];
-  /** Milliseconds the `env` function gets to return, and then the ready probe gets; default 60000 each. Expiry is `APP_UNREACHABLE`. */
-  startupTimeout?: number;
-  /** Grace period before force-kill in milliseconds; default 10000. */
-  shutdownTimeout?: number;
-  /** File that receives the process's stdout and stderr, appended, resolved from the project root. Omitted discards output. */
-  log?: string;
-  /**
-   * When the readiness URL already answers before the command starts, use that
-   * process instead of spawning: nothing is started and nothing is stopped.
-   * Off by default; CI ignores it and always starts the command. A URL on a
-   * free port (port 0) can never already answer, so the two together are
-   * `INVALID_CONFIG`.
-   */
-  reuseExisting?: boolean;
-}
-
-/** A test target can start the app's server with the project's services. */
-export interface TargetApp<Services = Readonly<Record<string, unknown>>> extends AppConfig {
-  /**
-   * Process the runner starts before the first test and stops at the end of
-   * the run (a dev server, Metro for a debug build). Structured, never
-   * shell-interpreted; the child inherits only `PATH`, `HOME`, the
-   * temp-directory variables, `command.inheritEnv`, and `command.env`.
-   * `{port}` in it is the port of `url`, fixed or free. Targets declaring the
-   * same command share one process, probed at the first declaring target's
-   * `readyUrl`. A release build has no command.
-   */
-  command?: CommandConfig<Services> | undefined;
-  /**
-   * URL polled until `command` is ready (a 200-499 status); defaults to
-   * `url`, and is required without one. `{port}` in it is the port of `url`.
-   */
-  readyUrl?: string | undefined;
-}
 
 /**
  * Which attempts keep a trace or record a video, and which are kept.
@@ -114,11 +36,10 @@ export interface ExpectConfig {
 /**
  * One target: a named surface on the platform its engine drives.
  * What the target can do is what the handle its engine opens declares.
- * The app under test is the target's `app`; the engine only drives it.
- * `Services` is the type of `services` passed to an `app.command.env`
- * function.
+ * The engine factory takes the app under test, such as
+ * `web({ app: { url } })` or `web({ app: { service: 'frontend' } })`.
  */
-export interface Target<Services = Readonly<Record<string, unknown>>> {
+export interface Target {
   /**
    * Never set. The `Target` type alone declares it, so a target typed by an
    * annotation, and one spread from such a target, keep it, while a target
@@ -129,8 +50,17 @@ export interface Target<Services = Readonly<Record<string, unknown>>> {
   name?: string;
   /** The engine driving the surface: `web(...)`, `mobile(...)`, or any `Engine`. Its `platform` is the target's. */
   engine: Engine;
-  /** The app under test: what it is, where it is served, and the command that starts it. */
-  app?: TargetApp<Services>;
+  /**
+   * Stable identity of the app under test, keying replay cache and saved
+   * session entries. Defaults to the engine's app identity: the origin and
+   * base path of a fixed URL, `service:<name>` for an app a service serves,
+   * or a bundle ID. So an ephemeral per-deploy origin (a PR preview)
+   * cold-starts every entry; an explicit identity keys them by what the app
+   * is instead. Never share one identity across different apps.
+   */
+  identity?: string;
+  /** Labels the target in the report and joins the cache and session identity digest; never gates a run. Default `test`. */
+  environment?: 'test' | 'staging' | 'production';
   /**
    * Configured services the target requires, keyed by the names they have
    * in `services`, like `needs: { payments }`. A service with
@@ -170,7 +100,7 @@ export interface ProjectConfig<Services = Readonly<Record<string, unknown>>> {
   /** Stable project id, 1 through 256 characters; defaults to the root `package.json` name. */
   projectId?: string;
   /** The surfaces tests run on; required, at least one, each naming its engine. */
-  targets: readonly Target<Services>[];
+  targets: readonly Target[];
   /** Test file globs relative to the project root (`*`, `?`, and a whole `**` segment; a leading `!` excludes); default every `*.e2e.ts` under `tests/`. */
   tests?: string | readonly string[];
   /** Test attempt deadline in milliseconds; default 120000. */

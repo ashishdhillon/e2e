@@ -198,7 +198,7 @@ export async function installLeasedApp(request: DeviceRequest, lease: DeviceLeas
       signal: request.signal,
       ...(request.app === undefined ? {} : { app: request.app }),
     });
-    return { ...lease, installedApp: installedIdentity(installed, request.app, appPath, "the target's `app.bundleId`").app };
+    return { ...lease, installedApp: installedIdentity(installed, request.app, appPath, "the engine's `app.bundleId`").app };
   } finally {
     await installer.sessions.close({ signal: AbortSignal.timeout(10_000) }).catch(() => {});
   }

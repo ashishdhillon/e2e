@@ -139,7 +139,7 @@ describe('decision executor through the built CLI and real Chromium', () => {
       'import { decisionModel, textModel } from "./models.ts";',
       'export default {',
       '  tests: "decision.e2e.ts",',
-      `  targets: [{ engine: web(), app: { url: ${JSON.stringify(appUrl)} } }],`,
+      `  targets: [{ engine: web({ app: { url: ${JSON.stringify(appUrl)} } }) }],`,
       `  credentials: { admin: { username: "Ada", password: ${JSON.stringify(password)} } },`,
       '  agents: { default: { executor: decisionExecutor({ model: decisionModel, textModel }) } },',
       '};',

@@ -10,12 +10,10 @@ import { describeValue } from './validate.ts';
 import type { CacheMode, SecretProvider, SecretPurpose, CacheStore, AgentsConfig, CacheConfig, CredentialConfig, SecretsConfig } from '../types.ts';
 import { resolveAgentConfig, type ResolvedAgentConfig, type ResolvedLimits } from './agent.ts';
 import { TARGET_NAME_PATTERN } from './targets.ts';
-import { declaredBasicAuthPasswords, registerBasicAuthPasswords, type BasicAuthPassword } from './basic-auth.ts';
 import { credentialSecretName, envName, isSecretValue, secretValueProblem } from './secrets.ts';
 
 export { isCiMode } from './ci.ts';
 export type { ResolvedAgentConfig, ResolvedLimits } from './agent.ts';
-export type { ResolvedApp } from './app.ts';
 export type { ResolvedTarget } from './targets.ts';
 
 /** A named account. */
@@ -50,7 +48,7 @@ export interface ResolvedConfig {
   readonly cache: ResolvedCacheConfig;
   readonly limits: ResolvedLimits;
   readonly credentials: ReadonlyMap<string, ResolvedCredential>;
-  /** The `config.secrets` entries by name: what `secrets.get()` and `app.basicAuth` take. */
+  /** The `config.secrets` entries by name: what `secrets.get()` takes. */
   readonly secrets: ReadonlyMap<string, ResolvedSecret>;
   /**
    * Every secret the run holds, by name: the `config.secrets` entries and
@@ -239,26 +237,25 @@ interface SecretConfig {
 }
 type ResolvedSecrets = Pick<ResolvedConfig, 'credentials' | 'secrets' | 'allSecrets'>;
 
-export function resolveSecrets(raw: SecretConfig, env: NodeJS.ProcessEnv, passwords: readonly BasicAuthPassword[]): ResolvedSecrets {
-  const { values, missing, invalid } = collectSecrets(raw, env, passwords);
+export function resolveSecrets(raw: SecretConfig, env: NodeJS.ProcessEnv): ResolvedSecrets {
+  const { values, missing, invalid } = collectSecrets(raw, env);
   const problem = missing[0] ?? invalid;
   if (problem !== undefined) throw problem.cause;
   return values;
 }
 
 /** Publisher jobs can redact each available value, including passwords without usernames. */
-export function resolveAvailableSecrets(raw: SecretConfig & { readonly targets?: unknown }, env: NodeJS.ProcessEnv): ResolvedSecrets['allSecrets'] {
-  const { values, invalid } = collectSecrets(withProjectSecrets(raw, env), env, declaredBasicAuthPasswords(raw.targets));
+export function resolveAvailableSecrets(raw: SecretConfig, env: NodeJS.ProcessEnv): ResolvedSecrets['allSecrets'] {
+  const { values, invalid } = collectSecrets(withProjectSecrets(raw, env), env);
   if (invalid !== undefined) throw invalid.cause;
   return values.allSecrets;
 }
 
 /**
  * Credentials and secrets have separate namespaces. A credential password
- * also appears under its named handle in allSecrets for redaction, and so
- * does each target's plain-string basic-auth password.
+ * also appears under its named handle in allSecrets for redaction.
  */
-function collectSecrets(raw: SecretConfig, env: NodeJS.ProcessEnv, passwords: readonly BasicAuthPassword[]) {
+function collectSecrets(raw: SecretConfig, env: NodeJS.ProcessEnv) {
   const credentials = new Map<string, ResolvedCredential>();
   const secrets = new Map<string, ResolvedSecret>();
   const allSecrets = new Map<string, ResolvedSecret>();
@@ -313,7 +310,6 @@ function collectSecrets(raw: SecretConfig, env: NodeJS.ProcessEnv, passwords: re
         missing.push({ name, cause });
       }
     }
-    registerBasicAuthPasswords(allSecrets, passwords);
     return { values, missing, invalid: undefined };
   } catch (cause) {
     // A normal run still reports an earlier missing value first. Publishers

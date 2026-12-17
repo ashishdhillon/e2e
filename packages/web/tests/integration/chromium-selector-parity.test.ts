@@ -6,7 +6,7 @@
 import { chromium, type Browser, type Page } from 'playwright-core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { LocatorExpression } from '@e2e-dev/core/engine';
-import { appAt, call, openHandle, startWorker, testPage, type AnySurface, type AnyWorker, type OpenedHandle } from '../helpers/harness.ts';
+import { call, openHandle, startWorker, testPage, type AnySurface, type AnyWorker, type OpenedHandle } from '../helpers/harness.ts';
 import { querySelectorAllDeep, queryXPath } from '../../src/chromium/in-page/node-ops.ts';
 
 const op = call({ timeoutMs: 15_000 });
@@ -30,7 +30,7 @@ describe('Chromium CDP selector and role-query parity', () => {
   let pwPage: Page;
 
   beforeAll(async () => {
-    ({ worker } = await startWorker({}, { app: appAt(undefined) }));
+    ({ worker } = await startWorker({}));
     opened = await openHandle(worker);
     handle = opened.handle;
     await handle.navigate({ url: 'about:blank' }, op);

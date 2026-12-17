@@ -1,7 +1,6 @@
 import { launch, prepare } from '@e2e-dev/core';
 import { describe, expect, it } from 'vitest';
 import { defineEngine, type EngineDisposeOptions, type EngineProvisionOptions } from '@e2e-dev/core/lib/engine/index';
-import { checkTargetApp, resolveTargetApp } from '../../src/config/app.ts';
 import type { ResolvedTarget } from '../../src/config/project.ts';
 import { EngineResources } from '@e2e-dev/core/lib/run/provision';
 import { web, type BrowserProvider } from '@e2e-dev/web/engine';
@@ -18,16 +17,14 @@ function targetPreparing(workers: readonly unknown[], disposed: string[], reserv
     start: idleStart,
     provision: async () => ({ resources: workers, reservedResources, dispose: async () => void disposed.push('fake') }),
   });
-  const app = resolveTargetApp('web', checkTargetApp('web', engine, { url: 'https://app.example.com' }), '/tmp/project');
-  // The hook reads the target's name, engine, and app alone.
-  return { name: 'web', engine, app } as unknown as ResolvedTarget;
+  // The hook reads the target's name and engine alone.
+  return { name: 'web', engine } as unknown as ResolvedTarget;
 }
 
 /** A target whose engine's `provision` hands over one worker, with a disposal callback. */
 function targetDisposing(dispose: (options: EngineDisposeOptions) => Promise<void>): ResolvedTarget {
   const engine = defineEngine({ name: 'leasing', version: '1.0.0', platform: 'fake', start: idleStart, provision: async () => ({ resources: [{}], dispose }) });
-  const app = resolveTargetApp('web', checkTargetApp('web', engine, { url: 'https://app.example.com' }), '/tmp/project');
-  return { name: 'web', engine, app } as unknown as ResolvedTarget;
+  return { name: 'web', engine } as unknown as ResolvedTarget;
 }
 
 /** A hole at index 1, which `forEach` never visits and JSON writes as `null`. */
@@ -201,9 +198,8 @@ describe('EngineResources.provision', () => {
       },
       release: async () => { throw new Error('stop failed'); },
     };
-    const engine = web({ browser: provider });
-    const app = resolveTargetApp('web', checkTargetApp('web', engine, { url: 'https://app.example.com' }), '/tmp/project');
-    const target = { name: 'web', engine, app } as unknown as ResolvedTarget;
+    const engine = web({ browser: provider, app: { url: 'https://app.example.com' } });
+    const target = { name: 'web', engine } as unknown as ResolvedTarget;
     await expect(new EngineResources().provision(target, 2, { ...scope, signal: interrupt.signal })).rejects.toMatchObject({
       category: 'infrastructure',
       code: 'CANCELLED',

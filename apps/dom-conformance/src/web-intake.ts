@@ -5,7 +5,7 @@ import { chromium, type Frame } from 'playwright-core';
 import { captureDocument } from '../../../packages/web/src/observation.ts';
 import { installReaderScripts } from '../../../packages/web/src/document-scripts.ts';
 import { interceptDocumentReads } from '../../../packages/web/tests/helpers/document-reads.ts';
-import { appAt, call, openHandle, startWorker } from '../../../packages/web/tests/helpers/harness.ts';
+import { call, openHandle, startWorker } from '../../../packages/web/tests/helpers/harness.ts';
 import { Published } from '../../../packages/web/tests/helpers/published.ts';
 import { NODE_BUDGET, READ_TIMEOUT_MS, TEST_ID_ATTRIBUTE, VIEWPORT, type Intake, type RawNode } from './intake.ts';
 
@@ -33,7 +33,7 @@ export const webIntake: Intake = {
       return handle;
     });
     // Run locate through the web engine handle so exact label queries use the reader's labels instead of raw Playwright.
-    const { worker } = await startWorker({}, { app: appAt(site) }).catch(async (cause: unknown) => {
+    const { worker } = await startWorker({ app: { url: site } }).catch(async (cause: unknown) => {
       await browser.close();
       throw cause;
     });

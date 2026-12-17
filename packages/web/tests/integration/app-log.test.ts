@@ -13,7 +13,7 @@ import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { EngineEvent, EngineSnapshot } from '@e2e-dev/core/engine';
-import { appAt, driverOf, call, openHandle, startWorker } from '../helpers/harness.ts';
+import { driverOf, call, openHandle, startWorker } from '../helpers/harness.ts';
 
 const PAGE = `<!doctype html><html><body><h1>Todos</h1><script>
   console.log('ready');
@@ -82,7 +82,7 @@ describe('app log', () => {
   });
 
   it('reports console output, uncaught exceptions, and error responses, one event each', async () => {
-    const { worker } = await startWorker({}, { app: appAt(`${url}/`) });
+    const { worker } = await startWorker({ app: { url: `${url}/` } });
     try {
       const opened = await openHandle(worker);
       try {
@@ -111,7 +111,7 @@ describe('app log', () => {
   });
 
   it('tells where the page went, apart from its own navigations, the screen each action left, and the browser', async () => {
-    const { worker } = await startWorker({}, { app: appAt(`${url}/`) });
+    const { worker } = await startWorker({ app: { url: `${url}/` } });
     try {
       const opened = await openHandle(worker, { traced: true });
       const surface = opened.handle;

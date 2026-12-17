@@ -185,7 +185,7 @@ boolean, or one of the runner's own option values, never text you wrote:
 | `config_reporters`, `config_custom_reporters`, `config_artifact_store` | The built-in reporter ids (`list`, `dot`, `line`, `json`, `junit`, `markdown`, `ctrf`), how many reporter objects the config adds, and whether an artifact store is set |
 | `config_filters` | How many test filters the config declares |
 | `config_trace_modes`, `config_video_modes` | The distinct recording modes across targets (`off`, `on`, `retain-on-failure`, `on-first-retry`, `on-all-retries`) |
-| `config_app_commands`, `config_environments` | How many targets start an app command, and the distinct app environments (`test`, `staging`, `production`) |
+| `config_services`, `config_servers`, `config_environments` | How many services the config declares and how many of them are `server()` processes, and the distinct app environments (`test`, `staging`, `production`) |
 
 On `e2e explore` and `explore()` only, counts of what the exploration was given and found:
 

@@ -1,4 +1,4 @@
-import type { E2EConfig } from 'e2e';
+import { server, type E2EConfig } from 'e2e';
 import { web } from '@e2e-dev/web';
 import { gateway } from 'ai';
 
@@ -30,14 +30,13 @@ if (process.env.E2E_DEVTOOLS !== undefined && process.env.E2E_DEVTOOLS !== '') {
 export default {
   projectId: 'dev.e2e.testbed-agent',
   tests: 'tests-scratch/**/*.e2e.ts',
+  services: {
+    app: server({ executable: 'node', args: ['app/server.mjs'], env: { PORT: '4278' }, port: 4278 }),
+  },
   targets: [
     {
       name: 'web',
-      engine: web(),
-      app: {
-        url: 'http://127.0.0.1:4278',
-        command: { executable: 'node', args: ['app/server.mjs'], env: { PORT: '4278' } },
-      },
+      engine: web({ app: { service: 'app' } }),
     },
   ],
   // Every agent step includes model round trips, so the deterministic

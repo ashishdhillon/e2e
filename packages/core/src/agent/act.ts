@@ -18,7 +18,6 @@
  */
 
 import type { ToolExecutionOptions } from 'ai';
-import { isFileApp } from '../config/app.ts';
 import { diagnosticCall } from '../engine/surface.ts';
 import { plainToolOutput } from '../cache/tool-call.ts';
 import { executorRedactors } from './redaction.ts';
@@ -252,7 +251,7 @@ class ActDispatch {
       },
       observation: {
         // A file app's pixels can show a frame of another local file, which no tree lists and no rule can place.
-        pixelsAllowed: spec.vision !== false && !isFileApp(runtime.app),
+        pixelsAllowed: spec.vision !== false && runtime.engine.session.allowPixels,
         maxObservationBytes: agent.config.maxObservationBytes,
         maxInputTokens: agent.config.maxInputTokens,
       },
@@ -398,9 +397,9 @@ class ActDispatch {
   }
 
   /**
-   * Keeps a redacted screenshot as an assert step's evidence once the
-   * executor has judged, on a passing verdict too, as the built-in judgment
-   * does. `screenshot: false` opts out. Best-effort: a failed capture never fails the step, and neither does
+   * Keep evidence only after an observation passed screen policy. A custom
+   * executor can return a verdict without observing the screen.
+   * `screenshot: false` opts out. A failed capture never fails the step, nor does
    * one that never settles. The capture runs after `run()` cleared the step
    * timer, and an engine may ignore the cancellation its operation carries,
    * so the wait is bounded by that operation's own budget (`actionTimeout`
@@ -410,7 +409,15 @@ class ActDispatch {
    */
   async captureEvidence(): Promise<string | undefined> {
     const { screenshot } = this.runtime.engine.session.artifacts;
-    if (this.spec.kind !== 'assert' || this.spec.screenshot === false || isFileApp(this.runtime.app) || screenshot === undefined) return undefined;
+    if (
+      this.spec.kind !== 'assert' ||
+      this.spec.screenshot === false ||
+      !this.runtime.engine.session.allowPixels ||
+      !this.feed.allowsEvidence ||
+      screenshot === undefined
+    ) {
+      return undefined;
+    }
     const { signal } = this.accounting;
     if (signal.aborted) return undefined;
     try {
@@ -539,7 +546,7 @@ class ActDispatch {
     const feed = this.feed;
     return {
       get traceEligible() { return feed.traceEligible; },
-      observe: async (mode) => screenOf(await this.feed.probe(mode), this.runtime.app.base?.origin),
+      observe: async (mode) => screenOf(await this.feed.probe(mode), this.runtime.engine.session.baseUrl?.origin),
       actions: this.bindings.actions,
       callTool: (call: ReplayToolCall) => this.replayTool(call),
       signal: this.accounting.signal,

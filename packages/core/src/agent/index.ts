@@ -10,7 +10,6 @@
  */
 
 import { resolveVision } from '../config/agent.ts';
-import { isFileApp } from '../config/app.ts';
 import { diagnosticCall } from '../engine/surface.ts';
 import { TestError, withHint } from '../internal/errors.ts';
 import { rejectUnknownOptions } from '../internal/options.ts';
@@ -344,7 +343,7 @@ export function createAgentFixture(runtime: AgentContext): Agent {
   async function captureEvidence(invocation: Invocation): Promise<string | undefined> {
     // Nothing checks where a second capture is taken, and a file app's page can leave its directory in between.
     const { screenshot } = invocation.session.artifacts;
-    if (isFileApp(runtime.app) || screenshot === undefined) return undefined;
+    if (!runtime.engine.session.allowPixels || screenshot === undefined) return undefined;
     try {
       const relative = await screenshot('assert', diagnosticCall(invocation.operation()));
       runtime.steps.attachArtifact(runtime.artifacts.register('screenshot', relative));

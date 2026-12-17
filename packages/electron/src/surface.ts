@@ -50,7 +50,7 @@ import { outsideApp } from './file-bound.ts';
 import { menuItems, pressMenuPath } from './menu.ts';
 import { nativeCombo } from './native-keys.ts';
 import { locateIn, readWindow, snapshotOf, type ReadContext, type WindowRead } from './locate.ts';
-import { checkLaunchOptions, type ElectronAppDeclaration, type ResolvedElectronOptions } from './options.ts';
+import { checkLaunchOptions, type ElectronAppOptions, type ResolvedElectronOptions } from './options.ts';
 import { retryWhileCommitting } from './page.ts';
 import { Recorder } from './video.ts';
 import { closedScreen, ROOT_ID, Windows, type AppWindow } from './windows.ts';
@@ -86,7 +86,7 @@ function crashed(): Error {
 export interface SurfaceSetup {
   /** Directory relative paths in options and `app` resolve against. */
   readonly projectRoot: string;
-  readonly app: ElectronAppDeclaration;
+  readonly app: ElectronAppOptions;
   /** The Electron binary, or a packaged app's, the runtime resolved. */
   readonly executable: string;
   /** The run's environment, of which the app gets only a few variables. */

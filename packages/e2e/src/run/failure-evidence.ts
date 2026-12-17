@@ -19,7 +19,7 @@ import { truncateUtf8, type E2EError } from '@e2e-dev/core/lib/internal/errors';
 import type { SecretLedger } from '@e2e-dev/core/lib/internal/redact';
 import { isTypoOf } from '@e2e-dev/core/lib/internal/suggest';
 import { withAbort } from '@e2e-dev/core/lib/internal/time';
-import { isFileBase, leftFileApp, type NormalizedBaseUrl } from '@e2e-dev/core/lib/internal/urls';
+import { leftFileApp } from '@e2e-dev/core/lib/internal/urls';
 import type { ArtifactSink } from '@e2e-dev/core/lib/run/client';
 import type { FailureEvidence } from './records.ts';
 
@@ -45,10 +45,6 @@ export interface FailureEvidenceOptions {
   readonly ownStep: boolean;
   readonly ledger: SecretLedger;
   readonly config: ResolvedConfig;
-  /** The app base URL's origin, whose link targets the screen lists as paths. */
-  readonly appOrigin: string | undefined;
-  /** The app's base URL: a file app that left the directory of its file keeps its location and nothing of the screen. */
-  readonly appBase: NormalizedBaseUrl | undefined;
   readonly artifacts: ArtifactSink;
   readonly operation: (signal: AbortSignal, timeoutMs: number) => EngineCall;
   /** Aborts the capture: a run interrupt has no time for evidence. */
@@ -68,26 +64,31 @@ export async function captureFailureEvidence(options: FailureEvidenceOptions): P
   // Diagnostic: a pending failure stays for the settle, the attempt's verdict.
   const operation = diagnosticCall(options.operation(signal, EVIDENCE_TIMEOUT_MS));
   const { redact, redactCut } = options.ledger;
+  // Link targets on the base's origin read as paths; a file app that left its directory keeps only where it went.
+  const appBase = options.session.baseUrl;
+  const appOrigin = appBase?.origin;
 
   // The engine is handed the budget, and the wait is abandoned at its end
   // either way: an engine stuck on a hung app may never honor it.
   const bounded = <T>(work: () => Promise<T>): Promise<T> => withAbort(work, signal, () => new Error('failure evidence ran out of budget'));
 
   let observation: AgentObservation | undefined;
-  try {
-    const raw = await bounded(() => options.session.observe(operation));
-    // The screen withheld from a model is not written beside the report either: only where it was.
-    if (leftFileApp(raw.location, options.appBase) !== undefined) {
-      return finish(raw.location === undefined ? evidence : { url: truncateUtf8(options.ledger.redact(raw.location), MAX_URL_BYTES) });
+  if (options.session.hasObserve) {
+    try {
+      const raw = await bounded(() => options.session.observe(operation));
+      // The screen withheld from a model is not written beside the report either: only where it was.
+      if (raw.withheld !== undefined || leftFileApp(raw.location, appBase) !== undefined) {
+        return finish(raw.location === undefined ? evidence : { url: truncateUtf8(options.ledger.redact(raw.location), MAX_URL_BYTES) });
+      }
+      observation = prepareObservation(raw, {
+        redact,
+        redactCut,
+        maxBytes: options.config.limits.maxObservationBytes,
+        appOrigin,
+      });
+    } catch {
+      // Fail closed on an observable handle: any failed observation skips failure screenshots.
     }
-    observation = prepareObservation(raw, {
-      redact,
-      redactCut,
-      maxBytes: options.config.limits.maxObservationBytes,
-      appOrigin: options.appOrigin,
-    });
-  } catch {
-    // The session may be gone with the failure (a crashed page, a closed app).
   }
 
   // The location rides on the observation when the platform has one.
@@ -106,14 +107,13 @@ export async function captureFailureEvidence(options: FailureEvidenceOptions): P
     } catch {
       // An unwritable directory: the tree stays unrecorded.
     }
-    const candidates = options.ownStep ? locatorCandidates(options.error, observation, redact, options.appOrigin) : [];
+    const candidates = options.ownStep ? locatorCandidates(options.error, observation, redact, appOrigin) : [];
     if (candidates.length > 0) evidence.candidates = candidates;
   }
 
-  // The screenshot is a second capture nothing places, so a file app gets none: its page can leave the directory in between.
-  const fileApp = options.appBase !== undefined && isFileBase(options.appBase);
+  // A handle that refuses automated pixels gets no screenshot, nor does an observable screen the observation could not read.
   const { screenshot } = options.session.artifacts;
-  if (!signal.aborted && !fileApp && screenshot !== undefined) {
+  if (!signal.aborted && (observation !== undefined || !options.session.hasObserve) && options.session.allowPixels && screenshot !== undefined) {
     try {
       const relative = await bounded(() => screenshot('failure', operation));
       evidence.screenshot = options.artifacts.register('screenshot', relative);

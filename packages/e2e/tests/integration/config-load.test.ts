@@ -48,7 +48,7 @@ describe('loadConfigModule', () => {
   it('keeps INVALID_CONFIG for a secrets.get() reference turned into a string while the config evaluates', async () => {
     writeFileSync(
       path.join(dir, 'e2e.config.ts'),
-      `import { secrets } from '${SDK}';\nimport { defineEngine } from '${ENGINE}';\nconst args = [\`--password=\${secrets.get('dbPassword')}\`];\nexport default { targets: [{ name: 'local', engine: defineEngine({ name: 'local', version: '1.0.0', start: async () => ({ launch: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }), platform: 'test' }), app: { url: 'http://localhost:3000', command: { executable: 'db', args } } }] };\n`,
+      `import { secrets } from '${SDK}';\nimport { defineEngine } from '${ENGINE}';\nconst args = [\`--password=\${secrets.get('dbPassword')}\`];\nexport default { targets: [{ name: 'local', engine: defineEngine({ name: 'local', version: '1.0.0', start: async () => ({ launch: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }), platform: 'test' }), command: { executable: 'db', args }, readyUrl: 'http://localhost:3000' }] };\n`,
     );
     await expect(loadConfigModule(path.join(dir, 'e2e.config.ts'))).rejects.toMatchObject({
       code: 'INVALID_CONFIG',

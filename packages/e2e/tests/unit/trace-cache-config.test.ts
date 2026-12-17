@@ -33,13 +33,14 @@ const APP = {};
 
 it('keys web replays by effective settings and keeps saved storage independent of the profile', () => {
   const profile = { viewport: { width: 390, height: 844 }, locale: 'pl-PL', timezoneId: 'Europe/Warsaw' };
-  const target = (engine: ReturnType<typeof web>) => resolve({ targets: [{ engine, app: { url: 'https://shop.test' } }] }).targets[0]!;
-  const base = target(web());
-  const narrow = target(web(profile));
+  const app = { url: 'https://shop.test' };
+  const target = (engine: ReturnType<typeof web>) => resolve({ targets: [{ engine }] }).targets[0]!;
+  const base = target(web({ app }));
+  const narrow = target(web({ ...profile, app }));
   const key = replayIdentity(narrow);
   expect(replayIdentity(base, profile)).toEqual(key);
   expect(replayIdentity(base, { dedicatedProcess: true })).toEqual(replayIdentity(base));
-  expect(replayIdentity(target(web({ ...profile, dedicatedProcess: true })))).toEqual(key);
+  expect(replayIdentity(target(web({ ...profile, dedicatedProcess: true, app })))).toEqual(key);
   expect(replayIdentity(narrow, {})).toEqual(key);
   expect(replayIdentity(base, { viewport: { width: 1280, height: 720 } })).toEqual(replayIdentity(base));
   for (const change of [{ viewport: { width: 1280, height: 844 } }, { locale: 'de-DE' }, { timezoneId: 'UTC' }]) {
@@ -49,7 +50,7 @@ it('keys web replays by effective settings and keeps saved storage independent o
 });
 
 it('rejects non-JSON replay profiles instead of silently sharing the default recordings', () => {
-  const target = resolve({ targets: [{ engine: web(), app: { url: 'https://shop.test' } }] }).targets[0]!;
+  const target = resolve({ targets: [{ engine: web({ app: { url: 'https://shop.test' } }) }] }).targets[0]!;
   const engine = { ...target.engine, replayProfile: () => new Map([['locale', 'de-DE']]) };
   expect(() => replayIdentity({ ...target, engine })).toThrow(/replayProfile.*JSON-safe/u);
 });

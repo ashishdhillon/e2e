@@ -11,8 +11,8 @@ export default {
       engine: mobile({
         platform: 'android',
         device: browserstack({ device: 'Google Pixel 7', osVersion: '13.0', app: apk, appiumVersion: '3.2.0' }),
+        app: { bundleId: 'org.wikipedia.alpha' },
       }),
-      app: { bundleId: 'org.wikipedia.alpha' },
     },
   ],
   workers: 1,

@@ -27,7 +27,7 @@ vi.mock('../../src/install.ts', async (importOriginal) => ({
 const LAUNCH_ERROR = 'browserType.launch: Cannot launch Firefox with relative home directory. Did you set HOME to a relative path?\nCall log:\n  - <launching> firefox';
 
 /** The error `start` rejects with when the browser never comes up. */
-async function initFailure(options: WebOptions, signal: AbortSignal = new AbortController().signal, headed = false): Promise<EngineError> {
+async function initFailure(options: Omit<WebOptions, 'app'>, signal: AbortSignal = new AbortController().signal, headed = false): Promise<EngineError> {
   const failure: unknown = await startWorker(options, { signal, headed }).then(
     async ({ worker }) => {
       await worker.dispose({ signal: AbortSignal.timeout(1_000) });

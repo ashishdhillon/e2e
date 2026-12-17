@@ -1,4 +1,4 @@
-import type { E2EConfig } from 'e2e';
+import { server, type E2EConfig } from 'e2e';
 import { mobile } from '@e2e-dev/mobile';
 import { web } from '@e2e-dev/web';
 import { gateway } from 'ai';
@@ -17,18 +17,15 @@ export default {
       system: 'You are a thorough QA agent. Verify every outcome.',
     },
   },
+  // The web target's Expo dev server starts only when that target runs.
+  services: {
+    web: server({ executable: 'npm', args: ['run', 'web'], port: 8081, host: 'localhost', reuseExisting: true, autoStart: false }),
+  },
   // Pick one with --target or the test:e2e:ios, test:e2e:android, and test:e2e:web scripts.
   targets: [
-    { name: 'ios', engine: mobile({ platform: 'ios' }), app },
-    { name: 'android', engine: mobile({ platform: 'android' }), app },
-    {
-      name: 'web',
-      engine: web(),
-      app: {
-        url: 'http://localhost:8081',
-        command: { executable: 'npm', args: ['run', 'web'], reuseExisting: true },
-      },
-    },
+    { name: 'ios', engine: mobile({ platform: 'ios', app }) },
+    { name: 'android', engine: mobile({ platform: 'android', app }) },
+    { name: 'web', engine: web({ app: { service: 'web' } }) },
   ],
   workers: 1,
 } satisfies E2EConfig;

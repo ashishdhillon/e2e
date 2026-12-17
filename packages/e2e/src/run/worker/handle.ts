@@ -8,7 +8,7 @@ import { WARNED_TSCONFIGS_ENV, warnedTsconfigs } from '../../config/tsconfig.ts'
 import { InfrastructureError } from '@e2e-dev/core/lib/internal/errors';
 import { onBun } from '../../internal/runtime.ts';
 import type { HostReservation, ReserveHost } from '@e2e-dev/core/lib/run/reservations';
-import type { RunServices, ServiceCaller } from '../services.ts';
+import type { RunServices, ServiceReply } from '../services.ts';
 import type { SpawnUnitRunner, UnitRunner, UnitRunnerEvents } from '../unit-runner.ts';
 import type {
   ChildProcessInbound,
@@ -54,16 +54,22 @@ export type ChildProcessSpawnOptions = Omit<WorkerBootstrap, 'targetName' | 'wor
   readonly reserveHost: ReserveHost;
   /** The started services a target's workers see, and the handler of their calls to a service function. */
   readonly servicesFor: (targetName: string) => Pick<RunServices, 'wire' | 'call'>;
+  /** All configured target names in the run, so cross-target `launch({ target })` gets each destination's started services. */
+  readonly targetNames?: readonly string[] | undefined;
 };
 
 /** Creates the spawn factory the scheduler uses for child-process execution. */
 export function childProcessSpawner(options: ChildProcessSpawnOptions): SpawnUnitRunner {
-  const { env, resourceFor, servicesFor, reserveHost, ...bootstrap } = options;
+  const { env, resourceFor, servicesFor, targetNames, reserveHost, ...bootstrap } = options;
   return (targetName, workerSlot, events) => {
     const services = servicesFor(targetName);
+    const others = (targetNames ?? []).filter((name) => name !== targetName);
+    const targetServices = others.length === 0
+      ? undefined
+      : Object.fromEntries(others.map((name) => [name, servicesFor(name).wire]));
     return new ChildProcessRunner(
-      { ...bootstrap, targetName, workerSlot, services: services.wire, resource: resourceFor(targetName, workerSlot) },
-      { projectRoot: bootstrap.projectRoot, env, callService: services.call, reserveHost },
+      { ...bootstrap, targetName, workerSlot, services: services.wire, ...(targetServices === undefined ? {} : { targetServices }), resource: resourceFor(targetName, workerSlot) },
+      { projectRoot: bootstrap.projectRoot, env, callService: (call, args, target) => servicesFor(target ?? targetName).call(call, args), reserveHost },
       events,
     );
   };
@@ -77,7 +83,9 @@ class ChildProcessRunner implements UnitRunner {
 
   constructor(
     bootstrap: WorkerBootstrap,
-    spawn: Pick<ChildProcessSpawnOptions, 'projectRoot' | 'env' | 'reserveHost'> & { readonly callService: ServiceCaller },
+    spawn: Pick<ChildProcessSpawnOptions, 'projectRoot' | 'env' | 'reserveHost'> & {
+      readonly callService: (call: number, args: string, target?: string) => Promise<ServiceReply>;
+    },
     events: UnitRunnerEvents,
   ) {
     const entry = resolveEntry();
@@ -118,7 +126,7 @@ class ChildProcessRunner implements UnitRunner {
 
       // Handle service calls directly in the runner process so they don't reach the scheduler.
       void spawn
-        .callService(outbound.call, outbound.args)
+        .callService(outbound.call, outbound.args, outbound.target)
         .then((reply) => this.post({ type: 'service-reply', requestId: outbound.requestId, reply }));
     });
     this.exit = new Promise<void>((resolve) => {

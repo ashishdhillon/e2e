@@ -24,7 +24,7 @@ import type { E2EConfig } from 'e2e';
 import { electron } from '@e2e-dev/electron';
 
 export default {
-  targets: [{ name: 'electron', engine: electron(), app: { appPath: '.' } }],
+  targets: [{ name: 'electron', engine: electron({ app: { appPath: '.' } }) }],
 } satisfies E2EConfig;
 ```
 
@@ -48,8 +48,8 @@ test('opens settings in its own window', async ({ app, context, screen }) => {
 
 ### Options
 
-`electron(options)` sets how the engine starts Electron and reads its windows.
-The app itself is the target's `app`; see
+`electron(options)` takes the app under test in `app` and sets how the engine
+starts Electron and reads its windows; see
 [The app under test](#the-app-under-test).
 
 ```ts
@@ -58,6 +58,7 @@ electron({ executablePath: 'dist/mac/MyApp.app/Contents/MacOS/MyApp', env: { APP
 
 | Option | Type | Default |
 | --- | --- | --- |
+| [`app`](#the-app-under-test) | `{ appPath?, launchArguments? }` | - |
 | [`executablePath`](#executablepath) | `string` | the project's `electron` |
 | [`env`](#env) | `Record<string, string>` | `{}` |
 | [`cwd`](#cwd) | `string` | the project root |
@@ -84,7 +85,7 @@ readonly executablePath?: string | undefined;
 ```
 
 ```ts
-electron(); // default: the project's electron package
+electron({ app: { appPath: '.' } }); // default: the project's electron package
 electron({ executablePath: 'dist/win-unpacked/MyApp.exe' });
 ```
 
@@ -164,7 +165,7 @@ never wait: `expect` polls their outcome.
 
 #### The app under test
 
-The app is the target's `app`, documented under
+`electron({ app })` takes the app, with the fields documented under
 [the app under test](/reference/config#the-app-under-test).
 
 ```ts title="e2e.config.ts"
@@ -172,8 +173,7 @@ export default {
   targets: [
     {
       name: 'electron',
-      engine: electron(),
-      app: { appPath: '.', launchArguments: ['--no-update-check'] },
+      engine: electron({ app: { appPath: '.', launchArguments: ['--no-update-check'] } }),
     },
   ],
 } satisfies E2EConfig;
@@ -208,7 +208,7 @@ export default {
 
 #### Launch arguments
 
-The engine starts every app with switches of its own, before the target's
+The engine starts every app with switches of its own, before
 `app.launchArguments` and a test's
 [`app.open({ launchArguments })`](#open), and on macOS one after them. An app with a strict argument parser must allow
 them.
@@ -331,7 +331,7 @@ await app.open({ restart: true }); // fresh, with the target's defaults
 | `cwd` | `string` | the engine's `cwd` |
 | `timeout` | `number` | the test's `timeout` |
 
-- `launchArguments` go after the target's `app.launchArguments`.
+- `launchArguments` go after the engine's `app.launchArguments`.
 - `env` goes over the engine's [`env`](#env). `cwd` replaces the engine's
   [`cwd`](#cwd), absolute or relative to the project root.
 - Overrides apply to one launch. Both `app.open()` after a close and

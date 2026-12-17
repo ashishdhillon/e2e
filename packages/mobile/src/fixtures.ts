@@ -32,7 +32,7 @@ export interface MobileKeyboard extends Keyboard {
 }
 
 /**
- * What `app.open()` takes on a device. A fresh launch of the pinned app carries the target's
+ * What `app.open()` takes on a device. A fresh launch of the pinned app carries the engine's
  * `app.launchArguments` and `app.permissions` unless these replace them. A
  * running app comes forward as it is and refuses both without `restart`.
  */
@@ -52,7 +52,7 @@ export interface MobileAppOpenOptions extends AppOpenOptions {
  */
 export interface MobileApp extends App<MobileAppOpenOptions> {
   /**
-   * Installs a build on the device: `appPath`, or the target's
+   * Installs a build on the device: `appPath`, or the engine's
    * `app.appPath`. `reinstall: true` removes the app first so it starts with
    * no data. Resolves to the identity it installed as, which `open()`
    * launches when no `app.bundleId` is pinned.

@@ -17,7 +17,7 @@ describe('ManagedProcess', () => {
     const unexpectedExit = vi.fn();
     const ready = vi.fn();
     const port = await freePort();
-    const app = new ManagedProcess('app.command', {
+    const app = new ManagedProcess('command', {
       executable: process.execPath,
       args: ['-e', `require('node:http').createServer((_request, response) => response.end('ready')).listen(${port}, '127.0.0.1');`],
       shutdownTimeout: 1_000,
@@ -53,7 +53,7 @@ describe('ManagedProcess', () => {
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     const address = server.address();
     if (address === null || typeof address === 'string') throw new Error('no port');
-    const app = new ManagedProcess('app.command', {
+    const app = new ManagedProcess('command', {
       executable: process.execPath,
       args: ['-e', 'setInterval(() => {}, 1000)'],
       startupTimeout: 10_000,
@@ -87,7 +87,7 @@ describe('ManagedProcess', () => {
 
   it('stops waiting for readiness and takes the process down when the signal aborts', async () => {
     const app = new ManagedProcess(
-      'app.command',
+      'command',
       {
         executable: process.execPath,
         args: ['-e', 'setInterval(() => {}, 1000)'],
@@ -109,7 +109,7 @@ describe('ManagedProcess', () => {
   it.skipIf(process.platform === 'win32')('keeps stopsSettled pending until a stop force-kills a process that ignores SIGTERM at shutdownTimeout', async () => {
     const port = await freePort();
     const app = new ManagedProcess(
-      'app.command',
+      'command',
       {
         executable: process.execPath,
         args: ['-e', `process.on('SIGTERM', () => {}); require('node:http').createServer((request, response) => response.end()).listen(${port}, '127.0.0.1');`],
@@ -139,7 +139,7 @@ describe('ManagedProcess', () => {
     const stoppedFile = path.join(dir, 'stopped');
     const port = await freePort();
     const app = new ManagedProcess(
-      'app.command',
+      'command',
       {
         executable: process.execPath,
         args: ['-e', `
@@ -199,7 +199,7 @@ describe('ManagedProcess log', () => {
   });
   const step = (log: string) =>
     new ManagedProcess(
-      'app.command',
+      'command',
       { executable: process.execPath, args: ['-e', chatter()], log },
       dir,
       { waitForExit: true },
@@ -237,7 +237,7 @@ describe('ManagedProcess log', () => {
 
   it('discards output when log is unset', async () => {
     await new ManagedProcess(
-      'app.command',
+      'command',
       { executable: process.execPath, args: ['-e', chatter()] },
       dir,
       { waitForExit: true },
@@ -1001,7 +1001,7 @@ describe('ManagedProcess reuseExisting', () => {
     const notices: string[] = [];
     try {
       const app = new ManagedProcess(
-        'app.command',
+        'command',
         serverApp(true),
         dir,
         { readyUrl: running.url },
@@ -1009,7 +1009,7 @@ describe('ManagedProcess reuseExisting', () => {
       );
       await app.start();
       expect(app.spawned).toBe(false);
-      expect(notices).toEqual([`app.command: reusing the process already serving ${running.url}`]);
+      expect(notices).toEqual([`command: reusing the process already serving ${running.url}`]);
       await app.stop();
       expect(await isReachable(running.url)).toBe(true);
     } finally {
@@ -1022,7 +1022,7 @@ describe('ManagedProcess reuseExisting', () => {
     const notices: string[] = [];
     try {
       const app = new ManagedProcess(
-        'app.command',
+        'command',
         serverApp(true),
         dir,
         { readyUrl: running.url },
@@ -1032,10 +1032,10 @@ describe('ManagedProcess reuseExisting', () => {
       expect(failure).toBeInstanceOf(InfrastructureError);
       expect((failure as InfrastructureError).code).toBe('APP_ALREADY_RUNNING');
       expect((failure as InfrastructureError).message).toBe(
-        `${running.url} already answered before app.command started; stop that process (reuseExisting is ignored in CI)`,
+        `${running.url} already answered before command started; stop that process (reuseExisting is ignored in CI)`,
       );
       expect(app.spawned).toBe(false);
-      expect(notices).toEqual(['app.command: reuseExisting is ignored in CI, starting the command']);
+      expect(notices).toEqual(['command: reuseExisting is ignored in CI, starting the command']);
       await app.stop();
       expect(await isReachable(running.url)).toBe(true);
     } finally {
@@ -1048,7 +1048,7 @@ describe('ManagedProcess reuseExisting', () => {
     const notices: string[] = [];
     try {
       const app = new ManagedProcess(
-        'app.command',
+        'command',
         serverApp(false),
         dir,
         { readyUrl: running.url },
@@ -1058,7 +1058,7 @@ describe('ManagedProcess reuseExisting', () => {
       expect(failure).toBeInstanceOf(InfrastructureError);
       expect((failure as InfrastructureError).code).toBe('APP_ALREADY_RUNNING');
       expect((failure as InfrastructureError).message).toBe(
-        `${running.url} already answered before app.command started; stop that process or set reuseExisting: true`,
+        `${running.url} already answered before command started; stop that process or set reuseExisting: true`,
       );
       expect(app.spawned).toBe(false);
       expect(notices).toEqual([]);
@@ -1082,7 +1082,7 @@ describe('ManagedProcess reuseExisting', () => {
     if (address === null || typeof address === 'string') throw new Error('no port');
     try {
       const app = new ManagedProcess(
-        'app.command',
+        'command',
         { ...serverApp(true), startupTimeout: 300 },
         dir,
         { readyUrl: `http://127.0.0.1:${address.port}/` },
@@ -1122,7 +1122,7 @@ describe('ManagedProcess env', () => {
   /** Runs a command that writes its own environment to `env.json` in the project root, and reads it back. */
   const envOf = async (extra: Partial<SpawnedCommand>, runEnv?: NodeJS.ProcessEnv): Promise<Record<string, string>> => {
     await new ManagedProcess(
-      'app.command',
+      'command',
       { executable: process.execPath, args: ['-e', `require('node:fs').writeFileSync('env.json', JSON.stringify(process.env))`], cwd: dir, ...extra },
       dir,
       { waitForExit: true },

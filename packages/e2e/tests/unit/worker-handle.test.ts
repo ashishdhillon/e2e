@@ -64,7 +64,6 @@ describe('ChildProcessRunner', () => {
         projectRoot: PACKAGE_ROOT,
         configDigest: 'none',
         cli: {},
-        ports: {},
         runId: 'run',
         artifactsRoot: dir,
         rerunDir: undefined,

@@ -654,7 +654,7 @@ import { web } from '@e2e-dev/web';
 ${provider.code}
 
 export default {
-  targets: [{ engine: web(), app: { url: 'http://localhost:3000' } }],
+  targets: [{ engine: web({ app: { url: 'http://localhost:3000' } }) }],
   agents: { default: { model: ${provider.model} } },
 } satisfies E2EConfig;`;
   const model = `${provider.code}

@@ -8,6 +8,7 @@ import {
   processSecrets,
   redactProviderKeys,
   redactsDownloads,
+  registerEngineRedactions,
   registerStaticSecrets,
   releaseSessionLedger,
   sessionLedger,
@@ -37,6 +38,28 @@ beforeEach(() => {
 afterEach(() => {
   for (const session of opened.splice(0)) releaseSessionLedger(session);
   vi.unstubAllEnvs();
+});
+
+describe('engine redactions', () => {
+  it('redacts process, collection, report and session output without adding a secret', () => {
+    const secrets = new Map();
+    const key = fakeKey();
+    const report = staticOutputLedger(secrets);
+    const collection = staticSecretLedger(secrets);
+    registerEngineRedactions([{ redactions: () => [{ name: 'transport', values: [key] }] }], secrets);
+    const session = sessionLedger(newSession(), secrets);
+    for (const ledger of [processSecrets, report, collection, session]) {
+      expect(ledger.redact(key)).toBe('<secret:transport>');
+    }
+    expect(secrets.size).toBe(0);
+    expect(carriedSecrets(session, secrets)).toEqual([]);
+  });
+
+  it.each(['short', '😀😀😀😀😀', 123456])('refuses invalid values such as %s', (value) => {
+    expect(() => registerEngineRedactions([{ redactions: () => [{ name: 'transport', values: [value as string] }] }])).toThrow(
+      expect.objectContaining({ code: 'INVALID_CONFIG', message: expect.stringContaining('at least 6') }),
+    );
+  });
 });
 
 describe('provider credentials in the environment', () => {
