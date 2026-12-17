@@ -2,13 +2,15 @@
 
 import { createHash } from 'node:crypto';
 import { createReadStream, mkdirSync, readFileSync } from 'node:fs';
-import { stat } from 'node:fs/promises';
+import { mkdir, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
+import { writeBlob } from '@e2e-dev/core/lib/internal/blob';
 import type { SecretLedger } from '@e2e-dev/core/lib/internal/redact';
 import { withAbort } from '@e2e-dev/core/lib/internal/time';
 import { artifactFile, mediaTypeFor, scanDownload } from '@e2e-dev/core/lib/run/artifacts';
 import type { ArtifactRegistration, ArtifactSink } from '@e2e-dev/core/lib/run/client';
+import type { AppLogLine } from '@e2e-dev/core/lib/run/log-stream';
 import type { ArtifactStore, ArtifactStoreCallOptions, StoredArtifact } from '../types/artifacts.ts';
 import type { ArtifactRecord } from './records.ts';
 
@@ -219,6 +221,51 @@ export function createAttemptArtifacts(options: {
 
   const sink = filing();
   return { dir: sink.dir, records, sink, settle, forContext: filing };
+}
+
+/**
+ * Writes `lines`, redacted already, as `logs/<name>.jsonl` under the
+ * sink's directory, one JSON object per line, and registers it with
+ * `registration`. The name is claimed exclusively, so a file already there,
+ * one a test wrote say, is never replaced: the first free
+ * `<name>~copy2.jsonl`, `<name>~copy3.jsonl`, ... is taken instead.
+ * `~copy<n>` never matches a context's file name, which has `~` only first
+ * or last. No lines write no file.
+ */
+export async function writeAppLogFile(sink: ArtifactSink, name: string, lines: readonly AppLogLine[], registration?: ArtifactRegistration): Promise<void> {
+  if (lines.length === 0) {
+    return;
+  }
+
+  await mkdir(path.join(sink.dir, 'logs'), { recursive: true });
+  for (let copy = 1; ; copy += 1) {
+    const relative = path.posix.join('logs', `${name}${copy === 1 ? '' : `~copy${copy}`}.jsonl`);
+    try {
+      await writeBlob(path.join(sink.dir, relative), jsonLines(lines), { exclusive: true });
+    } catch (cause) {
+      if ((cause as NodeJS.ErrnoException).code === 'EEXIST') {
+        continue;
+      }
+
+      throw cause;
+    }
+
+    sink.register('log', relative, registration);
+    return;
+  }
+}
+
+/**
+ * Each of `lines` as one line of JSON, made only as the file takes it: a
+ * context keeps up to 1,500 entries of up to three 65,536-character fields,
+ * and escaping can make a field six times longer, too much to hold whole
+ * beside the entries.
+ */
+function* jsonLines(lines: readonly AppLogLine[]): Generator<Uint8Array> {
+  const encoder = new TextEncoder();
+  for (const line of lines) {
+    yield encoder.encode(`${JSON.stringify(line)}\n`);
+  }
 }
 
 /** How long the attempt waits for one store call before it records no `ref` and moves on. */

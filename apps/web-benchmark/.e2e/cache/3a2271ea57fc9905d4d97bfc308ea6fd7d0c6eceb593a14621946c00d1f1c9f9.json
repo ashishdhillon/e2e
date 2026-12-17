@@ -1,11 +1,11 @@
 {
   "schemaVersion": "trace-1",
-  "createdAt": "2026-10-04T08:31:06.435Z",
+  "createdAt": "2026-12-17T11:13:32.836Z",
   "payload": {
     "actions": [
       {
         "name": "scrollUntil",
-        "summary": "scroll down on node \"table-viewport\" until \"Row 4322\" shows (431 screens)",
+        "summary": "scroll down on node \"table-viewport\" until \"Row 4322\" shows (497 screens)",
         "text": "Row 4322",
         "direction": "down",
         "target": {
@@ -35,25 +35,17 @@
       "callIndex": 0,
       "agent": "default"
     },
-    "summary": "Scrolled the windowed table until Row 4322 — Golden Row was rendered, clicked Claim, and verified the “Golden Row claimed” success message.",
+    "recordedBy": {
+      "provider": "gateway",
+      "model": "openai/gpt-6-luna-fast"
+    },
+    "summary": "The table is positioned at Row 4322 — Golden Row, and the page displays “Golden Row claimed.”",
     "startPath": "/e/virtualized-table",
     "endPath": "/e/virtualized-table",
     "endAnchors": [
       {
         "text": "Golden Row claimed",
         "testId": "success-message"
-      },
-      {
-        "text": "Row 4306"
-      },
-      {
-        "text": "Row 4307"
-      },
-      {
-        "text": "Row 4308"
-      },
-      {
-        "text": "Row 4309"
       },
       {
         "text": "Row 4310"
@@ -63,6 +55,18 @@
       },
       {
         "text": "Row 4312"
+      },
+      {
+        "text": "Row 4313"
+      },
+      {
+        "text": "Row 4314"
+      },
+      {
+        "text": "Row 4315"
+      },
+      {
+        "text": "Row 4316"
       }
     ],
     "goneAnchors": [
@@ -91,6 +95,15 @@
         "text": "Row 8"
       }
     ],
-    "endWaitMs": 11397
+    "endWaitMs": 10082,
+    "keyedBy": {
+      "cacheSchema": "trace-1",
+      "policyVersion": "conservative/6",
+      "project": "6c340b4558007fd12144b6a4e0daf3abb724b92faa2d08705fa564444b68533c",
+      "platform": "web",
+      "engineName": "web",
+      "appIdentity": "dc587874e98340c0ead3b9555bef25c85bca9337c6c8e28ae9e991c982ef1202",
+      "agentContextDigest": "02e45116d4a18a6603260cbbc8fa198d311b6a1a01362cc9dd6aa341d16bb3cf"
+    }
   }
 }

@@ -109,7 +109,7 @@ describe('DesktopSurface: the screen a call names', () => {
     expect(read(fake)).toBe('102');
     // The form has nothing that scrolls: the swipe still read the window it was sent to.
     await surface.observe(operation(), undefined);
-    await expect(surface.perform(ROOT, { kind: 'swipe', direction: 'down' }, operation('102'))).rejects.toMatchObject({ code: 'NOT_ACTIONABLE', message: expect.stringMatching(/nothing that scrolls/) });
+    await expect(surface.perform(ROOT, { kind: 'swipe', direction: 'down', distance: 0.5, durationMs: 400 }, operation('102'))).rejects.toMatchObject({ code: 'NOT_ACTIONABLE', message: expect.stringMatching(/nothing that scrolls/) });
     expect(read(fake)).toBe('102');
   });
 
@@ -167,7 +167,7 @@ describe('DesktopSurface: the screen a call names', () => {
     await expect(surface.observe(operation('102'), undefined)).rejects.toMatchObject(closed);
     await expect(surface.locate(testId('nowhere'), operation('102'))).rejects.toMatchObject(closed);
     await expect(surface.perform(inPanel!.ref, { kind: 'tap' }, operation('102'))).rejects.toMatchObject(closed);
-    await expect(surface.perform(ROOT, { kind: 'swipe', direction: 'down' }, operation('102'))).rejects.toMatchObject(closed);
+    await expect(surface.perform(ROOT, { kind: 'swipe', direction: 'down', distance: 0.5, durationMs: 400 }, operation('102'))).rejects.toMatchObject(closed);
     await expect(surface.pressKey('Enter', operation('102'))).rejects.toMatchObject(closed);
     await expect(surface.typeText('ada', { replace: false }, operation('102'))).rejects.toMatchObject(closed);
     expect(fake.of('snapshot')).toHaveLength(snapshots);

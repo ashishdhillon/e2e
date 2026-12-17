@@ -9,6 +9,7 @@ import {
   type EngineSessionHandle,
   type EngineSnapshot,
   type EngineRuntime,
+  type LocatorAction,
   type LocatorExpression,
   type ObservationPixels,
   type SemanticNode,
@@ -182,7 +183,7 @@ describe('createHandleSession', () => {
       code: 'UNSUPPORTED_CAPABILITY',
       message: expect.stringMatching(/no engine capability for the "check" action: the handle engine toy opened does not implement it/),
     });
-    await expect(session.swipe('down', undefined, OP)).rejects.toThrow(/no engine capability for swipe gestures/);
+    await expect(session.swipe({ kind: 'swipe', direction: 'down', distance: 0.5, durationMs: 400 }, OP)).rejects.toThrow(/no engine capability for swipe gestures/);
     expect(calls).toEqual([]);
   });
 
@@ -203,7 +204,7 @@ describe('createHandleSession', () => {
   });
 
   it('swipes the viewport as perform(root, swipe), observing first when nothing named the root yet', async () => {
-    const performed: { id: string; revision: string; kind: string; direction?: string; momentum?: string }[] = [];
+    const performed: { id: string; revision: string; action: LocatorAction }[] = [];
     let observes = 0;
     const session = await sessionOver(observingHandle({
           observe: async () => {
@@ -212,16 +213,16 @@ describe('createHandleSession', () => {
           },
           actions: { kinds: ['swipe'] },
           perform: async (ref, action) =>
-            void performed.push({ id: ref.id, revision: ref.revision, kind: action.kind, ...(action.kind === 'swipe' ? { direction: action.direction, ...(action.momentum === undefined ? {} : { momentum: action.momentum }) } : {}) }),
+            void performed.push({ id: ref.id, revision: ref.revision, action }),
         }));
-    await session.swipe('down', undefined, OP);
+    await session.swipe({ kind: 'swipe', direction: 'down', distance: 0.5, durationMs: 400 }, OP);
     expect(observes).toBe(1);
-    expect(performed).toEqual([{ id: 'screen', revision: 'b1', kind: 'swipe', direction: 'down' }]);
+    expect(performed).toEqual([{ id: 'screen', revision: 'b1', action: { kind: 'swipe', direction: 'down', distance: 0.5, durationMs: 400 } }]);
     // A later observation names the root again; the swipe reuses it without observing.
     await session.observe(OP);
-    await session.swipe('left', 'fast', OP);
+    await session.swipe({ kind: 'swipe', direction: 'left', distance: 0.65, durationMs: 150 }, OP);
     expect(observes).toBe(2);
-    expect(performed[1]).toEqual({ id: 'screen', revision: 'b2', kind: 'swipe', direction: 'left', momentum: 'fast' });
+    expect(performed[1]).toEqual({ id: 'screen', revision: 'b2', action: { kind: 'swipe', direction: 'left', distance: 0.65, durationMs: 150 } });
   });
 
   it('gives a swipe on a root it already knows the whole budget, however the clock moves', async () => {
@@ -232,7 +233,7 @@ describe('createHandleSession', () => {
     let now = Date.now();
     const clock = vi.spyOn(Date, 'now').mockImplementation(() => (now += 1_000));
     try {
-      await session.swipe('down', undefined, OP);
+      await session.swipe({ kind: 'swipe', direction: 'down', distance: 0.5, durationMs: 400 }, OP);
     } finally {
       clock.mockRestore();
     }

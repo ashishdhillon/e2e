@@ -3,12 +3,12 @@ import { expect } from 'e2e';
 
 /**
  * The Golden Row is row index 4321 at 36 px a row, 155 556 px down a 480 px
- * viewport. A slow fling on the table moves three quarters of its height,
- * 360 px, so about 432 strides reach it, and no row passes unseen because a
- * stride is shorter than the viewport; measured at about 160 ms a stride,
- * 70 s in all. Twice that, so a slower CI box fails the scroll and not the
- * attempt; the attempt gets the default budget on top for opening and
- * claiming.
+ * viewport. A scroll step on the table moves 0.65 of its height (312 px), so
+ * it takes about 499 steps to reach it. No row passes unseen, because a step
+ * is shorter than the viewport. The whole test measured about 23 s on a
+ * developer machine, under 50 ms a step. The 140 s timeout is about six
+ * times that, so a slower CI box fails the scroll and not the attempt. The
+ * attempt gets the default budget on top for opening and claiming.
  */
 const SCROLL_TIMEOUT_MS = 140_000;
 

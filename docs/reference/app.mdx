@@ -169,9 +169,13 @@ Behavior:
 - e2e cuts any `text` or `location.url` longer than 65,536 characters on
   arrival, after the first redaction, so that it ends in
   `…[cut: <n> more characters]` and is 65,536 characters long at most.
-  Secrets learned later only match if they appear in full before the cut.
+  A secret learned later is also masked when the cut keeps only its first 8
+  or more characters, or half of a secret shorter than 16.
 - Each attempt, retry, serial group member and context opened by the
   [`launch` fixture](/reference/context#launch) starts with an empty stream.
+- When an attempt that keeps its [trace](/reference/config#trace) ends, e2e
+  writes what `logs` and `errors` kept to
+  [a file per client](/reference/config#app-log-files).
 - Entries arrive asynchronously. Wait for the expected UI change, or use
   [`expect.poll`](/reference/expect#polling-a-value), before calling
   `snapshot()`.
@@ -199,9 +203,11 @@ expect(await app.errors.snapshot()).toEqual([]);
 - e2e redacts `name`, `message`, and `stack`, and truncates each field at
   65,536 characters the same way as a log entry's `text`. Missing `name` or
   `stack` values default to `''`.
-- Uncaught errors don't fail a test on their own. Assert that
-  `await app.errors.snapshot()` is empty if you want the test to fail on
-  them.
+- Uncaught errors don't fail a test unless
+  [`failOnAppError`](/reference/config#failonapperror) is on. To fail one test
+  on them, pass [`{ failOnAppError: true }`](/reference/test#failonapperror)
+  in its options. To fail only on some of them, filter
+  `await app.errors.snapshot()` and assert on what's left.
 
 `logs` and `errors` throw:
 

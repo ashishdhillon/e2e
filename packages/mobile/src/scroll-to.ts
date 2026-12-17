@@ -18,11 +18,10 @@ const RESTLESS_ROLES: ReadonlySet<string> = new Set(['progressbar', 'status']);
 const MAX_EDGE_DRAGS = 3;
 
 /**
- * The direction that moves content toward `edge`, for `swipeWithin`: to reach
- * the bottom the content scrolls down, so the finger travels up. Without
- * momentum it runs from a quarter in from one side of the region to a quarter
- * in from the other, released without a hold so the content keeps going; the
- * quarter keeps the start off a sticky footer or a tab bar.
+ * Maps each `edge` to the scroll direction for `dragWithin`. Reaching the
+ * bottom scrolls content down, so the finger moves up. The drag runs from a
+ * quarter in on one side to a quarter in on the other, avoiding sticky footers
+ * and tab bars, and releases without holding so content keeps coasting.
  */
 export const EDGE_DIRECTION: Readonly<Record<ScrollEdge, ScrollDirection>> = { top: 'up', bottom: 'down', left: 'left', right: 'right' };
 

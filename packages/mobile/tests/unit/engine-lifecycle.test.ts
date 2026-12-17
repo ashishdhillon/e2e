@@ -401,14 +401,14 @@ describe('lifecycle', () => {
     await none.handle.back!(operation());
     expect(none.fake.lastArgs('command.back')).toEqual({});
     const screen = await screenRootOf(none);
-    await none.handle.perform!(screen.ref, { kind: 'swipe', direction: 'down' }, operation());
-    expect(none.fake.lastArgs('interactions.scroll')).toEqual({ direction: 'down' });
+    await none.handle.perform!(screen.ref, { kind: 'swipe', direction: 'down', distance: 0.5, durationMs: 400 }, operation());
+    expect(none.fake.lastArgs('interactions.pan')).toEqual({ x: 195, y: 633, dx: 0, dy: -422, durationMs: 400 });
 
     // A test's own step never settles: its `expect` polls for the outcome.
     const step = testCall();
     const slowScreen = await screenRootOf(slow);
-    await slow.handle.perform!(slowScreen.ref, { kind: 'swipe', direction: 'up', momentum: 'slow' }, step);
-    expect(slow.fake.lastArgs('interactions.scroll')).toEqual({ direction: 'up', postGestureStabilization: false });
+    await slow.handle.perform!(slowScreen.ref, { kind: 'swipe', direction: 'up', distance: 0.25, durationMs: 400 }, step);
+    expect(slow.fake.lastArgs('interactions.pan')).toEqual({ x: 195, y: 211, dx: 0, dy: 211, durationMs: 400 });
 
     expect(() => harness({ settle: -1 })).toThrow(/non-negative integer/);
     expect(() => harness({ settle: 1.5 })).toThrow(/non-negative integer/);
@@ -433,6 +433,19 @@ describe('lifecycle', () => {
     );
     for (const options of [{ snapshot: 'full' }, { snapshot: 'interactive' }, { snapshot: undefined }, { videoTouches: true }, { videoTouches: false }, { videoTouches: undefined }] as const) {
       expect(() => harness(options)).not.toThrow();
+    }
+  });
+
+  it('takes coordinates on Android only, as dp or px', () => {
+    for (const [coordinates, shown] of [['DP', '"DP"'], ['pt', '"pt"'], [true, 'true'], [null, 'null']] as const) {
+      expect(() => harness({ platform: 'android', coordinates } as never)).toThrowError(
+        expect.objectContaining({ code: 'INVALID_CONFIG', message: `mobile: \`coordinates\` must be 'dp' or 'px', got ${shown}` }),
+      );
+    }
+    for (const coordinates of ['dp', 'px'] as const) {
+      expect(() => harness({ platform: 'ios', coordinates })).toThrowError(
+        expect.objectContaining({ code: 'INVALID_CONFIG', message: 'mobile: `coordinates` is Android only; iOS always uses points, so leave it out' }),
+      );
     }
   });
 

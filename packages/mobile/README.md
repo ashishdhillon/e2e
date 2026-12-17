@@ -74,6 +74,7 @@ the other old app options are `INVALID_CONFIG` naming their key under `app`.
 | `device` | Simulator or emulator name or UDID, or a paired iPhone or iPad's name or a connected Android phone's name. A list is a pool: at most one worker per entry. `E2E_DEVICE` in the environment (`e2e run --device`) names one local device in its place. Omitted, every booted device of the platform is the pool, as many as the run has slots, a reachable paired iPhone or iPad included; with none booted, agent-device boots one (on iOS an iPhone over an iPad over an Apple TV, on Android a phone or tablet over a TV, then the newest OS, then name order). |
 | `session` | agent-device session name prefix: worker `n` drives its device under `<session>-<n>`. By default it is `e2e-<run id>`, so every run and every `launch()` program drives sessions of its own; agent-device refuses a device another session holds, and the later run takes the next free device. |
 | `snapshot` | `'full'` (default, includes static text) or `'interactive'` (actionable nodes only). |
+| `coordinates` | Android only, `'dp'` (default) or `'px'`. `'dp'` uses density-independent pixels for element boxes, `screen.viewport()`, screenshot clips, points, `context.unstable_raw`, and `unstable_deviceSession()`, matching iOS points (needs agent-device 0.21.47 or newer). `'px'` keeps the same surfaces in physical pixels for devices without display density (such as Revyl Android), older daemons, or existing suites. Passing `coordinates` on iOS fails to type-check and throws `INVALID_CONFIG`. |
 | `settle` | Milliseconds the UI must hold still after an agent action before the agent observes again, default `150`; `false` skips the wait. A test's steps do not settle, except `screen.back()`; `expect` verifies their outcome. |
 | `transition` | For a test's steps: milliseconds a control that appeared or moved with the last action gets to finish arriving before it is acted on, default `500`. Unmoved controls are acted on immediately only when keyboard visibility is unchanged. Opening or closing the keyboard also uses the remaining budget. Screen swipes in tests wait out the remaining budget before scrolling. |
 | `videoTouches` | For recordings the mobile engine makes (not a device provider's own recording), whether the video draws agent-device's touch indicator where a test tapped, default `false`. `true` draws it while every recorded attempt's video stops, which counts against `cleanupTimeout`. |
@@ -96,7 +97,7 @@ spread.
   focus on editable fields, `Enter`, single-character keys, and `Backspace` on an
   enabled, editable text field (not on an Android device from BrowserStack,
   TestMu AI, or Revyl, or on Revyl iOS), swipe within a node, drag.
-  `selectOption`, `setInputFiles`, `scrollIntoView`, `secondaryTap`,
+  `selectOption`, `setInputFiles`, `secondaryTap`,
   `modifiers` on `tap` or `doubleTap`, focus on a control, and other keys fail with
   `UNSUPPORTED_CAPABILITY`.
 - **Location**: every `screen` query, plus agent-device selectors through

@@ -195,6 +195,19 @@ describe('--since-last-run', () => {
     expect(executed((await run(project)).report)).toEqual([]);
   });
 
+  it('runs every test again once failOnAppError turns on for its target, though a run with it off passed them', async () => {
+    const project = fixture();
+    const target = (failOnAppError?: boolean) => ({ targets: [{ name: 'fake', engine: createFakeEngine({ errors: true }).engine, app: FAKE_APP, ...(failOnAppError === undefined ? {} : { failOnAppError }) }] });
+    expect(executed((await run(project, target())).report)).toEqual(['alpha', 'beta', 'gamma']);
+    expect(executed((await run(project, target(false))).report)).toEqual([]);
+
+    const failing = await run(project, target(true));
+    expect(failing.notices).toEqual([expect.stringContaining("the last run's record is of another config")]);
+    expect(executed(failing.report)).toEqual(['alpha', 'beta', 'gamma']);
+    expect(executed((await run(project, target(true))).report)).toEqual([]);
+    expect(executed((await run(project, { ...target(), failOnAppError: true })).report)).toEqual([]);
+  });
+
   it('runs a test that did not pass again, alone while nothing changes, until it passes', async () => {
     const project = fixture({ ...THREE_TESTS, 'tests/gamma.e2e.ts': testFile('gamma', " throw new Error('gamma broke'); ") });
     const first = await run(project);

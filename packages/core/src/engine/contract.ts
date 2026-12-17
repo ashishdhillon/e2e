@@ -18,8 +18,12 @@ export type ScrollDirection = 'up' | 'down' | 'left' | 'right';
 export const SCROLL_EDGES = ['top', 'bottom', 'left', 'right'] as const;
 /** An edge of a scroll container, which `scrollTo` scrolls to. */
 export type ScrollEdge = (typeof SCROLL_EDGES)[number];
-/** Fling strength of a swipe. */
-export type Momentum = 'none' | 'slow' | 'fast';
+/**
+ * Default step for `scrollUntilVisible` and the agent's `scroll_to`. Each step
+ * scrolls `0.65` of the container, which fits in one device drag, and the
+ * `800` ms duration limits coasting after the finger lifts.
+ */
+export const SCROLL_STEP = { distance: 0.65, durationMs: 800 } as const;
 /** One option of a select: its label (a bare string too), its `value` attribute, or its zero-based index. */
 export type SelectOption =
   | string
@@ -414,13 +418,7 @@ export type LocatorAction =
       readonly files: readonly { readonly name: string; readonly mimeType: string; readonly buffer: Uint8Array }[];
     }
   | { readonly kind: 'dragTo'; readonly target: NodeRef }
-  | {
-      readonly kind: 'swipe';
-      readonly direction: ScrollDirection;
-      readonly momentum?: Momentum;
-      /** A further viewport swipe in the same scrollUntilVisible search, after a fresh check of the target. */
-      readonly continuation?: true;
-    }
+  | SwipeAction
   | {
       /**
        * Scrolls a container to one of its edges, as far as it goes. On a
@@ -437,6 +435,32 @@ export type LocatorAction =
       readonly kind: 'scrollTo';
       readonly edge: ScrollEdge;
     };
+
+/**
+ * A directional scroll gesture. `direction` is the direction the content
+ * scrolls, so `'down'` reveals content below.
+ */
+export type SwipeAction = {
+  readonly kind: 'swipe';
+  readonly direction: ScrollDirection;
+  /**
+   * Fraction of the target box to scroll along `direction`, greater than `0`
+   * and up to `1`. The box is the node itself, or the scroll container under
+   * the viewport's center for the root. Touch engines may split a long
+   * distance into multiple drags.
+   */
+  readonly distance: number;
+  /**
+   * Duration of each touch drag in milliseconds. Wheel engines ignore this
+   * field. If the remaining timeout isn't enough for the drags, throw
+   * `OPERATION_TIMEOUT` when no drag was sent, or `ACTION_MAY_HAVE_COMMITTED`
+   * when some drags already went out. Attach an `OPERATION_TIMEOUT` cause in
+   * both cases so `scrollUntilVisible` treats it as a timeout.
+   */
+  readonly durationMs: number;
+  /** Set on follow-up viewport swipes within the same `scrollUntilVisible` search, after re-checking the target. */
+  readonly continuation?: true;
+};
 
 /** Every action kind; what an engine declares in `actions`. */
 export type LocatorActionKind = LocatorAction['kind'];
@@ -481,11 +505,7 @@ export type PointerAction =
   | { readonly kind: 'tap' | 'doubleTap' | 'secondaryTap' | 'hover' }
   | { readonly kind: 'longPress'; readonly durationMs?: number }
   | { readonly kind: 'dragTo'; readonly target: ViewportPoint }
-  | {
-      readonly kind: 'swipe';
-      readonly direction: ScrollDirection;
-      readonly momentum?: Momentum;
-    }
+  | Omit<SwipeAction, 'continuation'>
   | {
       readonly kind: 'swipeTo';
       readonly target: ViewportPoint;

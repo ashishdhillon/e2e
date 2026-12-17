@@ -59,11 +59,6 @@ export default defineConfig({
   variable too.
 - The config keeps its inferred type, so `typeof config` still works as a
   type argument of [`test.extend`](/reference/test#test-extend).
-- Each target's `env` function receives only the services available to that
-  target. A service with [`autoStart: false`](#services) may be `undefined`
-  unless the target lists it in [`needs`](#needs). In a [`tools`](#tools)
-  function, it's always defined only when every target lists it.
-- A `needs` list can only name services that `services` defines.
 - Every rule below is enforced when the runner resolves the config, not when
   `defineConfig` is called.
 
@@ -86,6 +81,7 @@ export function defineConfig<const Config extends E2EConfig>(config: Config): Co
 | [`cleanupTimeout`](#cleanuptimeout) | `number` | `30000` |
 | [`retries`](#retries) | `number` | `0`, `1` in CI |
 | [`failOnSkippedFailure`](#failonskippedfailure) | `boolean` | `false` |
+| [`failOnAppError`](#failonapperror) | `boolean` | `false` |
 | [`maxDuration`](#maxduration) | `number` | - |
 | [`workers`](#workers) | `number` | half the cores, `1` in CI |
 | [`fullyParallel`](#fullyparallel) | `boolean` | `false` |
@@ -322,6 +318,38 @@ A skip after a failed `expect.soft` needs no option: it
 [fails the attempt](/reference/test#members).
 </Note>
 
+#### `failOnAppError`
+
+Fails a test with `APP_ERROR` when the app threw an error nothing caught
+while the test ran.
+
+```ts
+failOnAppError: true, // default: false
+```
+
+- It counts what [`app.errors`](/reference/app#errors) reads, in the test's
+  own context and every client it opened with
+  [`launch`](/reference/context#launch). A `console.error` doesn't count.
+- e2e checks after the body, `afterEach` hooks, and fixture teardowns, and
+  closes the clients the test left open first. An error that arrives after
+  that check doesn't count, so end a test whose last step starts async work
+  with an assertion that waits for its result. A test that already failed,
+  skipped, timed out, or was interrupted keeps that result. When the app
+  threw during the body, the failure screenshot shows the screen as the body
+  ended, before teardown.
+- The message gives the count of errors and quotes the first three, secrets
+  redacted.
+- It retries under [`retries`](#retries), and passes a test marked
+  [`test.fail`](/reference/test#test-fail). Each member of a serial group is
+  checked on its own errors.
+- A target's `failOnAppError` wins over the config's, and a test's or
+  group's [`failOnAppError`](/reference/test#failonapperror) wins over both.
+- On a target whose engine doesn't report errors, such as `@e2e-dev/mobile`,
+  a test with it on fails with `UNSUPPORTED_CAPABILITY`. So does its
+  `launch` of a client on such a target.
+- `e2e mcp`'s `open_session { test }` applies it too. See
+  [Running a test](/reference/mcp#running-a-test).
+
 #### `maxDuration`
 
 The wall-clock budget for running the tests, in milliseconds.
@@ -492,10 +520,11 @@ targets: [
 | [`name`](#name) | `string` | the platform |
 | [`engine`](#engine) | `Engine` | required |
 | [`app`](#the-app-under-test) | `TargetApp` | - |
-| [`needs`](#needs) | `readonly string[]` | `[]` |
+| [`needs`](#needs) | `ServiceNeeds` | `{}` |
 | [`trace`](#trace) | `RecordingMode` | the config's `trace` |
 | [`video`](#video) | `RecordingMode` | the config's `video` |
 | [`fullyParallel`](#fullyparallel) | `boolean` | the config's |
+| [`failOnAppError`](#failonapperror) | `boolean` | the config's |
 
 - `{ engine: web(), app: { url } }` is a complete target.
 - A test whose `platforms` leaves out the target's platform, or whose
@@ -530,31 +559,36 @@ Each target uses the platform its engine declares.
 
 #### `needs`
 
-Names of [`services`](#services) from your config that this target uses. A
-service with `autoStart: false` starts only when at least one target running
-tests lists it here.
+The [`services`](#services) this target uses, keyed by their names in
+`services`. A service with `autoStart: false` starts only when a target running
+tests lists it in `needs`, or when a service that starts needs it.
 
 ```ts
 targets: [
-  { name: 'shop', engine: web(), needs: ['payments'], app: { url: 'http://localhost:3000' } },
+  { name: 'shop', engine: web(), needs: { payments }, app: { url: 'http://localhost:3000' } },
   { name: 'blog', engine: web(), app: { url: 'http://localhost:3001' } },
 ],
 ```
 
-- Only targets that list an `autoStart: false` service in `needs` receive its
-  value. On other targets, tests, `env` functions, and tool functions see
-  `undefined`, even if another target started the service in the same run.
-- Listing a service with the default `autoStart: true` is allowed and has no
-  runtime effect.
-- If a target is excluded by `--target` or has no tests to run, e2e doesn't
-  start its `needs` services for it.
-- A list spread in on a condition with `as const`, such as
-  `...(enabled ? { needs: ['payments'] as const } : {})`, still types the
-  service as defined in that target's `env` and tool functions.
+- Pass the same service object you put in `services`, under the same key. A
+  copy like `{ ...payments }` doesn't match.
+- A target sees `autoStart: true` services plus the `autoStart: false` services
+  it lists in `needs`. For any other `autoStart: false` service, that target's
+  tests, `env` functions, and tool functions see `undefined`, even if another
+  target or service started it in the same run. Services a listed service needs
+  aren't exposed automatically, so list them if the target uses them.
+- Listing a service with the default `autoStart: true` is allowed, and it
+  doesn't change runtime behavior.
+- If `--target` excludes a target or it has no tests to run, e2e doesn't start
+  the services in its `needs` for that target.
+- To include a service conditionally, write `needs: enabled ? { payments } : {}`.
+  Conditional spreads like `...(enabled ? { needs: { payments } } : {})` and
+  `needs: enabled ? { payments } : undefined` can leave the service typed as
+  defined in `env` and tool functions.
 
 | Throws | When |
 | --- | --- |
-| `INVALID_CONFIG` | At config load, `needs` isn't an array, contains an empty string or duplicate names, or references a service that isn't defined in `services` or is set to `undefined`. |
+| `INVALID_CONFIG` | At config load, `needs` isn't an object, a value isn't a service from `defineService`, a key doesn't match the service's name in `services`, `services` is missing that key or sets it to `undefined`, or a value isn't the exact object stored under that key in `services`, such as a copy. |
 
 ### The app under test
 
@@ -1124,6 +1158,7 @@ share one directory.
 ```text
 .e2e/results/todos-adds-a-todo-1a2b3c4d5e6f7a8b/trace.md
 .e2e/results/todos-adds-a-todo-1a2b3c4d5e6f7a8b/attempt-1/screen-at-failure.txt
+.e2e/results/todos-adds-a-todo-1a2b3c4d5e6f7a8b/attempt-1/logs/default.jsonl
 .e2e/results/todos-adds-a-todo-1a2b3c4d5e6f7a8b/attempt-1/screenshots/001-failure.png
 ```
 
@@ -1133,6 +1168,40 @@ share one directory.
 | Downloads | Files saved through `context.waitForDownload`, kind `download`, as the app served them. [Downloads](/reference/security#downloads) says when the runner masks secrets in them. |
 | Videos | When a [`video`](#video) mode records the attempt. Videos mask nothing. See [where redaction stops](/reference/security#where-redaction-stops). |
 | Agent transcripts | With [`--debug`](/reference/cli#debug-output), one per planned agent step. |
+| App logs | When the attempt keeps its [trace](#trace) and kept any [`app.logs`](/reference/app#logs) or [`app.errors`](/reference/app#errors) entry, kind `log`. See [App log files](#app-log-files). |
+
+#### App log files
+
+When an attempt that keeps its [trace](#trace) ends, e2e writes what
+`app.logs` and `app.errors` kept as one JSON object per line, oldest first,
+with `kind` telling the two apart. Under the default `retain-on-failure`, an
+attempt that passed writes no file.
+
+```text
+{"kind":"log","at":"2026-01-01T10:00:00.000Z","level":"info","text":"ready","location":{"url":"https://shop.test/app.js","line":3,"column":7}}
+{"kind":"error","at":"2026-01-01T10:00:01.000Z","name":"TypeError","message":"x is undefined","stack":"TypeError: x is undefined\n    at f (app.js:1:1)"}
+```
+
+- The test's own entries go to `logs/default.jsonl`. Each client the
+  [`launch` fixture](/reference/context#launch) opened gets
+  `logs/<name>.jsonl`, with its name as the artifact's `actor`. The trace
+  page links each file.
+- An attempt that kept no entry writes no file. If a file is already at the
+  path, e2e keeps it and writes `<name>~copy2.jsonl` instead.
+- Serial group members share one directory, so each member's files have a
+  prefix of their own. Read paths from the report. A member's trace page
+  links only its own files, and a member writes them when its own attempt
+  keeps a trace, so under `retain-on-failure` a member that passed writes
+  none, even when a later member failed.
+- An [`e2e mcp`](/reference/mcp#running-a-test) session keeps no trace, so it
+  writes no file.
+- Every text field is redacted with the secrets the attempt knows when it
+  ends, including ones learned after the entry arrived and ones from
+  clients that already closed. Long fields are cut as in
+  [`app.logs`](/reference/app#logs).
+- The files have media type `application/x-ndjson` and
+  `redaction: 'complete'`, so [`artifacts.store`](#artifacts) and the
+  [`ctrf`](/reference/reporters#ctrf) reporter get them like any other file.
 
 ### Recording
 
@@ -1610,9 +1679,10 @@ takes too long (see [`ServiceStartContext`](#service)).
 On a service, `startupTimeout` and `shutdownTimeout` are the time limits in
 milliseconds for starting (default 60000) and stopping (default 10000).
 
-Set `autoStart: false` to start a service only for targets that list it in
-[`needs`](#needs), and to expose its value only to those targets.
-By default, `autoStart` is `true` and the service starts for every target.
+Set `autoStart: false` to start a service only when a target or another service
+lists it in [`needs`](#needs), and to expose its value only to targets that
+list it. By default, `autoStart` is `true` and the service starts for every
+target.
 
 ```ts
 const payments = defineService({
@@ -1625,16 +1695,40 @@ const payments = defineService({
 
 Service lifecycle:
 
-- `e2e run` and `e2e explore`: services start in key order before any app
-  commands and stop in reverse order after the app commands stop. Services
-  with `autoStart: false` start only when at least one target running tests
-  lists them in `needs`.
-- `e2e mcp`: a service starts when the first session on a config file opens
-  for a target that uses it, and stops when the last session using it closes.
+- `e2e run` and `e2e explore`: services start one at a time before any app
+  commands. Each starts after the services in its `needs`, with ties following
+  key order in `services`. After the app commands stop, services stop in
+  reverse start order.
+- `e2e mcp`: a service starts when the first session on a config file opens for
+  a target that uses it, either directly or through another service's `needs`.
+  It stops after every service that needs it, every session using it, and every
+  app command that read it have stopped.
 
-If a service fails to start, any services already started are stopped. An
-entry set to `undefined` starts nothing, and its value in tests is
+If a service fails to start, e2e stops every service that already started. An
+entry set to `undefined` doesn't start anything, and its value in tests is
 `undefined`.
+
+A service can list the services it uses in [`needs`](#needs), keyed by their
+names in `services`. `start` receives their values in `services`:
+
+```ts
+const seed = defineService({
+  needs: { inbox },
+  async *start({ services }) {
+    yield { inboxUrl: services.inbox.url };
+  },
+});
+```
+
+- `services` has the same copies tests get, so yielded functions become async
+  functions.
+- Every service listed in `needs` starts before this service, even with
+  `autoStart: false`, and isn't `undefined` in `start`. Those services stop
+  after this service stops, so the cleanup code after `yield` can still call
+  them.
+- To include a service conditionally, write `needs: enabled ? { inbox } : {}`.
+  `defineService` rejects conditional spreads and
+  `needs: enabled ? { inbox } : undefined`.
 
 One instance of each service is shared across all workers. The values are
 available in tests through the [`services` fixture](/reference/test#services),
@@ -1643,7 +1737,7 @@ in the argument to an [`env` function](#command) on `app.command`, and in a
 
 | Throws | When |
 | --- | --- |
-| `INVALID_CONFIG` | At config load, `services` isn't a plain object, an entry isn't a plain object with a `start` function, an entry has an unknown key, or `autoStart` isn't a boolean. |
+| `INVALID_CONFIG` | At config load, `services` isn't a plain object, an entry isn't a plain object with a `start` function, an entry has an unknown key, `autoStart` isn't a boolean, `needs` breaks the same rules as a target's `needs`, one service is registered under two names, or services need each other in a cycle. |
 | `SERVICE_START_FAILED` | `start` throws, finishes without yielding, isn't an async generator, or doesn't yield within its `startupTimeout`. |
 | `INVALID_SERVICE_VALUE` | The yielded value isn't a plain object, contains a value that can't be copied, like a custom class instance, or contains a function inside a map or a set. See [What a service can yield](/services#what-a-service-can-yield). |
 | `SERVICE_STOP_FAILED` | The code after `yield` throws, yields a second time, or doesn't finish within the service's `shutdownTimeout`. |
@@ -2089,6 +2183,7 @@ export interface E2EConfig<Services = Readonly<Record<string, unknown>>> {
   cleanupTimeout?: number;
   retries?: number;
   failOnSkippedFailure?: boolean;
+  failOnAppError?: boolean;
   maxDuration?: number;
   workers?: number;
   fullyParallel?: boolean;
@@ -2116,10 +2211,11 @@ export interface Target<Services = Readonly<Record<string, unknown>>> {
   name?: string;
   engine: Engine;
   app?: TargetApp<Services>;
-  needs?: readonly string[];
+  needs?: ServiceNeeds;
   trace?: RecordingMode;
   video?: RecordingMode;
   fullyParallel?: boolean;
+  failOnAppError?: boolean;
 }
 ```
 
@@ -2144,37 +2240,41 @@ export interface CommandConfig<Services = Readonly<Record<string, unknown>>> {
 ### `Service`
 
 ```ts
-export type Service<Value extends object = object, AutoStart extends boolean = true> = {
+export type Service<Value extends object = object, AutoStart extends boolean = true, Needs extends ServiceNeeds = {}> = {
   autoStart?: AutoStart;
   startupTimeout?: number;
   shutdownTimeout?: number;
-  start(context: ServiceStartContext): AsyncGenerator<Value, void, undefined>;
-};
+  start(context: ServiceStartContext<Needs>): AsyncGenerator<Value, void, undefined>;
+} & ({} extends Needs ? { needs?: Needs } : { needs: Needs });
 
-export type ServiceStartContext = {
+export type ServiceStartContext<Needs = {}> = {
   readonly signal: AbortSignal;
+  readonly services: ServiceValues<Needs, Needs>;
 };
 
-export type ServiceMap = Readonly<Record<string, Service<object, boolean> | undefined>>;
+export type ServiceMap = Readonly<Record<string, Service<object, boolean, ServiceNeeds> | undefined>>;
+
+export type ServiceNeeds = { readonly [name: string]: Service<object, boolean, ServiceNeeds> | undefined };
 
 // Simplified
-export function defineService<Value extends object, AutoStart extends boolean = true>(
-  service: Service<Value, AutoStart> & {
-    start(context: ServiceStartContext): AsyncGenerator<CopyableServiceValue<Value>, void, undefined>;
+export function defineService<Value extends object, AutoStart extends boolean = true, Needs extends ServiceNeeds = {}>(
+  service: Service<Value, AutoStart, Needs> & {
+    start: (context: ServiceStartContext<Needs>) => AsyncGenerator<CopyableServiceValue<Value>, void, undefined>;
   },
-): Service<Value, AutoStart>;
+): Service<Value, AutoStart, Needs>;
 ```
 
 | Field | Description |
 | --- | --- |
 | `ServiceStartContext.signal` | Aborts when startup is cancelled or the service doesn't yield within `startupTimeout`, when the code after `yield` doesn't finish within `shutdownTimeout`, and when Ctrl+C is pressed a second time in `e2e run` or `e2e explore`, during the tests or while services are stopping. |
+| `ServiceStartContext.services` | The values of the services in `needs`, keyed by name, as tests get them. |
 
 `defineService` returns the service unchanged. Each function on a yielded
 value becomes an async function in tests and `env` functions
-(`ServiceValue<Value>`), and every other value is copied. A yielded value
-that can't be copied to tests is a type error. When `autoStart` is omitted,
-`AutoStart` defaults to `true`, so the service is always typed as defined. Services typed as `Service<Value>`, written inline in `services`, or
-checked with `satisfies Service<Value>` also default to `autoStart: true`.
+(`ServiceValue<Value>`), and every other value is copied. Yielding a value
+that can't be copied to tests is a type error. Define a service with
+`defineService` rather than inline in `services` so `services` in `start` is
+typed from `needs`.
 
 ### `ArtifactsConfig`
 

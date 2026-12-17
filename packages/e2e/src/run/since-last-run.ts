@@ -74,7 +74,7 @@ export interface SinceLastRun extends LastRunRecord {
  * cannot record in `budgetMs` (2 minutes unless given) or at all, is
  * `SINCE_LAST_RUN_UNAVAILABLE`; an abort of `interrupt` is `INTERRUPTED`.
  */
-export function measureSinceLastRun(config: Pick<ResolvedRunConfig, 'projectRoot' | 'output' | 'cache' | 'configDigest' | 'configPath' | 'ignoreSnapshots'>, interrupt: AbortSignal, budgetMs = RECORD_BUDGET_MS): Promise<SinceLastRun> {
+export function measureSinceLastRun(config: Pick<ResolvedRunConfig, 'projectRoot' | 'output' | 'cache' | 'configDigest' | 'configPath' | 'ignoreSnapshots' | 'targets'>, interrupt: AbortSignal, budgetMs = RECORD_BUDGET_MS): Promise<SinceLastRun> {
   return withGitBudget(
     interrupt,
     budgetMs,
@@ -83,7 +83,10 @@ export function measureSinceLastRun(config: Pick<ResolvedRunConfig, 'projectRoot
       // What one run wrote under the output and the cache is no change for the next to judge.
       const [tree, record] = await Promise.all([recordWorkingTree(root, [config.output, config.cache.dir], signal), readRecord(outputLayout(config.output).sinceLastRun)]);
       // A pass with the screenshots ignored compared none of them, so it is a record of its own: it settles no test for a run that compares.
-      const configDigest = config.ignoreSnapshots ? sha256Hex(`${config.configDigest}\nignoreSnapshots`) : config.configDigest;
+      // So is a pass that let the app's uncaught errors by, on each target failOnAppError turns on; the config digest leaves that setting out.
+      const failing = config.targets.filter((target) => target.failOnAppError).map((target) => target.name);
+      const marks = [...(config.ignoreSnapshots ? ['ignoreSnapshots'] : []), ...(failing.length === 0 ? [] : [`failOnAppError ${JSON.stringify(failing)}`])];
+      const configDigest = marks.length === 0 ? config.configDigest : sha256Hex([config.configDigest, ...marks].join('\n'));
       const own = { configDigest, configFile: config.configPath === undefined ? undefined : path.relative(config.projectRoot, config.configPath).split(path.sep).join('/') };
       if ('missing' in record) return { tree, ...own, settled: new Map(), missing: record.missing };
       const other = record.configDigest === own.configDigest && record.configFile === own.configFile ? undefined : "the last run's record is of another config";

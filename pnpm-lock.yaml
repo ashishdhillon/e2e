@@ -133,6 +133,9 @@ importers:
       '@changesets/cli':
         specifier: 3.2.0
         version: 3.2.0
+      '@changesets/get-release-plan':
+        specifier: 5.0.3
+        version: 5.0.3
       '@changesets/parse':
         specifier: 1.1.0
         version: 1.1.0
@@ -1728,6 +1731,10 @@ packages:
 
   '@changesets/get-github-info@1.0.1':
     resolution: {integrity: sha512-ifLQCky/ZtDgZ4xCiUMjnLZSJ8xk52iIzMJbBBPlZWjr2CiTNTaTDddIVWKicrUAdWuLWL7PUw2fNa1yPwLpIg==}
+    engines: {node: ^22.11 || ^24 || >=26}
+
+  '@changesets/get-release-plan@5.0.3':
+    resolution: {integrity: sha512-J9rUyTovlxYYGaImofEXjEa2faJbf/UAetvTUXr9GbBPorGcAo5RuYZ8lgwQFUaoBfrJkj7Gxqq0OdgHPRk6kA==}
     engines: {node: ^22.11 || ^24 || >=26}
 
   '@changesets/git@4.0.2':
@@ -7633,6 +7640,15 @@ snapshots:
   '@changesets/get-github-info@1.0.1':
     dependencies:
       dataloader: 2.2.3
+
+  '@changesets/get-release-plan@5.0.3':
+    dependencies:
+      '@changesets/assemble-release-plan': 7.1.0
+      '@changesets/config': 4.1.0
+      '@changesets/pre': 3.0.1
+      '@changesets/read': 1.1.0
+      '@changesets/types': 7.1.0
+      '@manypkg/get-packages': 3.1.0
 
   '@changesets/git@4.0.2':
     dependencies:

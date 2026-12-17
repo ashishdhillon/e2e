@@ -136,6 +136,25 @@ describe('resolveConfig', () => {
     }
   });
 
+  it('resolves failOnAppError for each target, the target over the config, off by default, without invalidating recordings', () => {
+    const targets: Target[] = [
+      { name: 'plain', engine: stubEngine('web') },
+      { name: 'on', engine: stubEngine('web'), failOnAppError: true },
+      { name: 'off', engine: stubEngine('web'), failOnAppError: false },
+    ];
+    const resolved = (config: Partial<E2EConfig>): (boolean | undefined)[] =>
+      resolveConfig({ targets, ...config }, { projectRoot: ROOT, env: BASE_ENV }).targets.map((target) => target.failOnAppError);
+    expect(resolved({})).toEqual([false, true, false]);
+    expect(resolved({ failOnAppError: true })).toEqual([true, true, false]);
+    expect(resolved({ failOnAppError: false })).toEqual([false, true, false]);
+    const plain: Target[] = ['plain', 'on', 'off'].map((name) => ({ name, engine: stubEngine('web') }));
+    expect(resolve({ targets, failOnAppError: true }).configDigest).toBe(resolve({ targets: plain }).configDigest);
+    for (const value of ['true', 1, null]) {
+      expect(() => resolve(invalid({ failOnAppError: value }))).toThrow(/^failOnAppError must be a boolean/);
+      expect(() => resolve(invalid({ targets: [{ ...WEB, failOnAppError: value }] }))).toThrow('target "web" failOnAppError must be a boolean');
+    }
+  });
+
   it('validates maxDuration as milliseconds without invalidating recordings', () => {
     expect(resolve({}).maxDuration).toBeUndefined();
     expect(resolve({ maxDuration: 900_000 }).maxDuration).toBe(900_000);
@@ -1614,6 +1633,14 @@ describe('discoverConfig', () => {
 });
 
 describe('services', () => {
+  /** A service that needs `needs`, a new object on each call. */
+  const needing = (needs?: Readonly<Record<string, unknown>>) => ({
+    ...(needs && { needs }),
+    async *start() {
+      yield {};
+    },
+  });
+
   it.each([
     { services: [], message: 'services must be a plain object keyed by name, like services: { email: defineService({ ... }) }' },
     { services: 'email', message: 'services must be a plain object keyed by name, like services: { email: defineService({ ... }) }' },
@@ -1658,15 +1685,20 @@ describe('services', () => {
   });
 
   it('keeps the services in key order', () => {
-    const service = {
+    const beta = {
+      async *start() {
+        yield {};
+      },
+    };
+    const alpha = {
       async *start() {
         yield {};
       },
     };
 
-    expect(resolve({ services: { beta: service, alpha: service } }).services).toEqual([
-      ['beta', service],
-      ['alpha', service],
+    expect(resolve({ services: { beta, alpha } }).services).toEqual([
+      { name: 'beta', service: beta, needs: [] },
+      { name: 'alpha', service: alpha, needs: [] },
     ]);
   });
 
@@ -1677,7 +1709,7 @@ describe('services', () => {
       },
     };
 
-    expect(resolve({ services: { email: undefined, alpha: service } }).services).toEqual([['alpha', service]]);
+    expect(resolve({ services: { email: undefined, alpha: service } }).services).toEqual([{ name: 'alpha', service, needs: [] }]);
   });
 
   it('keeps autoStart on a service', () => {
@@ -1688,7 +1720,127 @@ describe('services', () => {
       },
     };
 
-    expect(resolve({ services: { email: service } }).services).toEqual([['email', service]]);
+    expect(resolve({ services: { email: service } }).services).toEqual([{ name: 'email', service, needs: [] }]);
+  });
+
+  it('starts each service after the services it needs, and otherwise in key order', () => {
+    const backend = {
+      async *start() {
+        yield {};
+      },
+    };
+    const seed = {
+      needs: { backend },
+      async *start() {
+        yield {};
+      },
+    };
+    const mailbox = {
+      async *start() {
+        yield {};
+      },
+    };
+
+    expect(resolve({ services: { seed, mailbox, backend } }).services).toEqual([
+      { name: 'mailbox', service: mailbox, needs: [] },
+      { name: 'backend', service: backend, needs: [] },
+      { name: 'seed', service: seed, needs: ['backend'] },
+    ]);
+  });
+
+  it('refuses needs on a service that is not an object', () => {
+    const service = {
+      needs: ['backend'],
+      async *start() {
+        yield {};
+      },
+    };
+
+    expect(() => resolve(invalid({ services: { seed: service } }))).toThrow(
+      expect.objectContaining({ code: 'INVALID_CONFIG', message: 'services.seed.needs must be an object of services, like needs: { backend }, got an array' }),
+    );
+  });
+
+  it.each([
+    {
+      label: 'a service needs a copy of a service',
+      services: () => {
+        const backend = needing();
+
+        return { backend, seed: needing({ backend: { ...backend } }) };
+      },
+      message: 'service "seed" needs "backend", which isn\'t the object services.backend has. Services are matched by object identity, so a copy like { ...backend } doesn\'t match. Pass the object services has',
+    },
+    {
+      label: 'a service needs a service under another key',
+      services: () => {
+        const backend = needing();
+
+        return { backend, seed: needing({ api: backend }) };
+      },
+      message: 'service "seed" needs services.backend under the key "api". Use the name it has in services: needs: { backend }',
+    },
+    {
+      label: 'a service needs a service services does not have',
+      services: () => ({ seed: needing({ backend: needing() }) }),
+      message: 'service "seed" needs "backend", which isn\'t a service in services. Add it to services, like services: { backend }',
+    },
+    {
+      label: 'a service needs a value that is not a service',
+      services: () => ({ backend: needing(), seed: needing({ backend: 'http://backend.test' }) }),
+      message: 'service "seed" needs.backend must be a service from defineService, got "http://backend.test"',
+    },
+    {
+      label: 'a service needs undefined under the key of a service',
+      services: () => ({ backend: needing(), seed: needing({ backend: undefined }) }),
+      message: 'service "seed" needs.backend must be a service from defineService, got undefined',
+    },
+    {
+      label: 'one service is registered under two names',
+      services: () => {
+        const backend = needing();
+
+        return { backend, api: backend };
+      },
+      message: 'services.backend and services.api are the same service object. Register it under one name, or call defineService again for a second service',
+    },
+    {
+      label: 'services need each other',
+      services: () => {
+        const backend = needing();
+        const seed = needing({ backend });
+
+        Object.assign(backend, { needs: { seed } });
+
+        return { mailbox: needing(), backend, seed };
+      },
+      message: 'services need each other in a cycle: backend -> seed -> backend. Remove one of these needs',
+    },
+    {
+      label: 'a service needs itself',
+      services: () => {
+        const backend = needing();
+
+        Object.assign(backend, { needs: { backend } });
+
+        return { backend };
+      },
+      message: 'services need each other in a cycle: backend -> backend. Remove one of these needs',
+    },
+    {
+      label: 'a service needs a service in a cycle it is not part of',
+      services: () => {
+        const backend = needing();
+        const seed = needing({ backend });
+
+        Object.assign(backend, { needs: { seed } });
+
+        return { report: needing({ seed }), backend, seed };
+      },
+      message: 'services need each other in a cycle: seed -> backend -> seed. Remove one of these needs',
+    },
+  ])('refuses a config where $label', ({ services, message }) => {
+    expect(() => resolve(invalid({ services: services() }))).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG', message }));
   });
 
   it('refuses an autoStart that is not a boolean', () => {
@@ -1706,20 +1858,26 @@ describe('services', () => {
 });
 
 describe('target needs', () => {
-  const service = {
+  const email = {
+    autoStart: false,
+    async *start() {
+      yield {};
+    },
+  };
+  const payments = {
     autoStart: false,
     async *start() {
       yield {};
     },
   };
 
-  it('keeps the services a target needs, in the order it lists them, and an empty list for a target that lists none', () => {
+  it('keeps the names of the services a target needs, in the order it lists them, and none for a target that lists none', () => {
     const config = resolve({
-      services: { email: service, payments: service },
+      services: { email, payments },
       targets: [
-        { name: 'web', engine: stubEngine('web'), needs: ['payments', 'email'] },
+        { name: 'web', engine: stubEngine('web'), needs: { payments, email } },
         { name: 'ios', engine: stubEngine('ios') },
-        { name: 'android', engine: stubEngine('android'), needs: [] },
+        { name: 'android', engine: stubEngine('android'), needs: {} },
       ],
     });
 
@@ -1733,29 +1891,33 @@ describe('target needs', () => {
       },
     };
 
-    expect(resolve({ services: { email: always }, targets: [{ ...WEB, needs: ['email'] }] }).targets[0]?.needs).toEqual(['email']);
+    expect(resolve({ services: { email: always }, targets: [{ ...WEB, needs: { email: always } }] }).targets[0]?.needs).toEqual(['email']);
   });
 
   it.each([
-    { needs: 'email', message: 'target "web" needs must be an array of service names, like needs: [\'email\'], got "email"' },
-    { needs: [''], message: 'target "web" needs[0] must be a non-empty service name, got ""' },
-    { needs: ['email', 3], message: 'target "web" needs[1] must be a non-empty service name, got 3' },
-    { needs: ['email', 'email'], message: 'target "web" needs lists service "email" twice' },
-    { needs: ['emial'], message: 'target "web" needs service "emial", which services doesn\'t define; did you mean "email"?' },
-    { needs: ['sms'], message: 'target "web" needs service "sms", which services doesn\'t define' },
-    { needs: ['disabled'], message: 'target "web" needs service "disabled", but services.disabled is undefined, so it starts nothing' },
-  ])('refuses needs $needs', ({ needs, message }) => {
-    expect(() => resolve(invalid({ services: { email: service, disabled: undefined }, targets: [{ ...WEB, needs }] }))).toThrow(
+    { label: 'a string', needs: 'email', message: 'target "web" needs must be an object of services, like needs: { email }, got "email"' },
+    { label: 'an array', needs: ['email'], message: 'target "web" needs must be an object of services, like needs: { email }, got an array' },
+    { label: 'a service under another key', needs: { emial: email }, message: 'target "web" needs services.email under the key "emial". Use the name it has in services: needs: { email }' },
+    {
+      label: 'a copy of a service',
+      needs: { email: { ...email } },
+      message: 'target "web" needs "email", which isn\'t the object services.email has. Services are matched by object identity, so a copy like { ...email } doesn\'t match. Pass the object services has',
+    },
+    { label: 'a value that is not a service', needs: { email: 'http://email.test' }, message: 'target "web" needs.email must be a service from defineService, got "http://email.test"' },
+    { label: 'a service services does not have', needs: { payments }, message: 'target "web" needs "payments", which isn\'t a service in services. Add it to services, like services: { payments }' },
+    { label: 'a service set to undefined', needs: { disabled: payments }, message: 'target "web" needs "disabled", but services.disabled is undefined, so it starts nothing' },
+  ])('refuses needs with $label', ({ needs, message }) => {
+    expect(() => resolve(invalid({ services: { email, disabled: undefined }, targets: [{ ...WEB, needs }] }))).toThrow(
       expect.objectContaining({ code: 'INVALID_CONFIG', message }),
     );
   });
 
   it('refuses needs in a config without services, naming the target by its index before it has a name', () => {
-    expect(() => resolve({ targets: [{ engine: stubEngine('web'), needs: ['email'] }] })).toThrow(
-      expect.objectContaining({ code: 'INVALID_CONFIG', message: 'target "web" needs service "email", which services doesn\'t define' }),
+    expect(() => resolve({ targets: [{ engine: stubEngine('web'), needs: { email } }] })).toThrow(
+      expect.objectContaining({ code: 'INVALID_CONFIG', message: expect.stringContaining('target "web" needs "email", which isn\'t a service in services') }),
     );
-    expect(() => resolve(invalid({ targets: [{ engine: stubEngine('web'), needs: [1] }] }))).toThrow(
-      expect.objectContaining({ code: 'INVALID_CONFIG', message: 'targets[0] needs[0] must be a non-empty service name, got 1' }),
+    expect(() => resolve(invalid({ targets: [{ engine: stubEngine('web'), needs: 1 }] }))).toThrow(
+      expect.objectContaining({ code: 'INVALID_CONFIG', message: 'targets[0] needs must be an object of services, like needs: { email }, got 1' }),
     );
   });
 
@@ -1766,6 +1928,6 @@ describe('target needs', () => {
       },
     };
 
-    expect(resolve({ services: { email: always }, targets: [{ ...WEB, needs: ['email'] }] }).configDigest).toBe(resolve({ services: { email: always } }).configDigest);
+    expect(resolve({ services: { email: always }, targets: [{ ...WEB, needs: { email: always } }] }).configDigest).toBe(resolve({ services: { email: always } }).configDigest);
   });
 });

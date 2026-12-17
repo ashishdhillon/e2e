@@ -295,7 +295,7 @@ export function skippedItself(cause: string | undefined): cause is SelfSkipCause
 }
 
 /** Whether an attempt keeps its trace, by the rule its video follows too (`keeps`): a `test.fail` verdict, not what the body did. */
-function keepsTrace(attempt: Pick<AttemptRecord, 'status' | 'trace'>): boolean {
+export function keepsTrace(attempt: Pick<AttemptRecord, 'status' | 'trace'>): boolean {
   return attempt.trace !== undefined && keeps(attempt.trace, attempt.status);
 }
 
@@ -347,12 +347,18 @@ export interface FailureBeforeSkip {
   readonly artifacts: readonly ArtifactRecord[];
 }
 
-/** The cleanup-phase secondary errors of attempts whose cleanup failed. */
+/** The cleanup-phase secondary errors of attempts whose cleanup failed, those of a serial group attempt's members included. */
 export function cleanupErrorsOf(
-  attempts: readonly { readonly cleanup: string; readonly secondaryErrors: readonly SerializedError[] }[],
+  attempts: readonly {
+    readonly cleanup: string;
+    readonly secondaryErrors: readonly SerializedError[];
+    readonly members?: readonly { readonly secondaryErrors: readonly SerializedError[] }[];
+  }[],
 ): SerializedError[] {
   return attempts.flatMap((attempt) =>
-    attempt.cleanup === 'failed' ? attempt.secondaryErrors.filter((secondary) => secondary.phase === 'cleanup') : [],
+    attempt.cleanup === 'failed'
+      ? [attempt, ...(attempt.members ?? [])].flatMap((part) => part.secondaryErrors.filter((secondary) => secondary.phase === 'cleanup'))
+      : [],
   );
 }
 

@@ -180,6 +180,15 @@ export class ReadWindow {
   }
 
   /**
+   * Returns a window for one confirmation read that can extend past this
+   * deadline. It gives at least `minMs`, the slowest read seen so far, or the
+   * remaining time, whichever is longest, capped by the phase deadline.
+   */
+  confirming(minMs: number): ReadWindow {
+    return new ReadWindow(new Deadline(Math.max(minMs, this.slowestMs, this.deadline.remaining())), this.cap);
+  }
+
+  /**
    * Whether `cause` is a read the deadline cut off: an operation timeout of
    * this window's latest read when it started with less than one poll tick,
    * or the longest read this wait finished, of the deadline left, so it timed out because the wait
@@ -196,6 +205,20 @@ export class ReadWindow {
 export function isOperationTimeout(cause: unknown): boolean {
   const engineError = asEngineError(cause) ?? asEngineError(cause instanceof Error ? cause.cause : undefined);
   return engineError?.code === 'OPERATION_TIMEOUT';
+}
+
+/**
+ * Reports whether `cause` is a timeout where the engine refused or cut off
+ * input for lack of time, such as a device swipe's drags. Matches a bare or
+ * wrapped `OPERATION_TIMEOUT` or `ACTION_MAY_HAVE_COMMITTED` that has an
+ * `OPERATION_TIMEOUT` cause.
+ */
+export function isInputBudgetTimeout(cause: unknown): boolean {
+  if (!(cause instanceof Error)) return false;
+  const failure = asEngineError(cause) === undefined ? cause.cause : cause;
+  if (!(failure instanceof Error)) return false;
+  const code = asEngineError(failure)?.code;
+  return (code === 'OPERATION_TIMEOUT' || code === 'ACTION_MAY_HAVE_COMMITTED') && asEngineError(failure.cause)?.code === 'OPERATION_TIMEOUT';
 }
 
 export interface PollConditionOptions {
