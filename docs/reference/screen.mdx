@@ -1250,10 +1250,12 @@ their tab. A custom control such as `role="checkbox"`, `role="switch"`, or
 `uncheck()` with `ACTION_FAILED`. On WebKit, a `role="switch"` element inside a
 `<label>` is checked as the label's native box instead. On Firefox, a check whose change closes its
 tab fails with `ACTION_FAILED` and reports "check clicked the control but its
-checked state did not change before its page closed". On Chromium, if the tab
+checked state did not change before its page closed". On Firefox and WebKit, a
+check fails with `ENGINE_FAILURE` if the browser dies. On Chromium, if the tab
 closes while `check()` or `uncheck()` is still waiting for the control before
 acting, it fails with `APP_NOT_OPEN` and reports that the tab closed while the
-element waited.
+element waited. A check through label text that waited on a disabled control
+reports "the control its label names is disabled" when its popup tab closes.
 
 #### `uncheck`
 
