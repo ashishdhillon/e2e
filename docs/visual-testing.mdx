@@ -196,10 +196,14 @@ import { compareVideos } from 'e2e/experimental/video';
 test('compare the checkout animation', { video: 'off' }, async ({ screen }) => {
   async function record(route: string) {
     await screen.navigate(route);
+    const checkout = screen.getByRole('button', 'Check out');
+    await expect(checkout).toBeVisible();
     await screen.startRecording();
-    await screen.getByRole('button', 'Check out').tap();
+    const actionAt = Date.now();
+    await checkout.tap();
     await expect(screen.getByRole('status')).toHaveText('Complete');
-    return { videos: await screen.stopRecording(), startMs: 120 };
+    const videos = await screen.stopRecording();
+    return { videos, startMs: actionAt - Date.parse(videos[0].startedAt) };
   }
 
   const reference = await record('/reference');

@@ -1,7 +1,6 @@
 /** Local preparation shared by native review and the optional Rust comparator. */
 import { execFile } from 'node:child_process';
 import { lstat } from 'node:fs/promises';
-import { isAbsolute } from 'node:path';
 import { recordingForComparison } from '@e2e-dev/core/lib/run/app';
 import type { RecordedVideo } from '@e2e-dev/core/lib/types';
 import { z } from 'zod';
@@ -80,12 +79,16 @@ export async function preparePair(reference: VideoWindow, candidate: VideoWindow
     `[${i}:v]setpts=PTS-${side.start / 1000}/TB,fps=25:start_time=0:round=up,trim=end_frame=${count},setsar=1${native ? '' : ',scale=200:120:flags=area'}[v${i}]`,
   );
   filter.push(`[v0][v1]${native ? 'hstack' : 'vstack'}=shortest=1[pair]`);
+  // At 10 seconds, 24 Mbit/s plus a 12 Mbit buffer leaves room for the MP4 container under 36 MB.
   const format = native
-    ? ['-c:v', 'libx264', '-crf', '18', '-bf', '0', '-pix_fmt', 'yuv420p', '-movflags', 'frag_keyframe+empty_moov+default_base_moof', '-f', 'mp4']
+    ? [
+        '-c:v', 'libx264', '-crf', '18', '-bf', '0', '-preset', 'superfast', '-maxrate', '24M', '-bufsize', '12M',
+        '-pix_fmt', 'yuv420p', '-movflags', 'frag_keyframe+empty_moov+default_base_moof', '-f', 'mp4',
+      ]
     : ['-pix_fmt', 'rgb24', '-f', 'rawvideo'];
   const bytes = await run('ffmpeg', process.env.E2E_FFMPEG_PATH || 'ffmpeg', [
     '-v', 'error', '-nostdin', '-xerror', '-copyts', ...input(left.file), ...input(right.file), '-filter_complex_threads', '1',
-    '-filter_complex', filter.join(';'), '-map', '[pair]', '-an', '-map_metadata', '-1', '-threads', '1',
+    '-filter_complex', filter.join(';'), '-map', '[pair]', '-an', '-map_metadata', '-1', '-threads', native ? '2' : '1',
     '-frames:v', String(count), ...format, 'pipe:1',
   ]);
   if ([left, right].some(side => recordingForComparison(side.videos, route) !== side.file)) {
@@ -99,8 +102,6 @@ export async function preparePair(reference: VideoWindow, candidate: VideoWindow
 
 /** The external comparator sees RGB bytes only. A failed or malformed result never means "same". */
 export async function comparePixels(binary: string, frames: Buffer, durationMs: number, mode: 'frames' | 'motion' = 'frames') {
-  if (typeof binary !== 'string' || !isAbsolute(binary)) throw new Error('compareVideos requires an absolute path to e2e-video-pixels.');
-  if (mode !== 'frames' && mode !== 'motion') throw new Error("compareVideos requires pixels.mode to be 'frames' or 'motion'.");
   const result = (await run('e2e-video-pixels', binary, [String(durationMs / 40), mode], frames)).toString().trim();
   if (result === 'same') return { source: 'pixels', outcome: 'same' } as const;
   const [fromMs, toMs] = result.split(' ').map(Number);

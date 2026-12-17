@@ -202,6 +202,16 @@ it('refuses blank native instructions before any media is prepared', async () =>
   expect(requests).toEqual([]);
 });
 
+it('rejects invalid local options before probing or decoding the recordings', async () => {
+  await expect(compareVideos({ ...pair, pixels: { binary: 'relative' } })).rejects.toThrow('absolute path');
+  // @ts-expect-error check the runtime boundary for untyped callers
+  await expect(compareVideos({ ...pair, pixels: { binary: null } })).rejects.toThrow('absolute path');
+  // @ts-expect-error check the runtime boundary for untyped callers
+  await expect(compareVideos({ ...pair, pixels: { ...pixels, mode: 'unknown' } })).rejects.toThrow('pixels.mode');
+  expect(preparePair).not.toHaveBeenCalled();
+  expect(comparePixels).not.toHaveBeenCalled();
+});
+
 it('leaves a local-only request local', async () => {
   await expect(compareVideos({ ...pair, pixels })).resolves.toEqual({ source: 'pixels', outcome: 'same' });
   expect(preparePair).toHaveBeenCalledExactlyOnceWith(side, side, 200, false);

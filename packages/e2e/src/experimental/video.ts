@@ -1,4 +1,5 @@
 /** Experimental, opt-in comparison of two manually recorded actions. */
+import { isAbsolute } from 'node:path';
 import { asSdkLanguageModel, loadAiSdkIfInstalled, type AiSdk } from '@e2e-dev/core/lib/agent/ai-sdk';
 import type { ModelInstance } from '@e2e-dev/core/lib/types';
 import type { FilesV4 } from '@ai-sdk/provider';
@@ -63,7 +64,10 @@ export async function compareVideos(options: VideoComparisonOptions): Promise<Vi
     }
   }
   if (!pixels) throw new Error('No native video support. Check the model and ai and @ai-sdk/openai versions, or configure pixels.');
-  return comparePixels(pixels.binary, await preparePair(reference, candidate, durationMs, false), durationMs, pixels.mode);
+  const { binary, mode } = pixels;
+  if (typeof binary !== 'string' || !isAbsolute(binary)) throw new Error('compareVideos requires an absolute path to e2e-video-pixels.');
+  if (mode !== undefined && mode !== 'frames' && mode !== 'motion') throw new Error("compareVideos requires pixels.mode to be 'frames' or 'motion'.");
+  return comparePixels(binary, await preparePair(reference, candidate, durationMs, false), durationMs, mode);
 }
 
 /** Check the file API without requiring optional SDK types in pixel-only projects. */

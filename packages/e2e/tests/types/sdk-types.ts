@@ -215,8 +215,10 @@ void (async () => {
   }
   // @ts-expect-error no implicit model or pixel executable
   void compareVideos(pair);
+  const native = { prompt: 'Check rotation', model: 'gpt-6.3-astra', provider: (await import('@ai-sdk/openai')).openai };
+  await compareVideos({ ...pair, native: { ...native, allowUnredactedUpload: true } });
   // @ts-expect-error uploading requires affirmative consent
-  void compareVideos({ ...pair, native: { prompt: 'Check rotation', model: 'gpt-6.3-astra', provider: (await import('@ai-sdk/openai')).openai } });
+  void compareVideos({ ...pair, native });
   // A recording returns at least one video, so the first needs no undefined check.
   if ('path' in video) video.path satisfies string;
   else video.url satisfies string;

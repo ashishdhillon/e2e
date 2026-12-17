@@ -44,6 +44,9 @@ it('selects the two requested windows and removes audio and metadata from native
   const [tool, args, options] = execute.mock.calls[2]!;
   expect(tool).toBe('/opt/local/ffmpeg');
   expect(args).toEqual(expect.arrayContaining(['-an', '-map_metadata', '-1', 'libx264', 'mp4', '/left.webm', '/right.webm']));
+  // A busy 10-second pair must fit the process output limit, including the encoder buffer.
+  expect(args.join(' ')).toContain('-preset superfast -maxrate 24M -bufsize 12M');
+  expect(args[args.lastIndexOf('-threads') + 1]).toBe('2');
   expect(args.join(' ')).toMatch(/setpts=PTS-0\/TB.*setpts=PTS-0\.04\/TB.*hstack/);
   expect(eligible).toHaveBeenCalledWith(reference.videos, 'native');
   expect(options.env).toEqual({ PATH: process.env.PATH, SystemRoot: process.env.SystemRoot });
@@ -83,8 +86,7 @@ it('does not expose subprocess diagnostics or accept incomplete RGB output', asy
   await expect(preparePair(reference, candidate, 200, false)).rejects.toThrow('incomplete comparison');
 });
 
-it('accepts only a local executable and the agreed output format', async () => {
-  await expect(comparePixels('relative', rgb, 200)).rejects.toThrow('absolute path');
+it('accepts only the agreed pixel output format', async () => {
   outputs(probe(), probe(), rgb, 'same\n', '0 200\n', 'unknown', '40 40', '0 240', '1 199', '0 200 240');
   const bytes = await preparePair(reference, candidate, 200, false);
   await expect(comparePixels(helper, bytes, 200)).resolves.toEqual({ source: 'pixels', outcome: 'same' });
@@ -128,9 +130,6 @@ it('keeps the frame already on screen when a window starts between frames', asyn
 });
 
 it('requests motion comparison only for that mode', async () => {
-  // @ts-expect-error check the runtime boundary for untyped callers
-  await expect(comparePixels(helper, rgb, 200, 'unknown')).rejects.toThrow('pixels.mode');
-  expect(execute).not.toHaveBeenCalled();
   outputs('same', 'same');
   await comparePixels(helper, rgb, 200);
   await comparePixels(helper, rgb, 200, 'motion');
