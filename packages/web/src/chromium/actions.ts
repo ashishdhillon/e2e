@@ -174,7 +174,7 @@ function act(step: Step, action: LocatorAction): Promise<void> {
     case 'focus':
       return focus(step);
     case 'blur':
-      return waitReady(step, 'checkConnected').then(() => sendOp(step.budget, step, 'blur'));
+      return waitReady(step, 'checkConnected', []).then(() => sendOp(step.budget, step, 'blur'));
     case 'scrollIntoView':
       return scrollIntoView(step);
     case 'fill':
@@ -272,7 +272,7 @@ async function tap(step: Step, action: ActionOf<'tap' | 'doubleTap' | 'secondary
 }
 
 async function focus(step: Step): Promise<void> {
-  await waitReady(step, 'checkConnected');
+  await waitReady(step, 'checkConnected', []);
   if ((await sendOp(step.budget, step, 'focus')) === 'moved') throw lostFocus();
 }
 
@@ -323,7 +323,7 @@ async function scrollIntoView(step: Step): Promise<void> {
  */
 async function fill(step: Step, value: string): Promise<void> {
   const { budget, page } = step;
-  await waitReady(step, 'checkEditable');
+  await waitReady(step, 'checkEditable', []);
   const outcome = await sendOp(budget, step, 'fillValue', value);
   if (outcome.kind === 'set') {
     if (!outcome.result.ok) throw notActionable(outcome.result.reason);
@@ -409,7 +409,7 @@ async function setChecked(step: Step, want: boolean): Promise<void> {
   if (initial.kind === 'none') throw notActionable(`Not a checkbox or radio button: the element has no checked state to ${verb}`);
   if (initial.kind === 'already') return;
   if (initial.kind === 'radio') throw notActionable('uncheck cannot clear a radio button; select another radio in its group');
-  if (control !== step) await waitReady(control, 'checkControlEnabled');
+  if (control !== step) await waitReady(control, 'checkControlEnabled', [], { explainClose: true });
   const unchanged = (detail = ''): EngineError => notActionable(`${verb} clicked the control but its checked state did not change${detail}`);
   const watch = await watchChecked(control, want);
   // A browser that went away closed every tab with it, and says nothing of the box.
@@ -462,7 +462,7 @@ function isDetached(cause: unknown): boolean {
 }
 
 async function press(step: Step, key: string): Promise<void> {
-  await waitReady(step, 'checkConnected');
+  await waitReady(step, 'checkConnected', []);
   if ((await sendOp(step.budget, step, 'focus', true)) === 'moved') throw lostFocus();
   await step.budget.send(() => step.page.afterAction(
     () => step.page.keyboard.press(key, gesture(step.budget)),
@@ -473,7 +473,7 @@ async function press(step: Step, key: string): Promise<void> {
 
 async function selectOption(step: Step, action: ActionOf<'selectOption'>): Promise<void> {
   const option = typeof action.value === 'string' ? { label: action.value } : action.value;
-  await waitReady(step, 'checkSelect', option);
+  await waitReady(step, 'checkSelect', [option]);
   const outcome = await sendOp(step.budget, step, 'selectOption', option);
   if (!outcome.ok) throw notActionable(outcome.reason);
 }
@@ -747,7 +747,7 @@ async function swipeNode(step: Step, action: ActionOf<'swipe'>): Promise<void> {
  */
 async function scrollTo(step: Step, action: ActionOf<'scrollTo'>, page: boolean): Promise<void> {
   const { edge } = action;
-  if (!page) await waitReady(step, 'checkEnabled', false);
+  if (!page) await waitReady(step, 'checkEnabled', [false]);
   let jumps = 0;
   let firstExtent: number | undefined;
   let grew = false;

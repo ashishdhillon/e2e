@@ -72,15 +72,37 @@ async function beforeDeadline<T>(target: NodeTarget, read: Promise<T>): Promise<
   }
 }
 
-/** Waits until a page-side check passes, for actions that need no point. Gives up with the check's last reason at the deadline, or at once on a final refusal. */
-export async function waitReady<K extends ReadinessCheck>(target: NodeTarget, check: K, ...args: Parameters<NodeOps[K]>): Promise<void> {
+/**
+ * The failure of a wait whose tab closed after the element was found waiting
+ * for `reason`, which says why the action never went out: `cause` itself for
+ * any other failure, which keeps its own meaning.
+ */
+function closedWhileWaiting(target: NodeTarget, cause: unknown, reason: string): unknown {
+  const closed = isDisconnectedError(cause) || (cause instanceof EngineError && cause.code === 'INVALID_STATE');
+  return closed && target.page.isClosed() ? new EngineError('INVALID_STATE', `the tab closed while the element waited to take the action: ${reason}`, { retryable: false, cause }) : cause;
+}
+
+/**
+ * Waits until a page-side check passes, for actions that need no point.
+ * Gives up with the check's last reason at the deadline, or at once on a
+ * final refusal. With `explainClose`, as in `actionableTarget`, a tab that
+ * closes after the check was found waiting fails as `INVALID_STATE` that
+ * says what it waited for.
+ */
+export async function waitReady<K extends ReadinessCheck>(target: NodeTarget, check: K, args: Parameters<NodeOps[K]>, { explainClose = false }: { readonly explainClose?: boolean } = {}): Promise<void> {
   let reason = '';
   await pollCondition({
     deadline: target.deadline,
     signal: target.call.signal,
     negated: false,
     evaluate: async () => {
-      const state = (await op(target, check, ...args)) as Readiness;
+      let state: Readiness;
+      try {
+        state = (await op(target, check, ...args)) as Readiness;
+      } catch (cause) {
+        if (explainClose && reason !== '') throw closedWhileWaiting(target, cause, reason);
+        throw cause;
+      }
       if (state.ok) return true;
       if (state.final === true) throw notActionable(`the element cannot take the action: ${state.reason}`);
       reason = state.reason;
@@ -222,10 +244,7 @@ export async function actionableTarget(target: NodeTarget, enabled: boolean | 's
       try {
         answer = await probe();
       } catch (cause) {
-        // A tab that closed while the element waited says why the action never went out. Any other failure, and one once
-        // input went out, keeps its own meaning.
-        const closed = isDisconnectedError(cause) || (cause instanceof EngineError && cause.code === 'INVALID_STATE');
-        if (explainClose && waited && closed && target.page.isClosed()) throw new EngineError('INVALID_STATE', `the tab closed while the element waited to take the action: ${reason}`, { retryable: false, cause });
+        if (explainClose && waited) throw closedWhileWaiting(target, cause, reason);
         throw cause;
       }
       if (typeof answer === 'string') {

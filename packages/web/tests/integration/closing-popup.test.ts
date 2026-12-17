@@ -41,7 +41,7 @@ const BROWSERS: readonly { readonly name: BrowserName; readonly installed: boole
     name: 'chromium',
     installed: true,
     covered: { code: 'APP_NOT_OPEN', message: expect.stringMatching(/waited to take the action: another element \(div#cover\) would receive the click/) },
-    disabled: { code: 'APP_NOT_OPEN', message: expect.stringMatching(/waited to take the action: it is disabled/) },
+    disabled: { code: 'APP_NOT_OPEN', message: expect.stringMatching(/waited to take the action: (it is|the control its label names is) disabled/) },
     reportsClose: true,
     pressClosed: { code: 'ACTION_FAILED' },
     switchIsBox: false,
@@ -158,11 +158,13 @@ describe.each(BROWSERS)('a popup tab a checkbox closes, in $name', ({ name, inst
     await expect(popup.getByRole('checkbox', 'Covered').check()).rejects.toMatchObject(covered);
   });
 
-  it.skipIf(!installed)('fails a check with the reason its click never went out when its box stays disabled until its popup tab closes on its own', async () => {
+  it.skipIf(!installed)('fails a check of a box or its label text with the reason its click never went out when the box stays disabled until its popup tab closes on its own', async () => {
     await using session = await launch(prepared);
     await session.screen.navigate('/opener');
-    const popup = await session.waitForScreen(() => session.screen.getByRole('button', 'Open disabled').click());
-    await expect(popup.getByRole('checkbox', 'Disabled').check()).rejects.toMatchObject(disabled);
+    for (const box of [(popup: typeof session.screen) => popup.getByRole('checkbox', 'Disabled'), (popup: typeof session.screen) => popup.getByText('Disabled')]) {
+      const popup = await session.waitForScreen(() => session.screen.getByRole('button', 'Open disabled').click());
+      await expect(box(popup).check()).rejects.toMatchObject(disabled);
+    }
   });
 });
 
