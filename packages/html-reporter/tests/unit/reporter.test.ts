@@ -118,13 +118,14 @@ describe('renderReport', () => {
 
   const artifact = { kind: 'download', redaction: 'complete', producer: { kind: 'attempt' } } as const;
 
-  it('embeds the files the report names under the results directory, except downloads not scanned for secrets', async () => {
+  it('embeds the files the report names under the results directory, app log files as they are, except downloads not scanned for secrets', async () => {
     root = await mkdtemp(path.join(tmpdir(), 'e2e-html-'));
     const results = path.join(root, '.e2e', 'results');
     await mkdir(path.join(results, 'a'), { recursive: true });
     await writeFile(path.join(results, 'a', 'shot.png'), 'png bytes');
     await writeFile(path.join(results, 'a', 'page.html'), '<script>alert(1)</script>');
     await writeFile(path.join(results, 'a', 'export.pdf'), 'unscanned bytes');
+    await writeFile(path.join(results, 'a', 'default.jsonl'), '{"kind":"log"}\n');
     await writeFile(path.join(root, 'secret.txt'), 'outside');
     const report = withArtifacts([
       { ...artifact, id: 'shot', kind: 'screenshot', mediaType: 'image/png', path: 'a/shot.png' },
@@ -132,6 +133,7 @@ describe('renderReport', () => {
       { ...artifact, id: 'gone', mediaType: 'video/webm', path: 'a/video.webm' },
       { ...artifact, id: 'escape', mediaType: 'text/plain', path: '../../secret.txt' },
       { ...artifact, id: 'unscanned', mediaType: 'application/pdf', path: 'a/export.pdf', redaction: 'incomplete' },
+      { ...artifact, id: 'log', kind: 'log', mediaType: 'application/x-ndjson', path: 'a/default.jsonl' },
     ]);
 
     const file = await renderReport({ ...finishedRun(root), report }, { media: 'embed' }, TEMPLATE);
@@ -142,6 +144,7 @@ describe('renderReport', () => {
       files: {
         'a/shot.png': `data:image/png;base64,${Buffer.from('png bytes').toString('base64')}`,
         'a/page.html': `data:application/octet-stream;base64,${Buffer.from('<script>alert(1)</script>').toString('base64')}`,
+        'a/default.jsonl': `data:application/x-ndjson;base64,${Buffer.from('{"kind":"log"}\n').toString('base64')}`,
       },
     });
     expect(file.note).toMatch(/^\(one file, \d+ KB\)$/u);

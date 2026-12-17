@@ -16,7 +16,7 @@ import type { LocatorExpression, SemanticNode } from '@e2e-dev/core/lib/engine/s
 import { TestError } from '@e2e-dev/core/lib/internal/errors';
 import { describeExpression } from '@e2e-dev/core/lib/locator/expression';
 import { locateQuery } from '../../src/session-tools/catalog.ts';
-import { navigationLine, nodeQueries, SessionTestLines } from '../../src/session-tools/test-lines.ts';
+import { navigationLine, nodeQueries, SessionTestLines, type TestLineOptions } from '../../src/session-tools/test-lines.ts';
 import { invokeTool } from '../../src/session-tools/tools.ts';
 import { fakeExecutorContext, wholeVocabularyContexts } from '../helpers/fake-executor-context.ts';
 
@@ -33,10 +33,12 @@ interface Fake {
   /** Top edge; every node is 100 by 20 at x 0, so no two boxes overlap. */
   readonly y: number;
   readonly children?: readonly Fake[];
+  readonly framePath?: readonly string[];
 }
 
 const listed = (node: Fake): ExecutorNode => ({
   id: node.id,
+  ...(node.framePath === undefined ? {} : { framePath: node.framePath }),
   ...(node.role === undefined ? {} : { role: node.role }),
   ...(node.name === undefined ? {} : { name: node.name }),
   ...(node.text === undefined ? {} : { text: node.text }),
@@ -48,6 +50,7 @@ const listed = (node: Fake): ExecutorNode => ({
 
 const read = (node: Fake): SemanticNode => ({
   ref: { id: `located-${node.id}`, revision: 'l1' },
+  ...(node.framePath === undefined ? {} : { framePath: node.framePath }),
   ...(node.role === undefined ? {} : { role: node.role }),
   ...(node.name === undefined ? {} : { name: node.name }),
   ...(node.text === undefined ? {} : { text: node.text }),
@@ -77,6 +80,7 @@ async function harness(options: {
   readonly matches: Readonly<Record<string, readonly Fake[]>>;
   readonly actions?: Partial<ExecutorActions>;
   readonly tree?: boolean;
+  readonly resolve?: TestLineOptions['resolve'];
   readonly hasAgent?: boolean;
   /** The open tabs each observation reports, read anew for each. */
   readonly tabs?: () => ExecutorObservation['tabs'];
@@ -115,6 +119,7 @@ async function harness(options: {
     query: locateQuery,
     resolve: async (expression: LocatorExpression): Promise<readonly SemanticNode[]> => {
       resolves += 1;
+      if (options.resolve !== undefined) return options.resolve(expression);
       return (options.matches[describeExpression(expression)] ?? []).map(read);
     },
     redact: (text) => text.replaceAll('sk-live-0000', '<secret:apiKey>'),
@@ -197,6 +202,79 @@ describe('SessionTestLines', () => {
   });
 
   const save: Fake = { id: 'n2', role: 'button', name: 'Save', y: 40 };
+
+  it('scopes the probe and the narrowed line to the same nested document', async () => {
+    const framePath = ['#outer', 'iframe:nth-child(2)'];
+    const first = { ...save, framePath };
+    const second = { ...first, id: 'n3', y: 80 };
+    const probes: LocatorExpression[] = [];
+    const session = await harness({
+      screen: [{ ...save, id: 'n1' }, { id: 'doc', y: 0, framePath, children: [first, second] }],
+      matches: {},
+      resolve: async (expression) => {
+        probes.push(expression);
+        if (expression.kind !== 'custom' || expression.source === undefined) return [];
+        if (expression.source.kind === 'index') return [read(second)];
+        return describeExpression(expression.source) === 'getByRole("button", name: "Save")' ? [read(first), read(second)] : [];
+      },
+    });
+    const line = 'await screen.frameLocator("css:light=#outer").frameLocator("css:light=iframe:nth-child(2)").getByRole("button", "Save").nth(1).tap();';
+    expect(noteOf(await session.run('tap', { target: second.id }))).toContain(`Test line: ${line} // frame selected by position; 2 of 2 matches`);
+    for (const probe of probes) expect(probe).toMatchObject({ kind: 'custom', type: 'observedTarget', value: [second.id, ...framePath] });
+    expect(probes.at(-1)).toMatchObject({ source: { kind: 'index', index: 1 } });
+    expect(session.lines.draft()).toContain(line);
+    expect(session.lines.draft()).toContain('import test from your web engine package');
+  });
+
+  it('describes an unnamed control as unique only in its frame', async () => {
+    const button = { id: 'n3', role: 'button', y: 80, framePath: ['[name="panel:nth-child(1)"]'] };
+    const session = await harness({ screen: [save, button], matches: {}, resolve: async () => [read(button)] });
+    expect(noteOf(await session.run('tap', { target: button.id }))).toContain('.getByRole("button").tap(); // the only button in this frame');
+  });
+
+  it('skips the line when a sibling takes the frame position during the probe', async () => {
+    const button = { ...save, framePath: ['iframe:nth-child(1)'] };
+    let moved = false;
+    const session = await harness({
+      screen: [button],
+      matches: {},
+      resolve: async () => {
+        if (moved) return [];
+        moved = true;
+        return [read(button)];
+      },
+    });
+    const tapped = await session.run('tap', { target: save.id });
+    expect(tapped).toContain('Tapped #n2.');
+    expect(tapped).toContain('No test line: the frame path or locator changed');
+    expect(session.lines.draft()).not.toContain('.tap()');
+  });
+
+  it.each(['rejects', 'ignores'])('keeps the tap but omits its line when the engine %s the document scope', async (behavior) => {
+    const session = await harness({
+      screen: [{ ...save, framePath: ['#frame'] }],
+      matches: {},
+      resolve: async (expression) => {
+        if (behavior === 'rejects' && expression.kind === 'custom') throw new Error('unsupported locator');
+        return [read(save)];
+      },
+    });
+    const tapped = await session.run('tap', { target: save.id });
+    expect(tapped).toContain('Tapped #n2.');
+    expect(tapped).toContain('No test line:');
+    expect(session.resolves()).toBeGreaterThan(0);
+    expect(session.lines.draft()).not.toContain('.tap()');
+  });
+
+  it.each(['<secret:apiKey>', 'sk-live-0000'])('declines a sensitive frame selector (%s) before probing', async (secret) => {
+    const session = await harness({
+      screen: [{ ...save, framePath: ['#parent', `[name="${secret}"]`] }],
+      matches: {},
+    });
+    expect(await session.run('tap', { target: save.id })).toContain('No test line: a frame selector contains a secret');
+    expect(session.lines.draft()).not.toContain(secret);
+    expect(session.resolves()).toBe(0);
+  });
 
   it('answers an action with its line after the lead, and test_lines collects it', async () => {
     const session = await harness({ screen: [save], matches: { 'getByRole("button", name: "Save")': [save] } });
@@ -363,6 +441,32 @@ describe('SessionTestLines', () => {
     expect(session.resolves()).toBe(10);
   });
 
+  it('omits multi-file uploads in nested frames before probing', async () => {
+    const field = { id: 'n42', role: 'button', name: 'Attach', y: 80, framePath: ['#outer', '#attachments'] };
+    const session = await harness({
+      screen: [field],
+      matches: {},
+    });
+    const result = await session.run('upload', { target: field.id, files: ['a.png', 'b.png'] });
+    expect(result).toContain('Uploaded "a.png", "b.png"');
+    expect(result).toContain('No test line: replay cannot verify the destination of an upload inside a frame');
+    expect(session.lines.draft()).toContain('// upload: no test line');
+    expect(session.lines.draft()).not.toContain('setInputFiles');
+  });
+
+  it.each(['admin.password', 'apiKey'])('omits a nested frame fill for %s before probing', async (name) => {
+    const field = { id: 'n41', role: 'textbox', name: 'Password', y: 80, framePath: ['#outer', '#login'] };
+    const session = await harness({
+      screen: [field],
+      matches: {},
+    });
+    const result = await session.run('type_secret', { target: field.id, name });
+    expect(result).toContain(`Filled secret "${name}"`);
+    expect(result).toContain('No test line: replay cannot verify the destination of a secret inside a frame');
+    expect(session.lines.draft()).toContain('// type_secret: no test line');
+    expect(session.lines.draft()).not.toContain('.fill(');
+  });
+
   it('writes credentials and secrets by name, never by value', async () => {
     const user: Fake = { id: 'n40', role: 'textbox', name: 'Username', y: 40 };
     const password: Fake = { id: 'n41', role: 'textbox', name: 'Password', y: 80 };
@@ -523,6 +627,25 @@ describe('SessionTestLines', () => {
     const matches = { 'getByRole("button", name: "Save")': [save], 'getByRole("textbox", name: "Notes")': [notes], 'getByRole("combobox", name: "Plan")': [plan] };
     // Every verb but the bare-point ones: the point tools act on the listed control under the point by id.
     const byId = (Object.keys(fakeExecutorContext().context.actions) as ExecutorVerb[]).filter((verb) => verb !== 'tapAt' && verb !== 'hoverAt' && verb !== 'dragAt' && verb !== 'swipeAt');
+
+    it.each(['type', 'type_at'])('records ordinary text but omits credential usernames in nested frames with %s', async (tool) => {
+      const field = { ...notes, framePath: ['#outer', '#login'] };
+      const session = await harness({
+        screen: [field], actions: pointActions, verbs: byId,
+        matches: {},
+        resolve: async () => [read(field)],
+      });
+      const target = tool === 'type' ? { target: field.id } : { x: 20, y: 220 };
+      await session.run('screenshot', {});
+      const result = await session.run(tool, { ...target, value: 'ada@example.test' });
+      expect(result).toContain('No test line: replay cannot verify the destination of a credential username inside a frame');
+      expect(session.resolves()).toBe(0);
+      expect(session.lines.draft()).toContain(`// ${tool}: no test line`);
+      expect(session.lines.draft()).not.toContain('ada@example.test');
+      expect(session.lines.draft()).not.toContain('credentials.user');
+      await session.run('screenshot', {});
+      expect(noteOf(await session.run(tool, { ...target, value: 'Hello' }))).toContain('getByRole("textbox", "Notes").fill("Hello");');
+    });
 
     it('prints nothing for a point tool before the first screenshot, which does not act', async () => {
       const session = await harness({ screen: [save], matches, actions: pointActions });

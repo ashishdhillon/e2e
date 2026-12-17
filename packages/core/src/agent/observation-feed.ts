@@ -9,12 +9,13 @@
  */
 
 import { diagnosticCall, type SemanticNode } from '../engine/surface.ts';
-import { relocateDescriptor } from '../cache/relocate.ts';
+import { hasTwinsWithoutTestId, matchedTierRank, relocateDescriptor } from '../cache/relocate.ts';
 import { TestError } from '../internal/errors.ts';
 import { checkObservedLocation } from '../internal/urls.ts';
 import { takesText } from '../internal/roles.ts';
 import type { StepAgentDetails, VisionDegradation } from '../run/steps.ts';
-import { describeTarget } from './actions.ts';
+import type { TraceTargetDescriptor } from '../cache/trace.ts';
+import { describeTarget, withinKey, type Placement } from './actions.ts';
 import type { StepEvidence } from './derived.ts';
 import { AgentError } from './error.ts';
 import type { ExecutorObservation, ExecutorObserveOptions, ExecutorTarget } from './executor.ts';
@@ -54,6 +55,9 @@ const MAX_RECENT_OBSERVATIONS = 8;
  * the oldest dropped first past this many.
  */
 const MAX_SHOWN_TEXTS = 4_096;
+
+/** A container label that encodes list position ("1", "#2", "1st", "Rank 2", "Row 1") rather than record identity. */
+const POSITIONAL_CONTAINER_KEY = /^(?:(?:rank|row|line|pos(?:ition)?|no\.?)\s+)?#?\d+(?:st|nd|rd|th)?[.)]?$/iu;
 
 
 /** Refinding an old id needs the nodes and viewport, never the screenshot or formatted listing. */
@@ -267,7 +271,8 @@ export class ObservationFeed {
     if (latest.kind === 'pixels') {
       throw new AgentError('LOCATOR_NOT_FOUND', 'semantic capture is unavailable; previous node ids are no longer valid, so use the current screenshot');
     }
-    const node = target instanceof ReplayTarget ? target.resolve(latest.nodes) : latest.nodes.get(id) ?? this.refound(id, latest);
+    let node = latest.nodes.get(id) ?? this.refound(id, latest);
+    if (node !== undefined && target instanceof ReplayTarget && !target.matches(node, latest.nodes)) node = undefined;
     return { id, node, observation: latest };
   }
 
@@ -288,9 +293,42 @@ export class ObservationFeed {
    * through the queued observe: this runs inside a queued action body, and a
    * queued observation would wait on its own caller.
    */
-  async relocate(stale: RedactedNode, target: ExecutorTarget): Promise<Resolved | undefined> {
-    const descriptor = target instanceof ReplayTarget ? target : describeTarget(stale);
-    if (descriptor === undefined) return undefined;
+  async relocate(
+    stale: RedactedNode,
+    target: ExecutorTarget,
+    previous: SemanticAgentObservation,
+    placement?: Placement,
+    allowGlobalStrict = true,
+  ): Promise<Resolved | undefined> {
+    const found = await this.relocateStale(stale, previous, placement, allowGlobalStrict);
+    if (found === undefined || !(target instanceof ReplayTarget)) return found;
+    // A replayed action must also still match its recorded descriptor on the tier that first found it:
+    // a same-named replacement without the test id replay matched is refused, not retried.
+    return target.matches(found.node, found.observation.nodes) ? found : undefined;
+  }
+
+  /** The stale node re-found by its own observed fields, under every guard a live action's retry has. */
+  private async relocateStale(
+    stale: RedactedNode,
+    previous: SemanticAgentObservation,
+    placement: Placement | undefined,
+    allowGlobalStrict: boolean,
+  ): Promise<Resolved | undefined> {
+    const base = describeTarget(stale);
+    if (base === undefined) return undefined;
+    const wasUniqueGlobal =
+      relocateDescriptor(base, previous.nodes).kind === 'found' && matchedTierRank(base, previous.nodes) === 0;
+    const rawWithin = placement?.within === undefined ? undefined : withinKey(placement.within);
+    // Reject bare positional row labels ("1", "2") as a container discriminator: they stay put when rows reorder.
+    const within = rawWithin !== undefined && !POSITIONAL_CONTAINER_KEY.test(rawWithin) ? rawWithin : undefined;
+    const scopedBase: TraceTargetDescriptor = within === undefined ? base : { ...base, within };
+    // Check scoped uniqueness directly on the previous observation rather than via describePosition (which caps at 1,000
+    // twins and counts shape-tier twins even when an exact testId is unique).
+    const wasUniqueScoped =
+      within !== undefined &&
+      relocateDescriptor(scopedBase, previous.nodes).kind === 'found' &&
+      matchedTierRank(scopedBase, previous.nodes) === 0;
+    if (!wasUniqueGlobal && !wasUniqueScoped) return undefined;
     this.accounting.checkpoint();
     const observation = await instrumentPhase(
       this.runtime,
@@ -300,14 +338,48 @@ export class ObservationFeed {
     );
     this.publish(observation);
     if (observation.kind === 'pixels') return undefined;
-    if (descriptor instanceof ReplayTarget) {
-      const node = descriptor.resolve(observation.nodes);
+    // A globally unique testId checks strict matches across the screen first: a unique match follows the control across
+    // container labels, and an ambiguous strict match stops instead of falling back to a semantic neighbor in the old container.
+    if (base.testId !== undefined && wasUniqueGlobal) {
+      const globalRank = matchedTierRank(base, observation.nodes);
+      if (globalRank === 0) {
+        const strictGlobal = relocateDescriptor(base, observation.nodes);
+        if (strictGlobal.kind !== 'found') return undefined;
+        if (allowGlobalStrict) {
+          const node = observation.nodes.get(strictGlobal.id);
+          return node === undefined ? undefined : { node, observation };
+        }
+      }
+    }
+    const twinsWithoutTestId =
+      placement?.twinsWithoutTestId === true ||
+      hasTwinsWithoutTestId(stale, undefined, previous.nodes) ||
+      hasTwinsWithoutTestId(stale, undefined, observation.nodes);
+    const descriptor: TraceTargetDescriptor = {
+      ...scopedBase,
+      ...(twinsWithoutTestId ? { twinsWithoutTestId: true } : {}),
+    };
+    const relocated = relocateDescriptor(descriptor, observation.nodes);
+    if (relocated.kind === 'found') {
+      const node = observation.nodes.get(relocated.id);
       return node === undefined ? undefined : { node, observation };
     }
-    const relocated = relocateDescriptor(descriptor, observation.nodes);
-    if (relocated.kind !== 'found') return undefined;
-    const node = observation.nodes.get(relocated.id);
-    return node === undefined ? undefined : { node, observation };
+    // A control without a testId that has been globally unique on every look so far keeps relocating
+    // if its container label changes during the same re-render (e.g. "Loading..." -> "Results").
+    if (
+      relocated.failure === 'target-not-found' &&
+      base.testId === undefined &&
+      within !== undefined &&
+      wasUniqueGlobal &&
+      allowGlobalStrict
+    ) {
+      const globalStrict = relocateDescriptor(base, observation.nodes);
+      if (globalStrict.kind === 'found' && matchedTierRank(base, observation.nodes) === 0) {
+        const node = observation.nodes.get(globalStrict.id);
+        return node === undefined ? undefined : { node, observation };
+      }
+    }
+    return undefined;
   }
 
   /**

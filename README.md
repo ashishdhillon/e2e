@@ -30,7 +30,13 @@ test('a member upgrades to Pro', async ({ agent, screen }) => {
 });
 ```
 
-Bring your own subscription, API key, or local model.
+You can use Claude Code, Codex, GitHub Copilot or another subscription
+without a separate API key. Local models and API keys work too.
+
+When a coding agent sets up or migrates tests, it should keep your chosen
+or configured provider. If you haven't picked one, it should ask which
+login to use and wait for your answer before writing config or tests.
+Ask explicitly for locators only to skip agent setup.
 
 ## A release gate in CI
 
@@ -38,8 +44,8 @@ A suite that gates a release must give the same result every time it runs
 on a commit. e2e can run that suite with no model call:
 
 - Your coding agent writes tests with exact locators and assertions. They
-  need no model and no key. On the web, they run in Chromium, Firefox, and
-  WebKit through Playwright.
+  need no model and no key. On the web, they run on Chromium directly over CDP,
+  and on Firefox and WebKit through Playwright.
 - An `agent.act` step that a later assertion verifies records its actions.
   Commit the recordings in `.e2e/cache/` and CI replays them with no model
   call. With `npx e2e run --strict-cache`, `agent.act` never calls a model:
@@ -92,7 +98,7 @@ every tool.
 | --- | --- |
 | [`e2e`](https://www.npmjs.com/package/e2e) | The SDK, runner, and CLI. |
 | [`@e2e-dev/core`](https://e2e.com/docs/core) | Drives a browser, a device, or a Mac app from your own program, with an optional agent and no test runner. `e2e` is built on it. |
-| [`@e2e-dev/web`](https://www.npmjs.com/package/@e2e-dev/web) | Browser engine: Chromium, Firefox, and WebKit through Playwright. |
+| [`@e2e-dev/web`](https://www.npmjs.com/package/@e2e-dev/web) | Browser engine: Chromium directly over CDP; Firefox and WebKit through Playwright. |
 | [`@e2e-dev/mobile`](https://www.npmjs.com/package/@e2e-dev/mobile) | iOS and Android engine: simulators and emulators through agent-device. |
 | [`@e2e-dev/desktop`](https://www.npmjs.com/package/@e2e-dev/desktop) | Desktop engine, experimental: native apps on macOS and Windows through its own Rust accessibility driver. |
 | [`@e2e-dev/electron`](https://e2e.com/docs/electron) | Electron engine, experimental: an Electron app's windows through Chromium's accessibility tree. |

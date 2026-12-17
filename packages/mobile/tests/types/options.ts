@@ -1,4 +1,5 @@
 /** Compile-time assertions for the device engine's options and the hosted device provider seam. */
+import { mobile } from '../../src/index.ts';
 import type { DeviceLease, DeviceProvider, DeviceRequest, DeviceSession, MobileOptions, MobileAppOpenOptions } from '../../src/index.ts';
 
 ({ platform: 'ios', device: 'iPhone 16' }) satisfies MobileOptions;
@@ -18,9 +19,32 @@ const farm = {
 } satisfies DeviceProvider;
 ({ platform: 'ios', device: farm }) satisfies MobileOptions;
 ({ id: 'lease-1', daemon: { baseUrl: 'http://10.0.0.7:4700' } }) satisfies DeviceLease;
+// @ts-expect-error the lease cannot set the coordinate density.
+({ id: 'lease-1', client: { coordinateDensity: 2.625 } }) satisfies DeviceLease;
+// @ts-expect-error the lease cannot set the coordinate unit.
+({ id: 'lease-1', client: { coordinateUnit: 'dp' } }) satisfies DeviceLease;
 
 // @ts-expect-error the platform is ios or android.
 ({ platform: 'web' }) satisfies MobileOptions;
+({ platform: 'android', coordinates: 'px' }) satisfies MobileOptions;
+({ platform: 'android', coordinates: process.env['E2E_COORDINATES'] === 'px' ? 'px' : undefined }) satisfies MobileOptions<'android'>;
+// @ts-expect-error coordinates is Android only: iOS always uses points.
+({ platform: 'ios', coordinates: 'px' }) satisfies MobileOptions<'ios'>;
+// @ts-expect-error mobile() takes coordinates on Android only.
+mobile({ platform: 'ios', coordinates: 'px' });
+// @ts-expect-error the unit is dp or px.
+({ platform: 'android', coordinates: 'pt' }) satisfies MobileOptions;
+mobile({ platform: 'android', coordinates: 'dp' });
+
+// A wrapper generic over the platform and an interface that extends the options both compile.
+function mobileFor<P extends 'ios' | 'android'>(platform: P) {
+  return mobile({ platform });
+}
+mobileFor('ios');
+interface FarmOptions extends MobileOptions {
+  readonly farm: string;
+}
+({ platform: 'android', farm: 'eu' }) satisfies FarmOptions;
 // @ts-expect-error the snapshot mode is full or interactive.
 ({ platform: 'ios', snapshot: 'all' }) satisfies MobileOptions;
 // @ts-expect-error settle is milliseconds or false; true names no window.

@@ -127,12 +127,20 @@ Confira os vídeos antes de compartilhar o artefato ou uma página com mídia
 incorporada. Veja [O que ainda pode vazar](/security#what-can-still-leak).
 </Warning>
 
-Para compartilhar um único arquivo, defina `htmlReporter({ media: 'embed' })`.
-A página passa a conter as capturas de tela e os vídeos, então cresce a cada
-gravação. Um vídeo que um navegador hospedado ou um serviço de dispositivos
-guarda continua sendo um link. `media: 'none'` deixa essas mídias de fora,
-para uma página pequena, só de texto.
-[`htmlReporter()`](/reference/reporters#htmlreporter) lista todas as opções.
+Para compartilhar um único arquivo, defina
+`htmlReporter({ media: 'screenshots' })` (incorpora só as capturas de tela e
+pula vídeos e downloads) ou `htmlReporter({ media: 'embed' })` (incorpora as
+capturas de tela e os vídeos, então o arquivo cresce a cada gravação). Um vídeo
+que um navegador hospedado ou um serviço de dispositivos guarda continua sendo
+um link. `media: 'none'` deixa as mídias de fora, para uma página pequena, só
+de texto. [`htmlReporter()`](/reference/reporters#htmlreporter) lista todas as
+opções.
+
+No GitHub Actions, passe `htmlReport()` para
+[`github({ artifact: htmlReport() })`](/github#pull-request-artifacts) de
+`@e2e-dev/github` para publicar o relatório interativo direto na aba
+**Artifacts** do pull request (com as capturas de tela incorporadas por padrão
+e sem precisar repassar um arquivo local).
 
 ## Próximos passos
 

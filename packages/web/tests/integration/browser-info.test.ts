@@ -10,11 +10,9 @@ import { existsSync } from 'node:fs';
 import { firefox, webkit } from 'playwright-core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { BrowserName, WebEngine, WebOptions } from '../../src/index.ts';
-import type { PlaywrightSurface } from '../../src/surface.ts';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
 import { closeRemoteChrome, launchRemoteChrome, type RemoteChrome } from '../helpers/cdp-host.ts';
-import { appAt, driverOf, call, openHandle, startWorker, testStep, type OpenedHandle, type Driver } from '../helpers/harness.ts';
-import type { WebWorker } from '../../src/worker.ts';
+import { appAt, driverOf, call, openHandle, startWorker, testStep, type OpenedHandle, type Driver, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
 
 /** What the page itself knows of its browser's version: the full one on Chromium, the user agent's elsewhere. */
 function pageVersion(browser: Driver): Promise<string> {
@@ -41,12 +39,12 @@ afterAll(async () => {
 /** One worker of an engine built from some options, and the handle a test runs on. */
 interface Running {
   readonly engine: WebEngine;
-  readonly worker: WebWorker;
+  readonly worker: AnyWorker;
   readonly opened: OpenedHandle;
 }
 
 /** The web operations and metadata for `handle`. */
-function fixtureOf(handle: PlaywrightSurface): Driver {
+function fixtureOf(handle: AnySurface): Driver {
   return driverOf(handle, [], { action: 30_000, test: 30_000 });
 }
 

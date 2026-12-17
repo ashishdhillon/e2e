@@ -1,0 +1,233 @@
+---
+title: Error
+description: "Referensi error e2e, termasuk semua kode error yang mungkin muncul, kelasnya, dan kode keluar yang ditetapkan."
+"og:image": "https://e2e.com/docs/images/og/reference/errors.png?v=b184354c61"
+"twitter:image": "https://e2e.com/docs/images/og/reference/errors.png?v=b184354c61"
+---
+
+Setiap error runner memiliki kelas dan kode. Kelas menentukan kode keluar,
+sedangkan kode menjelaskan penyebabnya. Pengecualian berlaku untuk
+`e2e login`, `e2e logout`, dan `e2e models`, seperti dijelaskan di
+[Kode keluar](#exit-codes).
+
+```ts title="tests/upgrade.e2e.ts"
+import { isAgentError, test } from 'e2e';
+
+test('upgrade to Pro', async ({ app, agent }) => {
+  await app.open();
+  try {
+    await agent.act('upgrade the workspace to Pro');
+  } catch (error) {
+    if (isAgentError(error) && error.code === 'STEP_TIMEOUT') {
+      // the step ran out of time; the message carries the last judgment
+      console.error(error.category, error.details);
+    }
+    throw error;
+  }
+});
+```
+
+## Referensi
+
+### Kode keluar
+
+| Kelas | Kode keluar |
+| --- | ---: |
+| test | 1 |
+| configuration | 2 |
+| infrastructure | 3 |
+| internal | 4 |
+| interrupted | 130 |
+
+- Dalam run campuran, kode dengan prioritas tertinggi yang muncul akan
+  digunakan: `130 > 4 > 3 > 2 > 1 > 0`. Laporan tetap menyimpan setiap hasil.
+- Tes yang pembersihannya gagal (misalnya video wajib belum difinalisasi atau
+  sesi tidak ditutup) keluar dengan kode error pembersihan tersebut, biasanya
+  `3`.
+- Kegagalan assertion saat penyiapan dihitung sebagai kegagalan tes dan
+  melewati tes yang bergantung padanya. Infrastruktur penyiapan yang tidak
+  tersedia tetap menggunakan kelas konfigurasi atau infrastruktur.
+- Kelas `internal` dan kode keluar `4` disediakan untuk pelanggaran invarian
+  runner. Saat ini, tidak ada kode pihak pertama yang mengeluarkan kelas ini.
+- `e2e login`, `e2e logout`, dan `e2e models` mencetak pesan kegagalan tanpa
+  kode lalu keluar dengan `1`, atau `130` jika proses login atau pemilihan
+  dibatalkan.
+
+Perlu tidaknya job CI dijalankan ulang bergantung pada kodenya:
+
+| Kode keluar | Arti | Perlu menjalankan ulang job? |
+| ---: | --- | --- |
+| 1 | Tes gagal | Hanya jika tes tidak stabil |
+| 2 | Konfigurasi, pengumpulan, atau kebijakan | Perbaiki masalah yang dilaporkan terlebih dahulu |
+| 3 | Kegagalan infrastruktur engine, proses aplikasi, provider model, artefak, atau pembersihan | Jika penyebabnya sementara |
+| 4 | Error internal runner | Laporkan |
+| 130 | Run terinterupsi | |
+
+| Kode | Deskripsi |
+| --- | --- |
+| [Kode agent](#agent-codes) | Nilai `code` dari `AgentError` |
+| [Kode runner](#runner-codes) | String biasa pada keluaran dan laporan |
+| [Error kode tes](#test-code-errors) | Dilemparkan dari kode tes |
+
+### AgentError
+
+`AgentError` adalah kegagalan agent yang diklasifikasikan runner dan diekspor
+dari `e2e`.
+
+```ts
+export class AgentError extends Error {
+  readonly code: AgentErrorCode;
+  readonly category: 'test' | 'configuration' | 'infrastructure' | 'internal' | 'interrupted';
+  readonly retryable: boolean;
+  readonly details: ErrorDetails | undefined;
+  readonly explanation: string;
+  readonly screenshot?: string;
+  readonly blocked: boolean;
+}
+```
+
+| Kolom | Deskripsi |
+| --- | --- |
+| `code` | Salah satu [kode agent](#agent-codes), ditetapkan runner dan tidak pernah diambil dari teks model. |
+| `category` | Kelas error di bagian [Kode keluar](#exit-codes). Nilai ini menentukan kode keluar. |
+| `details` | Fakta terstruktur: locator, nilai yang diharapkan, yang diamati, jumlah kecocokan, dan waktu tunggu. |
+| `explanation` | Teks yang disanitasi dan dibatasi panjangnya. Nilainya sama dengan `message`. |
+| `screenshot` | Path artefak yang hanya tersedia jika bukti berhasil diambil dan diizinkan. |
+| `blocked` | Bernilai `true` jika kegagalan menunjukkan langkah terblokir, bukan kegagalan produk. |
+
+<Note>
+Di file tes, `instanceof AgentError` dapat bernilai false. Gunakan
+`isAgentError` dari `e2e`, lalu tentukan alur berdasarkan `code`, seperti pada
+contoh di bagian atas halaman ini.
+</Note>
+
+#### Kode agent
+
+Anggota union tertutup `AgentErrorCode`. `blocked:` menamai kategori yang
+dilaporkan verdict terblokir sebagai penghambat.
+
+| Kode | Kondisi terjadinya | Kelas | Keluar |
+| --- | --- | --- | ---: |
+| `AUTH_CREDENTIAL_UNAVAILABLE` | `Secret` atau `credentials.user()` merujuk ke kredensial yang tidak ada di `config.credentials`, pemanggilan berjalan di luar runner aktif, atau provider kata sandi tidak mengembalikan string minimal 6 karakter (titik kode) | configuration | 2 |
+| `AUTH_CREDENTIAL_INVALID` | Aplikasi menolak kredensial yang dikonfigurasi (blocked: credentials) | configuration | 2 |
+| `SECRET_UNAVAILABLE` | `Secret` atau `secrets.get()` saat run merujuk ke secret yang tidak ada di `config.secrets`, provider secret tidak mengembalikan string minimal 6 karakter (titik kode), atau engine menyelesaikan secret yang tidak dideklarasikan di `secrets` miliknya. Termasuk handle `secrets.get(name)` (`@e2e-dev/core`) yang dipakai untuk secret yang tidak diteruskan ke `launch` | configuration | 2 |
+| `ENVIRONMENT_UNAVAILABLE` | Lingkungan yang diuji tidak aktif atau tidak dapat dijangkau, bukan karena aplikasi itu sendiri (blocked: environment) | infrastructure | 3 |
+| `SEED_DATA_MISSING` | Data yang dibutuhkan langkah tidak tersedia di lingkungan (blocked: seed_data) | configuration | 2 |
+| `TEST_SETUP_FAILED` | Prasyarat tes di luar produk gagal disiapkan (blocked: test_setup). Termasuk fixture `test.extend()` yang melanggar kontraknya: mengembalikan hasil tanpa memanggil `use()`, atau memanggilnya dua kali. Pada target perangkat, `app.open()`, `context.storage.clear()`, `app.open({ app })`, `screen.navigate()` ke sebuah tautan, atau `context.setPermission()` ke aplikasi bernama atau yang dipatok yang dilaporkan agent-device belum terinstal. Peluncuran bundle id iOS bertitik yang tidak ada di simulator tanpa izin yang perlu ditetapkan atau di iPhone fisik tanpa `relaunch`, dan tautan Android yang terikat ke paket yang tidak ada, tetap `ENGINE_FAILURE`: agent-device memulainya tanpa pemeriksaan instalasi | configuration | 2 |
+| `AUTOMATION_UNSUPPORTED` | Langkah memerlukan interaksi yang tidak dapat dilakukan tool yang tersedia, misalnya klik kanan di perangkat (blocked: automation) | test | 1 |
+| `MODEL_UNAVAILABLE` | Model belum dikonfigurasi: `agents.<name>.model` pada agent bawaan tidak berisi instance model AI SDK (pesan menyebut agent yang dipilih), atau GitHub Copilot tidak menyediakan model yang dikonfigurasi untuk akun ini (`model_not_supported`; pesan menyebut nama model). Error ini dicatat sekali pada tingkat run dan run dihentikan. Selain itu, pemanggilan model agent bawaan tanpa kunci yang dikonfigurasi termasuk dalam kode ini: paket provider tidak menemukan API key pada variabelnya, atau Vercel AI Gateway tidak menemukan API key maupun token OIDC. Pesan menyebut variabelnya, misalnya `AI_GATEWAY_API_KEY is not set`. Kegagalan ini tidak menghentikan run dan tidak dicoba ulang: hanya langkah yang memanggil model yang gagal, sehingga langkah `agent.act` yang memutar ulang [rekaman](/cache) dan tes tanpa pemanggilan agent tetap berjalan. Dalam run tes, model yang tidak tersedia terdeteksi saat fixture `agent` pertama kali diambil; model yang tidak disediakan terdeteksi saat pemanggilan pertama. `e2e explore` melakukan pemeriksaan sebelum memulai: agent bawaan harus memiliki model, dan executor khusus yang dipertahankan (yang memiliki `extend`) memerlukan `answer`, `judge`, atau `model` untuk merencanakan langkah. Dalam run tes, executor khusus tanpa model tidak diperiksa: langkah `act` dan `assert` tetap berjalan, sedangkan `waitFor` atau `extract` gagal dengan kode ini pada pemanggilan pertama jika baik entri maupun executor tidak memiliki `judge` atau `model`, dan executor tidak memiliki `answer`. Tidak ada [rekaman](/cache) yang dikeluarkan dari cache. | configuration | 2 |
+| `POLICY_DENIED` | Kebijakan keamanan menolak operasi: tujuan yang dilarang, pengisian yang tidak diizinkan, `vision: 'only'` tanpa piksel, pembacaan dari kolom aman, atau skema input sebuah tool maupun skema `agent.extract` yang terlalu dalam untuk disamarkan deskripsinya. Termasuk tautan `screen.navigate` dengan skema yang ditolak. [Penolakan kebijakan](/reference/security#policy-denials) mencantumkan semua kasus | configuration | 2 |
+| `APP_UNREACHABLE` | URL aplikasi tidak dapat dijangkau, perintah aplikasi berhenti atau melewati `startupTimeout`, atau fungsi `env` tidak mengembalikan hasil dalam batas `startupTimeout`. Jika proses berhenti setelah siap selama `e2e run`, tes yang sedang aktif diinterupsi dan tes dalam antrean dilewati hanya untuk target dependen yang masih memiliki pekerjaan. Lihat [perintah aplikasi](/reference/config#command) untuk diagnostik. Dalam agent, kode ini juga berlaku untuk kegagalan engine tanpa kode yang lebih spesifik. Di perangkat, pesan dapat menunjukkan runner otomasi iOS yang sibuk atau macet serta cara memulihkannya. Lihat [Mobile](/mobile#troubleshooting). | infrastructure | 3 |
+| `APP_ALREADY_RUNNING` | `readyUrl` merespons sebelum `app.command` target dijalankan, dan `reuseExisting` tidak diaktifkan. Hentikan proses tersebut atau setel `reuseExisting: true` untuk run lokal | infrastructure | 3 |
+| `MODEL_PROVIDER_FAILED` | Kegagalan transport provider (error jaringan, 5xx, batas laju, kunci ditolak provider, atau tidak ada respons dalam 120 dtk) setelah maksimal 5 percobaan ulang transport untuk setiap pemanggilan model. Percobaan ini mematuhi `retry-after` dan tetap dalam batas waktu langkah. Batas 120 dtk mencakup seluruh permintaan, jadi model yang memerlukan waktu lebih lama untuk satu jawaban juga gagal dengan kode ini. Isi error yang tidak dapat dibaca paket provider ditampilkan sebagai status HTTP beserta isinya, setelah secret disamarkan. Kode ini juga berlaku jika provider mengakhiri pemanggilan dengan status `error`, apa pun teks yang menyertainya, serta jika pemanggilan `e2e doctor --check-model` tidak memperoleh jawaban dalam 1 menit. Tidak ada [rekaman](/cache) yang dikeluarkan dari cache | infrastructure | 3 |
+| `CANCELLED` | Runner membatalkan operasi tanpa sinyal proses: `open_session` dari `e2e mcp` dihentikan oleh pembatalan klien, koneksi yang ditutup, atau server yang dimatikan setelah menghentikan proses yang dimulainya. Di `@e2e-dev/core`, berlaku untuk operasi yang dibatalkan oleh `signal` atau dijalankan pada sesi tertutup. Beberapa pemanggilan di kode tes menghasilkan `CANCELLED` sebagai [error kode tes](#test-code-errors) | infrastructure | 3 |
+| `MODEL_OUTPUT_INVALID` | Keluaran terstruktur tetap gagal divalidasi setelah jatah perbaikannya habis. Pada [model keputusan](/decision-models): jawaban tidak berisi distribusi pilihan yang valid, memilih opsi yang tidak ditawarkan permintaan, atau provider menolak pertanyaan. Keputusan tidak diperbaiki | test | 1 |
+| `APP_NOT_OPEN` | Pembacaan atau tindakan `screen` dijalankan sebelum `app.open()` atau `screen.navigate()`, atau setelah `app.close()`, atau engine melaporkan status yang tidak valid | test | 1 |
+| `LOCATOR_NOT_FOUND` | Tidak ada node yang cocok dalam batas waktu, atau tindakan agent merujuk ke node yang sudah tidak tersedia. Untuk locator berfilter, pesan juga dapat mencantumkan jumlah kandidat yang tersisa setelah setiap tahap filter | test | 1 |
+| `LOCATOR_AMBIGUOUS` | Lebih dari satu kecocokan untuk operasi yang memerlukan satu node. Langsung gagal tanpa polling. Untuk locator berfilter, pesan dapat mencantumkan jumlah kandidat yang tersisa setelah setiap tahap filter | test | 1 |
+| `ACTION_FAILED` | Kegagalan kesiapan tindakan, operasi melewati batas waktu, atau tindakan yang mungkin sudah diterapkan. Termasuk `inputValue()` pada node tanpa nilai, `isChecked()` pada node tanpa status checked, dan pemanggilan `request` yang jaringan-nya gagal | test | 1 |
+| `STEP_BUDGET_EXHAUSTED` | Jatah pemanggilan model atau langkah tindakan habis sebelum kesimpulan diperoleh | test | 1 |
+| `STEP_TIMEOUT` | Batas waktu pemanggilan berakhir. Kode ini menyertakan penilaian terakhir jika tersedia, dengan [petunjuk vision](/reference/agent#agent-assert) jika penilaian itu belum konklusif | test | 1 |
+| `CONTEXT_OVERFLOW` | Permintaan melebihi jendela konteks model. `act` mempersingkat riwayat lalu mencoba sekali lagi; penilaian langsung gagal. Kurangi `agents.<name>.maxObservationBytes` atau pecah instruksi menjadi langkah yang lebih singkat. Dilaporkan sebagai blocked: automation | test | 1 |
+| `MODEL_REFUSED` | Model menolak permintaan (alasan akhir `content-filter`) dan tidak memberikan jawaban yang dapat digunakan. Ubah redaksi instruksi atau gunakan model lain. Dilaporkan sebagai blocked: automation | test | 1 |
+| `ASSERTION_FAILED` | `agent.assert` menilai hasil sebagai false, atau locator, `browser`, maupun pencocok nilai gagal | test | 1 |
+| `ASSERTION_INCONCLUSIVE` | `agent.assert` tidak dapat menilai karena layar tidak menampilkan cukup informasi untuk memutuskan (bagian yang relevan tidak terlihat, masih memuat, atau tidak terbaca). `agent.extract` menghasilkan kode ini saat model menjawab bahwa data yang diminta tidak terlihat di layar, alih-alih mengembalikan placeholder. Ini selalu merupakan kegagalan, bukan keberhasilan; penjelasan menyebutkan informasi yang tidak tersedia. Jika penilaian hanya menggunakan tree dengan `vision` nonaktif, pesan dapat menyertakan [petunjuk vision](/reference/agent#agent-assert) | test | 1 |
+| `AUTHENTICATION_FAILED` | Executor menyimpulkan bahwa proses login di dalam aplikasi gagal: ini adalah verdict produk. `AUTH_CREDENTIAL_INVALID` adalah padanan terblokir ketika aplikasi menolak kredensial yang dikonfigurasi | test | 1 |
+| `STEP_NO_CONCLUSION` | Executor menggunakan semua giliran tanpa memanggil `complete_step`. Langkah gagal dengan ringkasan terakhir dari agent | test | 1 |
+| `REPLAY_STALE` | Dengan `cache.strict` atau `--strict-cache`, rekaman langkah tersedia tetapi tidak lagi dapat diputar ulang. Langkah langsung gagal tanpa pemanggilan model, alih-alih diteruskan ke agent. `step.cache.reason` berisi salah satu dari `invalid-entry`, `wrong-context`, `target-not-found`, `target-ambiguous`, `viewport-changed`, `action-failed`, `action-uncertain`, `end-mismatch`, atau `no-entry`, sementara direktori cache (bukan `cache.store` khusus) menyimpan rekaman langkah tersebut dengan kunci lain yang disebutkan dalam pesan. Langkah tidak dicoba ulang. Untuk memperbaikinya, rekam ulang melalui run read-write tanpa flag tersebut, nonaktifkan `cache.strict` jika diaktifkan oleh konfigurasi, lalu commit entri yang berubah. Pesan menyebut opsi yang mengaktifkan strict mode dan direktori cache terkonfigurasi (atau `cache.store`) | configuration | 2 |
+| `REPLAY_MISSING` | Dengan `cache.strict` atau `--strict-cache`, langkah tidak memiliki rekaman yang dapat diputar ulang secara utuh, sehingga gagal tanpa memanggil model alih-alih berjalan langsung. `step.cache.reason` berupa `no-entry` (belum pernah direkam atau direktori cache tidak dapat dibaca untuk memastikannya), `invalid-entry` jika pembacaan penyimpanan gagal, atau `gap` maupun `truncated` jika rekaman tidak lengkap. Langkah pada executor dengan `cache: 'off'` juga gagal dengan kode ini. Tidak dicoba ulang. Untuk `no-entry`, rekam langkah dengan run read-write tanpa flag ini, dan nonaktifkan `cache.strict` jika konfigurasi mengaktifkannya, lalu commit entri baru. Jika pembacaan atau pencantuman gagal, pulihkan akses ke penyimpanan. Untuk `gap` atau `truncated`, teruskan nilai bertipe melalui `params`, pecah langkahnya, atau gunakan pemanggilan `screen`. `gap` pada [tool proyek](/tools#cached-runs) hanya-baca menyebut nama tool dan apakah outputnya berubah, tool melempar error, atau outputnya memuat secret atau tidak dapat di-cache. Untuk memperbaikinya, kembalikan JSON yang sama tanpa secret di setiap run, rekam ulang jika perubahannya permanen, atau keluarkan tes dari run strict | configuration | 2 |
+
+### Kode runner
+
+Kode berikut muncul sebagai string biasa di keluaran terminal dan laporan.
+
+| Kode | Kondisi terjadinya | Kelas | Keluar |
+| --- | --- | --- | ---: |
+| `CONFIG_NOT_FOUND` | `--config <path>` menunjuk file yang tidak ada, atau tidak ditemukan `e2e.config.ts`, `e2e.config.mts`, `e2e.config.js`, maupun `e2e.config.mjs` dari direktori kerja hingga root repositori | configuration | 2 |
+| `CONFIG_AMBIGUOUS` | Dalam satu direktori terdapat `e2e.config.ts` dan `e2e.config.mts`, atau terdapat `e2e.config.js` dan `e2e.config.mjs` tanpa konfigurasi TypeScript | configuration | 2 |
+| `CONFIG_LOAD_FAILED` | Modul konfigurasi gagal diimpor: paket yang dideklarasikan tetapi belum diinstal, paket yang tidak dideklarasikan, subpath yang keliru, ekspor yang sudah dihapus, atau error lain saat evaluasi. Pesan menyebutkan perbaikannya. Error konfigurasi yang muncul saat evaluasi tetap memakai kodenya sendiri: opsi ditolak oleh factory yang dipanggil konfigurasi, atau handle `secrets.get()` diubah menjadi string, menghasilkan `INVALID_CONFIG` | configuration | 2 |
+| `INVALID_CONFIG` | Validasi konfigurasi gagal. Factory yang dipanggil modul konfigurasi (`web()`, `mobile()`, `decisionExecutor()`, `decisionFilter()`) menolak opsinya; pesan berasal dari factory tersebut. **Kunci apa pun:** tidak dikenal (pesan menyebut kunci terdekat), di luar rentang, enum tidak valid, atau sudah dihapus: `specVersion`, `limits` tingkat atas, daftar jenis artefak (`artifacts: [...]`, `artifacts.kinds`), blok `artifacts.trace` dan `artifacts.video` (pesan menyebut opsi `trace` atau `video` yang dimaksud), kunci agent `timeout` dan `maxTurns` (pesan menyebut `judgmentTimeout` dan `maxModelCalls`), serta `createToolLoopExecutor({ maxTurns })`. **Target:** `targets` tidak ada; kunci selain `{ name, engine, app, trace, video, fullyParallel }`; target tanpa `engine`; nama duplikat atau format nama yang keliru; `engine` bukan objek `Engine` yang valid; kunci `app` salah format; `app.url` berupa file yang ditolak `validate` milik engine; `app.basicAuth` tanpa `app.url` http(s), dengan `username` kosong atau memuat `:`, atau dengan `password` kosong; `basicAuth` diberikan ke `web()` (seharusnya `app.basicAuth`); target `web()` tanpa `app.url` atau dengan kolom perangkat; target `mobile()` tanpa `app.bundleId` atau `app.appPath`, dengan `app.url` (belum didukung), dengan tautan di `bundleId`, atau dengan nama/status izin yang tidak dikenal; `app.linkBase` pada engine selain `mobile()`, atau nilai yang bukan URL/skema absolut, memiliki query/fragmen, atau menggunakan skema yang ditolak; `trace` atau `video` bukan mode perekaman. **Perintah aplikasi:** entri `args` atau nilai `env` bukan string (nilai `env` yang `undefined` akan dihapus); fungsi `env` melempar error tanpa kode sendiri atau mengembalikan selain objek berisi string dan nilai `undefined`; `reuseExisting` dipakai bersama `app.url` yang meminta port bebas; `app.url` dengan port 0 tanpa `app.command`. **Secret dan kredensial:** kata sandi secret atau kredensial kurang dari 6 karakter (titik kode); `secrets.get()` pada `app.basicAuth.password` merujuk ke entri yang tidak ada di `secrets` (kata sandi kredensial bukan entri secret); handle `secrets.get()` diubah menjadi string atau JSON (template literal, `String()`, `JSON.stringify`), atau diberikan ke tempat yang memerlukan string (hanya `app.basicAuth.password` yang menerimanya); kredensial bukan `{ username, password }`, `username` bukan string (hanya `password` yang boleh berupa fungsi), atau nama pengguna tidak ada di konfigurasi maupun `E2E_USER_<NAME>_USERNAME`; dua kredensial atau secret dipetakan ke variabel override `E2E_USER_*` atau `E2E_SECRET_*` yang sama (`api-key` dan `api_key`). **Agent:** entri berupa `StepExecutor` langsung (pesan menyebut `{ executor }`) atau instance model (pesan menyebut `{ model }`); `system` atau `tools` disetel bersama `executor`; entri `tools` tidak dibuat oleh `defineTool`, atau memakai nama tool bawaan (kata kerja grammar, `complete_step`, `locate`, `run_code`, `test_lines`, `start_recording`, `stop_recording`, atau `report_finding`); `context` terlalu besar. **Tes, filter, layanan, reporter:** nilai `tests` bukan glob atau daftar glob, atau daftarnya hanya berisi pengecualian `!`; nilai `filters` bukan daftar `{ name, filter }` (untuk fungsi langsung seperti `decisionFilter`, pesan meminta Anda memanggilnya), atau `name` filter melanggar aturan nama target, lebih dari 256 karakter, atau digunakan dua kali; nilai `services` bukan objek biasa, atau entri bukan objek biasa dengan fungsi `start` maupun memiliki kunci lain; reporter `json` digunakan bersama `list` atau pada run dengan `--step`. **`expect.poll` dan `toPass`:** opsi bukan objek biasa; batas waktu pemanggilan tidak valid atau lebih dari 2147483647 ms; `timeout` `expect.poll` bernilai 0 di luar tes atau hook; nilai `interval` atau daftar `intervals` tidak valid, atau keduanya disetel; pemanggilan `toPass` memiliki daftar `intervals` tidak valid atau tidak memiliki batas waktu positif di luar attempt atau hook; nilai konfigurasi `toPass` salah bentuk, atau batas waktu/daftar interval tidak valid (setiap entri harus berupa bilangan bulat aman positif) **Instalasi:** versi kedua `@e2e-dev/core` dimuat ke satu proses, misalnya oleh `e2e` global di samping proyek yang memasang versi lain, atau oleh engine dengan `@e2e-dev/core` sendiri. Pesan menyebut kedua versi dan lokasi pemasangan masing-masing; pasang satu versi `e2e` dan `@e2e-dev/core` lalu jalankan `e2e` milik proyek | configuration | 2 |
+| `CONFIG_NOT_DETERMINISTIC` | Worker memuat ulang modul konfigurasi dan memperoleh digest yang berbeda dari runner | configuration | 2 |
+| `INVALID_SERVICE_VALUE` | [Layanan](/services) menghasilkan nilai yang bukan objek biasa, memuat nilai yang tidak dapat disalin seperti instance kelas khusus, atau memuat fungsi di dalam map atau set. Pesan error menyebut layanan dan path ke nilainya | configuration | 2 |
+| `APP_URL_REQUIRED` | Browser memerlukan `app.url` untuk membuka aplikasi atau menyelesaikan jalur relatif, perangkat memerlukan `app.linkBase` untuk menyelesaikan jalur, atau `app.command` tidak memiliki `app.url` maupun `app.readyUrl` untuk dipoll | configuration | 2 |
+| `INVALID_APP_URL` | URL dasar tidak dapat diurai atau memuat info pengguna, query, fragmen, skema selain `http:`, `https:`, atau `file:`, atau HTTP biasa pada host non-loopback; URL `file:` memiliki host atau merujuk ke direktori; port 0 pada host selain alamat loopback literal (`127.0.0.1`, `[::1]`); atau run tidak dapat mengikat port bebas pada alamat loopback | configuration | 2 |
+| `INVALID_GLOB` | Pola kosong; segmen pertama diawali `!` selain satu `!` di awal pengecualian `tests` (`!!tests/**`, `./!tests/**`); hanya berupa `!`; menggunakan kurung kurawal, kelas karakter, atau extglob; pemisah garis miring terbalik; path absolut atau segmen `..`; diakhiri `/` atau `.`; entri `tests` tanpa wildcard yang menunjuk direktori (pesan menyebut glob yang perlu ditulis); pola yang hanya menunjuk root proyek; atau `**` yang bukan segmen utuh | configuration | 2 |
+| `UNKNOWN_TARGET` | `--target`, `launch({ name, target })`, atau `open_session.target` menyebut target yang tidak dikonfigurasi | configuration | 2 |
+| `TARGET_REQUIRED` | `e2e mcp`: konfigurasi mendeklarasikan beberapa target tetapi tidak ada yang disebutkan | configuration | 2 |
+| `NO_SESSION` | `e2e mcp`: `call` atau `tools` dipanggil sebelum `open_session` atau setelah sesi berakhir (pesan menyebut alasannya), atau `call`, `tools`, maupun `close_session` menyebut ID `session` yang tidak terbuka atau sedang ditutup | configuration | 2 |
+| `SESSION_REQUIRED` | `e2e mcp`: `call`, `tools`, atau `close_session` tidak menyertakan `session` saat beberapa sesi terbuka. Pesan mencantumkan sesi tersebut | configuration | 2 |
+| `ENGINE_IN_USE` | `e2e mcp`: `open_session` pada target menggunakan instance engine yang sedang dijalankan sesi terbuka lain karena konfigurasi mengambilnya dari paket yang dibagi semua sesi. Buat engine di konfigurasi atau file yang diimpor melalui path | configuration | 2 |
+| `ENGINE_NOT_INSTALLED` | `e2e mcp`: `open_session {engine}` menyebut paket yang belum diinstal di proyek, di sebelah e2e, atau di `~/.e2e/engines`. Pesan menyebut perintah instalasinya | configuration | 2 |
+| `CONFIG_IN_USE` | `e2e mcp`: `open_session` memakai konfigurasi selain yang digunakan sesi yang sudah terbuka, atau memakai konfigurasi saat sesi yang dibuka dengan `engine` masih terbuka. Kredensial dan secret diresolusikan untuk seluruh proses, jadi buka sesi menggunakan konfigurasi tersebut atau tutup sesi itu terlebih dahulu | configuration | 2 |
+| `SESSION_OPEN` | `e2e mcp`: semua slot sesi (`--max-sessions`, bawaan 4) sedang berisi sesi terbuka, dibuka, atau ditutup, atau server sedang dimatikan saat `open_session` dipanggil. Tutup salah satu sesi terlebih dahulu | configuration | 2 |
+| `UNKNOWN_TOOL` | `e2e mcp`: `call` atau `tools` menyebut tool yang tidak ada di katalog sesi. Pesan mencantumkan katalog tersebut. Kata kerja tindakan yang tidak dideklarasikan oleh engine akan menghasilkan `UNSUPPORTED_CAPABILITY` | configuration | 2 |
+| `TEST_AMBIGUOUS` | `e2e mcp`: nilai `test` pada `open_session` memilih beberapa tes pada target sesi. Pesan mencantumkannya sebagai `file:line` | configuration | 2 |
+| `SESSION_TEST_UNSUPPORTED` | `e2e mcp`: nilai `test` pada `open_session` memilih tes yang tidak dapat dijalankan sesi secara mandiri: anggota grup serial, tes yang memerlukan tes penyiapan lewat `session` atau `sessions`, atau tes yang dijalankan oleh beberapa agent. Jalankan dengan `e2e run` | configuration | 2 |
+| `UNSUPPORTED_CAPABILITY` | Fixture, tindakan, atau tingkat dukungan yang tidak dideklarasikan engine target: `screen` tanpa `locate`, `session.save()`, `context.storage.get()` dan `set()`, atau pemulihan status pada handle tanpa `storage`, screenshot tanpa `artifacts`, mode `video` yang diwajibkan pada handle tanpa `artifacts.startVideo`, `context.storage.clear()` pada konteks browser persisten (pesan menyebut modenya), `vision` pada `agent.assert` dengan executor yang tidak mendeklarasikan `vision: true`, `tools` pada `agent.act` dengan executor yang tidak mendeklarasikan `tools: true`, `screen.startRecording()` saat video tes sedang direkam, `screen.webMcp` pada browser atau halaman tanpa WebMCP, atau `toBeInViewport` pada engine tanpa `measureViewportIntersection`, pada node yang batas atau posisi layarnya tidak dapat dilaporkan engine, atau dengan `ratio` di atas 0 pada engine yang tidak melaporkan bagian kotak yang terlihat, seperti perangkat. Juga [`launch`](/reference/context#launch) saat engine tidak dapat membuka klien lain, tidak ada perangkat mobile yang bebas, atau target lain mendeklarasikan `app.command` atau diminta memulihkan sesi tersimpan. Run dengan target `desktop()` pada OS selain macOS gagal sebelum tes dimulai. | configuration | 2 |
+| `NO_TESTS` | Tidak ada pasangan tes-target biasa yang dapat dijalankan. Pesan menyebut penyebabnya: tidak ada file yang cocok dengan glob `tests` (pesan mencantumkan file yang mirip), argumen posisi tidak cocok dengan apa pun (pesan menyebut entri `!` yang mengecualikan file yang disebutkan), file tidak mendaftarkan tes, atau semua tes dikecualikan oleh filter. Nonaktifkan error ini dengan `--pass-with-no-tests`. Jika [filter tes](/filters) tidak menyisakan apa pun, run tetap berhasil (kode keluar 0). Juga berlaku untuk `open_session` dari `e2e mcp` jika `test` tidak memilih tes yang dapat dijalankan | configuration | 2 |
+| `RUNNER_BUSY` | Suite bertumpang tindih dengan suite lain, host yang sedang dibuka atau sudah terbuka, atau attempt aktif; host dibuka saat suite berjalan; `e2e run --step` dimulai tanpa terminal di direktori yang sudah dikendalikan oleh run `e2e run --step` lain; tes memanggil `screen.pause()` pada run tanpa terminal sementara run lain di direktori yang sama dikendalikan dengan cara itu; atau run yang dihentikan saat mengendalikan direktori meninggalkan lock (pesan menyebut file yang perlu dihapus). Tunggu suite dan tutup host yang ada sebelum mencoba lagi; akhiri run bertahap dengan `e2e run --step stop`, atau hapus file lock yang disebutkan | configuration | 2 |
+| `RUNNER_NOT_INSTALLED` | `test`, `describe`, atau hook dari `@e2e-dev/web`, `@e2e-dev/mobile`, `@e2e-dev/desktop`, atau `@e2e-dev/electron` dipanggil saat `e2e` belum diinstal, misalnya dalam program yang hanya menggunakan `@e2e-dev/core`. Factory engine dari entri yang sama tetap dapat digunakan. Instal `e2e` untuk menulis tes | configuration | 2 |
+| `NO_LAST_RUN` | `--last-failed` tidak menemukan `report.json` di lokasi keluaran run, atau menemukan file yang bukan dokumen `report-1`. Jalankan sekali tanpa flag ini terlebih dahulu | configuration | 2 |
+| `INVALID_CHANGED_SINCE` | `--changed-since` (`changedSince`) bukan string, kosong, atau diawali `-`. Atau, saat run menjalankan filter tes maupun `e2e explore` memeriksa perubahan, nilai tersebut tidak merujuk ke commit di checkout atau tidak memiliki riwayat bersama HEAD (pada shallow clone, pesan meminta mengambil riwayat lebih banyak; jika tidak, pesan menyebut riwayat yang tidak terkait). Juga berlaku jika proyek bukan repositori git, git tidak terpasang, atau git tidak merespons dalam 30 detik | configuration | 2 |
+| `SINCE_LAST_RUN_UNAVAILABLE` | `--since-last-run` (`sinceLastRun`) tidak dapat merekam working tree. Pesan menjelaskan sebabnya: proyek bukan repositori git, git tidak terpasang, `git add` menolak file, atau git tidak merespons dalam 2 menit | configuration | 2 |
+| `ONLY_IN_CI` | Tes yang difokuskan dijalankan dalam CI | configuration | 2 |
+| `COLLECTION_ERROR` | Pendaftaran dilakukan di luar tahap pengumpulan; judul tidak valid; isi bukan fungsi; isi `describe` bersifat async; grup serial bertingkat; opsi terlarang di dalam grup serial; tes penyiapan berada di dalam `describe`; nama sesi tidak valid; opsi tes salah format, misalnya `tags` bukan daftar nama unik; opsi `targets` menyebut target yang tidak dideklarasikan dalam konfigurasi; kunci opsi tes atau `describe` tidak didukung pemanggilan tersebut (pesan menyebut kunci terdekat); file tes gagal diimpor dalam run tanpa argumen posisi atau saat dipilih oleh argumen posisi; sesi yang digunakan tes terpilih atau disebut oleh `e2e explore --session` tetapi tidak dihasilkan tes penyiapan yang terkumpul (pesan mencantumkan sesi yang dideklarasikan); path posisi di luar root proyek; atau aturan fixture, dilaporkan dengan file dan baris kodenya: isi tes, hook, atau fungsi fixture `test.extend()` yang tidak melakukan destructuring pada parameter pertama, memakai properti rest di sana, atau merupakan bound function, yang menyebut fixture yang tidak dideklarasikan core maupun `test.extend()` (salah ketik), `beforeAll`, `afterAll`, atau fixture worker yang menyebut fixture tes, fixture yang saling merujuk dalam siklus, atau fixture `test.extend()` yang `scope` atau `auto`-nya berbeda dari fixture yang diperluasnya | configuration | 2 |
+| `SESSION_MISMATCH` | Sesi tersimpan tidak cocok dengan run, target, engine, platform, atau identitas aplikasi saat ini, atau `Blob` storage yang dibaca proses ini pada engine, versi engine, atau aplikasi lain dipulihkan dengan `context.storage.set()` atau `launch` dengan `storage` | configuration | 2 |
+| `SESSION_EXPIRED` | Sesi tersimpan, atau `Blob` storage yang dibaca proses ini, sudah kedaluwarsa saat dipulihkan (konfigurasi, kode keluar 2), atau tes penyiapan menyimpan status yang masa berlakunya tidak setelah waktu pembuatan (tes, kode keluar 1) | configuration or test | 2 or 1 |
+| `SESSION_INVALID` | Autentikasi sesi tersimpan gagal. Telah diubah atau rusak. Juga berlaku untuk `Blob` storage yang tidak memuat storage yang ditulis engine, yang diberikan ke `context.storage.set()` atau `launch` dengan `storage` | configuration | 2 |
+| `SESSION_UNAVAILABLE` | Tes memerlukan sesi yang tidak dihasilkan oleh tes penyiapan terpilih | configuration | 2 |
+| `SESSION_CONTRACT` | Tes penyiapan menyimpan sesi dua kali, menyimpan nama yang tidak dideklarasikan, atau selesai tanpa menyimpan nama yang dideklarasikan | test | 1 |
+| `TEST_TIMEOUT` | Attempt melewati batas `timeout` tes setelah resolusi konfigurasi. Isi tes tidak dihentikan, tetapi operasi yang sedang berjalan dibatalkan dan fixture-nya diakhiri bersama attempt. Worker tes yang memblokir event loop akan dihentikan setelah `cleanupTimeout` (minimal 5 dtk) terlewati sejak timeout. Lihat [Hook](/reference/test#hooks) | test | 1 |
+| `PAUSE_UNAVAILABLE` | Tes memanggil `screen.pause()` saat tidak ada yang dapat melanjutkannya, yaitu pada run dengan `CI` disetel. Tes gagal pada baris pemanggilan. Hapus pemanggilan tersebut atau jalankan tes dengan `e2e run` tanpa menyetel `CI` | test | 1 |
+| `STEP_NOT_AWAITED` | Isi tes selesai saat langkah yang dimulainya masih berjalan: pemanggilan langkah tidak menggunakan `await`. Langkah gagal pada baris pemanggilan dan dibatalkan; pesan menyebut kode yang memulainya, yaitu isi tes, hook `beforeEach`, atau penyiapan fixture. Attempt gagal dengan kode ini saat isi tes selesai. Jika isi tes melempar error, attempt tetap menggunakan error dari isi tes dan mencatat error ini di `secondaryErrors`. Matcher `expect.poll`, matcher `resolves` atau `rejects`, atau pemanggilan `toPass` yang masih berjalan saat isi tes, hook `afterEach`, atau teardown fixture selesai juga menggagalkan fase tersebut dengan cara yang sama pada baris pemanggilannya, lalu dibatalkan. Jika `launch({ name })` masih berlangsung saat isi tes selesai, attempt gagal dengan cara yang sama dan proses pembukaannya dibatalkan; ini tidak berlaku jika pemanggilan tersebut gagal dan tes menangkap error tersebut. Langkah yang tertinggal dari hook `beforeAll` atau `afterAll`, termasuk langkah yang masih berjalan, menyebabkan hook gagal dengan `HOOK_FAILED` | test | 1 |
+| `UNHANDLED_REJECTION` | Promise ditolak saat tidak ada tes berjalan. Penolakan yang tidak ditangani dibebankan pada tes yang sedang berjalan ketika penolakan muncul. Di antara tes, ini menjadi error run dan nama tes terakhir yang selesai di worker disebut sebagai kemungkinan sumbernya. Sebelum ada tes yang selesai di worker, worker dihentikan: penolakan menjadi error run, dan tes yang sedang dijalankan gagal dengan `WORKER_CRASH`. Jika worker masih dalam proses mulai, tidak ada tes yang gagal: tes yang menunggunya kembali ke antrean untuk worker lain, dan upaya mulai tersebut dihitung ke `WORKER_INIT_FAILED`. Dalam `e2e mcp`, penolakan saat kode tes yang dijalankan sesi masih berlangsung dibebankan dengan cara yang sama; setelah isi tes selesai, penolakan menjadi kode ini, dilaporkan oleh `close_session` atau sebagai peringatan di stderr setelah sesi ditutup | test | 1 |
+| `HOOK_FAILED` | `beforeAll` atau `afterAll` melempar error. Tes dalam suite dilewati. | test | 1 |
+| `UNEXPECTED_PASS` | Tes yang ditandai [`test.fail`](/reference/test#test-fail) berhasil. Tes dicoba ulang seperti kegagalan tes lain. Hapus tanda tersebut setelah penyebabnya diperbaiki | test | 1 |
+| `RUN_TIMEOUT` | Run mencapai [`maxDuration`](/reference/config#maxduration) atau `--max-duration`. Tes yang berjalan berakhir dengan status `interrupted`, sedangkan sisanya dilewati dengan penyebab `time-limit` | test | 1 |
+| `LAUNCH_TIMEOUT` | Inisialisasi engine atau awal attempt melewati `config.launchTimeout` | infrastructure | 3 |
+| `CLEANUP_TIMEOUT` | Akhir attempt engine melewati `config.cleanupTimeout`, handler rute atau dialog yang dijalankan engine untuk tes masih berlangsung saat attempt selesai, atau context yang dibuat tes dengan `launch({ name })` tidak ditutup dalam batas waktu tersebut | infrastructure | 3 |
+| `SERVICE_START_FAILED` | Fungsi `start` pada [layanan](/services) melempar error, selesai tanpa menghasilkan nilai, bukan async generator, atau tidak menghasilkan nilai dalam `startupTimeout`. Layanan yang sudah dimulai akan dihentikan | infrastructure | 3 |
+| `SERVICE_STOP_FAILED` | Kode [layanan](/services) setelah `yield` melempar error, menghasilkan nilai untuk kedua kalinya, atau tidak selesai dalam `shutdownTimeout` layanan. Dicatat sebagai error pembersihan | infrastructure | 3 |
+| `BROWSER_INSTALL_FAILED` | Penyediaan browser gagal | infrastructure | 3 |
+| `ELECTRON_INSTALL_FAILED` | `@e2e-dev/electron` tidak dapat mengunduh biner Electron dari paket `electron` proyek, atau worker dimulai tanpa biner tersebut (host melewati tahap `prepare` engine); atau ffmpeg yang diperlukan untuk perekaman video tidak dapat diunduh | infrastructure | 3 |
+| `WORKER_INIT_FAILED` | Worker untuk suatu target gagal dimulai dua kali sejak worker terakhir siap. Proses mulai dianggap gagal jika worker keluar, atau melaporkan pengecualian yang tidak ditangani maupun penolakan promise yang tidak ditangani sebelum siap. Tes target yang tersisa dilewati | infrastructure | 3 |
+| `WORKER_EXIT` | Worker keluar secara tidak terduga saat menjalankan file. Tes yang sedang berjalan gagal dengan `WORKER_CRASH`, dan tes lain dalam file itu dilewati. Attempt yang selesai sebelum worker keluar tetap ada di laporan. Jika penolakan yang tidak ditangani menghentikan worker (lihat `UNHANDLED_REJECTION`), penolakan itu menjadi error run, bukan kode ini | infrastructure | 3 |
+| `WORKER_CRASH` | Worker keluar saat tes tertentu berjalan | infrastructure | 3 |
+| `WORKER_ENTRY_MISSING` | Modul entry worker tidak dapat diresolusikan. Ini masalah pengemasan paket. | infrastructure | 3 |
+| `NODE_UNSUPPORTED` | Runtime tidak dapat menjalankan e2e: Node.js di luar `^22.22.3 \|\| >=24.8.0`, Bun sebelum versi 1.4.3, atau Deno. Sebelum mulai, CLI keluar dengan kode 2 dan pesan yang sama. Di Bun, `run`, `list`, dan `explore` dari `e2e/runner` juga melempar error ini karena memerlukan Node.js | infrastructure | 3 |
+| `TYPESCRIPT_COMPILER_UNAVAILABLE` | oxc, yang mengompilasi TypeScript e2e, tidak dapat dimuat; pesan menjelaskan penyebabnya. Biasanya binding native untuk platform ini (`@oxc-transform/binding-<platform>-<arch>`, `@oxc-parser/binding-<platform>-<arch>`) belum terinstal: npm tidak menyertakannya dengan `--omit=optional`, atau `package-lock.json` dibuat pada platform lain (npm/cli#4828). Instal ulang tanpa `--omit=optional`, atau hapus `package-lock.json` dan `node_modules`, lalu jalankan `npm install` | infrastructure | 3 |
+| `IMAGE_CODEC_UNAVAILABLE` | `@swc/anyfiles-image`, yang membaca, menulis, mengubah ukuran, dan membandingkan PNG screenshot, tidak dapat dimuat saat screenshot pertama kali dibaca, ditulis, diubah ukurannya, atau dibandingkan; pesan menyebut penyebabnya. Biasanya binding native untuk platform ini (`@swc/anyfiles-image-<platform>-<arch>*`) belum terinstal: penyebab dan perbaikannya sama seperti `TYPESCRIPT_COMPILER_UNAVAILABLE`. Paket ini tidak menerbitkan binding untuk Linux pada ppc64, s390x, atau riscv64. Pada platform tersebut, `toHaveScreenshot` tidak dapat digunakan, begitu juga screenshot agent yang perlu diubah ukurannya oleh runner (salah satu sisinya lebih dari 768 px) | infrastructure | 3 |
+| `ENGINE_FAILURE` | Kegagalan engine apa pun yang tidak memiliki pemetaan lebih spesifik, termasuk slot runtime yang sementara penuh atau peluncuran pada engine siap pakai yang dinonaktifkan setelah pembersihan gagal | infrastructure | 3 |
+| `WORKER_PROTOCOL` | Worker melaporkan unit yang salah atau attempt bertumpang tindih dengan attempt aktif | infrastructure | 3 |
+| `SESSION_KEY_INVALID` | Worker menerima kunci sesi yang bukan 32 byte. Ini masalah pengemasan paket atau IPC. | infrastructure | 3 |
+| `REPORT_WRITE_FAILED` | `report.json` atau `ai-trace.json` tidak dapat ditulis. Kegagalan dicatat pada run, tetapi hasil dalam memori tetap lengkap. Jika `junit.xml`, `summary.md`, atau `ctrf.json` tidak dapat ditulis, reporter terkait mencetak satu baris ke stderr | infrastructure | 3 |
+| `EVALUATE_FAILED` | `screen.evaluate` melempar error di dalam halaman, atau `app.evaluate` di proses utama pada `@e2e-dev/electron`, tempat `screen.evaluate` berjalan di halaman sebuah jendela, timer halaman melempar error saat dijalankan oleh `context.clock`, atau halaman menghapus atau mengganti bawaan JavaScript (seperti `Map`) yang diperlukan kode engine di halaman, sehingga pemanggilan evaluate dan locator berikutnya gagal (`@e2e-dev/web`) | test | 1 |
+| `INTERRUPTED` | Sinyal dari pengguna atau CI membatalkan run. Tes yang dihentikan oleh `--max-failures` atau batas waktu juga berakhir dengan kode ini dan pesannya menyebut batas yang tercapai; run tersebut keluar dengan kode 1, bukan 130 | interrupted | 130 |
+
+#### Error kode tes
+
+| Kode | Kondisi terjadinya | Kelas | Keluar |
+| --- | --- | --- | ---: |
+| `INVALID_ARGUMENT` | Validasi argumen pada kode tes menolak sebuah argumen | test | 1 |
+| `INVALID_LOCATOR` | Validasi argumen pada kode tes menolak argumen locator, atau engine tidak dapat mengurai selector yang diberikan (selector CSS yang salah format, `xpath=`, `text=/(/`, atau engine yang tidak dikenal) | test | 1 |
+| `CANCELLED` | `test.step()`, pemanggilan `request`, atau pemanggilan pada apa yang ditambahkan engine ke `context` atau `screen`, seperti `screen.evaluate`, dihentikan saat berjalan, misalnya ketika tes melewati batas waktu. Termasuk `test.step()` yang dipanggil oleh pekerjaan yang dibiarkan berjalan oleh fasenya, seperti isi tes atau hook yang melewati batas waktunya | test | 1 |
+| `ERROR` | Nilai yang dilempar dari kode tes dan tidak diklasifikasikan oleh kode lain | test | 1 |
+
+## Error umum
+
+Kode yang paling sering muncul pada run gagal, beserta penyebab umum dan
+perbaikannya. [Debugging run](/debugging) menjelaskan cara menelusuri kegagalan.
+
+| Kode | Penyebab umum | Perbaikan |
+| --- | --- | --- |
+| `APP_UNREACHABLE` | Tidak ada respons di `app.url`, atau `app.command` tidak pernah siap. Di iOS, pesan mungkin menyebut runner otomasi | Setel `app.command.log` lalu periksa isinya; periksa port; naikkan `app.command.startupTimeout`. Untuk runner iOS, ikuti pesan yang muncul (lihat [Mobile](/mobile#troubleshooting)) |
+| `APP_ALREADY_RUNNING` | Sudah ada proses yang melayani `app.url` saat runner hendak memulai `app.command` | Hentikan proses tersebut atau setel `reuseExisting: true` untuk run lokal |
+| `LOCATOR_NOT_FOUND` | Role atau nama keliru, teks tidak persis, elemen berada di dalam iframe, atau halaman belum dibuka | Periksa markup untuk mengetahui nama aksesibel; coba `exact: false`; gunakan `screen.frameLocator` untuk iframe; gunakan `--headed` untuk melihatnya |
+| `LOCATOR_AMBIGUOUS` | Ada dua kecocokan, misalnya duplikat tersembunyi atau label berulang | Tambahkan `{ name }`, batasi pencarian ke dalam kontainer, gunakan `filter`, `first()`, atau `{ visible: true }` |
+| `ASSERTION_FAILED` | Ekspektasi keliru atau status baru stabil setelah 5 dtk; untuk `agent.assert`, penilaiannya adalah false | Bandingkan dengan screenshot; tambahkan `{ timeout }` pada matcher; tulis ulang pertanyaannya |
+| `ASSERTION_INCONCLUSIVE` | `agent.assert` atau `agent.extract` menanyakan sesuatu yang tidak terlihat di layar: ada di halaman lain, masih dimuat, atau hanya tampak sebagai piksel | Buka layar yang benar atau tunggu sampai siap; tambahkan `vision: true` jika jawabannya tampak pada piksel (pesan akan memberi tahu) |
+| `ACTION_FAILED` | Elemen tertutup, dinonaktifkan, atau terlepas dari DOM, atau operasi melewati batas waktu | Tunggu kondisi yang benar dengan `expect` terlebih dahulu; tutup overlay |
+| `STEP_BUDGET_EXHAUSTED`, `STEP_TIMEOUT` | Agent kehabisan tindakan, pemanggilan model, atau waktu | Batasi tujuan ke satu langkah. Naikkan `maxSteps` atau `maxModelCalls` pada entri agent untuk menambah jatah, `timeout` konfigurasi untuk langkah `act`, atau `judgmentTimeout` agent untuk `assert`, `waitFor`, dan `extract` |
+| `MODEL_UNAVAILABLE` | Model tidak dibuat dalam konfigurasi, variabel API key model belum ditetapkan, atau GitHub Copilot tidak menyediakan model tersebut untuk akun Anda | Lihat [Model](/models); untuk API key, tetapkan variabel yang disebutkan dalam pesan; untuk Copilot, [Pilih model](/subscriptions#pick-a-model) |
+| `MODEL_PROVIDER_FAILED` | Kunci tidak valid, batas laju tercapai, kredit habis, atau semua percobaan permintaan berlangsung 120 dtk tanpa jawaban | Periksa kunci yang dibaca provider dan kuotanya; untuk model lokal yang lambat, gunakan layar yang lebih kecil (`agents.<name>.maxObservationBytes`) atau model yang lebih cepat |
+| `MODEL_REFUSED` | Model menolak prompt (alasan akhir `content-filter`). Kode keluar 1 | Ubah redaksi instruksi atau beralih ke model lain |

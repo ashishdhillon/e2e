@@ -31,9 +31,6 @@ export const TAKEOVER_MARKER = '<!-- pr-takeover -->';
 /** Hidden marker that finds the check's own comment. */
 export const COMPLIANCE_MARKER = '<!-- pr-policy -->';
 
-/** The account `GITHUB_TOKEN` comments as; only its marker comments count. */
-export const BOT_LOGIN = 'github-actions[bot]';
-
 const GUIDELINES = 'https://github.com/e2e-inc/e2e/blob/main/CONTRIBUTING.md#pull-requests';
 
 export const GRACE_MS = 72 * 60 * 60 * 1000;

@@ -863,6 +863,15 @@ describe('e2e --version and --help', () => {
     expect(runMock).not.toHaveBeenCalled();
   });
 
+  it('explains the provider choice before a coding agent runs init', async () => {
+    await invoke('init', '--help');
+    const help = written(stdoutSpy).replace(/\s+/gu, ' ');
+    expect(help).toContain('Claude Code, Codex or GitHub Copilot');
+    expect(help).toContain('wait for a choice');
+    expect(help).toContain('none for explicit locator-only requests');
+    expect(initMock).not.toHaveBeenCalled();
+  });
+
   it('groups the run flags, then lists examples and the exit codes', async () => {
     await invoke('run', '--help');
     const help = written(stdoutSpy);

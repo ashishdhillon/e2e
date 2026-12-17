@@ -7,20 +7,18 @@
  */
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { surfaceOf, type WebEngine, type WebMedia, type WebOptions } from '../../src/index.ts';
-import type { PlaywrightSurface } from '../../src/surface.ts';
+import { type WebEngine, type WebMedia, type WebOptions } from '../../src/index.ts';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
-import { appAt, driverOf, call, openHandle, startWorker, type OpenedHandle, type Driver } from '../helpers/harness.ts';
-import type { WebWorker } from '../../src/worker.ts';
+import { focusOpened, testPage, appAt, driverOf, call, openHandle, startWorker, type OpenedHandle, type Driver, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
 
 const operation = () => call({ timeoutMs: 30_000 });
 
 /** One worker of a configured engine and the handle it opened. */
 interface Booted {
   readonly engine: WebEngine;
-  readonly worker: WebWorker;
+  readonly worker: AnyWorker;
   readonly opened: OpenedHandle;
-  readonly handle: PlaywrightSurface;
+  readonly handle: AnySurface;
 }
 
 /** What the media page shows: its paragraph's computed style, what `matchMedia` reports now, and what its head script read before first paint. */
@@ -67,8 +65,8 @@ describe('media emulation', () => {
     return read(booted);
   }
 
-  function read(booted: Booted): Promise<MediaReading> {
-    return surfaceOf(booted.handle)!.page().evaluate(() => {
+  async function read(booted: Booted): Promise<MediaReading> {
+    return (await testPage(booted.handle)).evaluate(() => {
       const style = getComputedStyle(document.querySelector('p')!);
       return {
         color: style.color,
@@ -134,12 +132,10 @@ describe('media emulation', () => {
     try {
       await fixtureOf(booted).emulateMedia({ colorScheme: 'light' });
       expect(await openMedia(booted)).toEqual(loadedWith({ dark: false, reduce: false }));
-      const live = surfaceOf(booted.handle)!;
-      const [popup] = await Promise.all([
-        live.context().waitForEvent('page'),
-        live.page().evaluate(() => { window.open('/media'); }),
-      ]);
-      await popup.waitForLoadState('load');
+      const { activeId } = await booted.handle.screens.list(operation());
+      const opener = await testPage(booted.handle);
+      await focusOpened(booted.handle, () => opener.evaluate(() => { window.open('/media'); }));
+      const popup = await testPage(booted.handle);
       const now = () => popup.evaluate(() => ({
         dark: matchMedia('(prefers-color-scheme: dark)').matches,
         reduce: matchMedia('(prefers-reduced-motion: reduce)').matches,
@@ -147,6 +143,7 @@ describe('media emulation', () => {
       expect(await now()).toEqual({ dark: false, reduce: false });
       await fixtureOf(booted).emulateMedia({ reducedMotion: 'reduce' });
       expect(await now()).toEqual({ dark: false, reduce: true });
+      await booted.handle.screens.focus({ id: activeId! }, operation());
       expect(await read(booted)).toMatchObject({ dark: false, reduce: true });
     } finally {
       await shutdown(booted);

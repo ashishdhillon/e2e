@@ -1,6 +1,7 @@
 # @e2e-dev/web
 
-The browser engine for [`e2e`](https://www.npmjs.com/package/e2e), built on
+The browser engine for [`e2e`](https://www.npmjs.com/package/e2e): Chromium
+directly over CDP, and Firefox and WebKit through
 [Playwright](https://playwright.dev).
 
 `e2e` ships no engine of its own: every target names the engine that drives

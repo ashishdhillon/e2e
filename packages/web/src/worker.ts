@@ -33,7 +33,7 @@ import { contextSettings, isPersistent, type WebConnectOptions, type WebLaunchOp
 import { credentialOrigins, lowercaseNames } from './protected-app.ts';
 import { prepareLeases, WorkerLeases, type BrowserLease, type BrowserProvider, type WebResource } from './provider.ts';
 import { PlaywrightSurface } from './surface.ts';
-import { cancelled, DEFAULT_VIEWPORT, message, translatePwError } from './support.ts';
+import { cancelled, DEFAULT_VIEWPORT, isClassified, message, translatePwError } from './support.ts';
 import type { WebExtension } from './fixtures.ts';
 import { webmcpLaunch } from './webmcp.ts';
 
@@ -278,7 +278,8 @@ export class WebWorker implements EngineRuntime<WebExtension, WebLaunchOptions> 
         `browser ${verb}`,
       );
     } catch (cause) {
-      if (cause instanceof EngineError) throw cause;
+      // A provider's configuration error from a replacement lease keeps its code, as at provision.
+      if (isClassified(cause)) throw cause;
       // The probe is the one await after the launch settled, so it stops with the signal too.
       const missing = verb === 'launch' ? await missingBrowserLibraries(settings.browserName, process.env, this.headed, { signal }) : [];
       // The launch's own reason follows the advice: it can name a second fault the libraries do not explain.

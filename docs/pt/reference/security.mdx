@@ -111,7 +111,7 @@ Estas chamadas falham com `POLICY_DENIED`.
 | O verbo `navigate` do agente em um alvo de dispositivo com `app.linkBase` | O link resultante da junção, ou um link absoluto em `http:`, `https:` ou no próprio esquema da base de links, sem credenciais nele | Todos os outros esquemas (`tel:`, `sms:`, o esquema de outro app) |
 | O verbo `navigate` do agente em um alvo de dispositivo sem `app.linkBase` | `http:` e `https:`, sem credenciais na URL | Todos os outros esquemas e um caminho relativo |
 | `screen.navigate` em um alvo de dispositivo | Um caminho juntado a `app.linkBase`, ou qualquer URL absoluta: o esquema personalizado de um app, ou `http:` e `https:` | `file:`, `data:`, `javascript:`, `view-source:`, `blob:`, `filesystem:`, `intent:`, `content:` |
-| `device.openApp`, a ferramenta `open_app` | Um id de app | Um link |
+| `app.open({ app })` em um dispositivo, a ferramenta `open_app` | Um id de app | Um link |
 | O navegador que `e2e login` abre | `http:` e `https:` | Todos os outros esquemas; em vez disso, o link é impresso para você mesmo abrir |
 
 - O runner não verifica de novo os redirecionamentos nem se conecta a páginas
@@ -451,7 +451,7 @@ Veja os [erros de sessão](/reference/errors).
 
 Um `Blob` de [`context.storage.get()`](/core#keep-a-signed-in-state) guarda o
 armazenamento em texto puro. Dentro de um processo, o contexto que o
-restaura, por `storage.set()`, `create({ storage })` ou `launch({ storage })`,
+restaura, por `storage.set()` ou `launch` com `storage`,
 oculta os valores de segredo que o contexto que leu o armazenamento conhecia,
 e recusa um blob que outra engine, outra versão da engine ou outro app leu
 (`SESSION_MISMATCH`) ou um que passou da expiração (`SESSION_EXPIRED`). Só o
@@ -515,10 +515,11 @@ relatório registra.
 | O `readyUrl` do app | Verificações de prontidão de um app que o runner inicia. |
 | O download de navegador do Playwright | Uma vez, quando falta o navegador. |
 | O endpoint do DevTools em `web({ connect })` | Toda execução desse alvo. |
-| A API do GitHub | Apenas a partir do reporter `@e2e-dev/github`. |
+| A API do GitHub | Apenas a partir do reporter `@e2e-dev/github` (comentários em pull requests e, quando `artifact` está definido, artefatos do pull request, que podem incluir o relatório HTML, trechos de código-fonte ocultados e capturas de tela ou vídeos embutidos). |
 | O provedor do `model` que você passa | Apenas a partir de [`decisionFilter()`](/filters): o diff do que os commits mudam (um arquivo que só a árvore de trabalho muda, apenas pelo nome), os arquivos de teste e os arquivos de preparação que salvam as próprias sessões, ocultados como acontece com um [download de texto](#downloads), exceto um valor que um provedor de segredo retorna. |
 | `registry.npmjs.org` | No máximo uma requisição por dia a partir de um comando da CLI rodado em um terminal, para verificar se há uma versão mais nova do e2e. Pulada na CI, quando o stderr passa por um pipe, em `e2e mcp` e `e2e upgrade`, e com `E2E_UPDATE_CHECK_DISABLED`, `NO_UPDATE_NOTIFIER`, `E2E_TELEMETRY_DISABLED` ou `DO_NOT_TRACK`. Uma requisição por `e2e feedback` que você roda, pulada com `--allow-outdated` e com `E2E_TELEMETRY_DISABLED` ou `DO_NOT_TRACK`. Uma requisição por pacote `e2e` ou `@e2e-dev/*` que o projeto lista com uma versão do registry, a cada vez que você roda `e2e upgrade`, feita a `npm_config_registry` no lugar deste endereço quando o gerenciador de pacotes define essa variável; depois, o gerenciador de pacotes instala a partir do próprio registry. |
 | `api.limrun.com` (ou `LIMRUN_BASE_URL`) e os dispositivos dele | Apenas a partir de [`limrun()`](/integrations/limrun). Ele se autentica com `LIMRUN_API_KEY`. |
+| O roteador do Argent Cloud (ou `ARGENT_CLOUD_URL`) e as máquinas dele, por meio de `argent-cloud` | Apenas a partir de [`argent()`](/integrations/argent). `argent-cloud`, do pacote npm de mesmo nome, se autentica com `ARGENT_CLOUD_API_KEY` e identifica quem chama como `e2e-argent/<version>` por `ARGENT_CLOUD_CLIENT`. No primeiro uso, `argent()` baixa o runner de iOS do agent-device de `github.com` e o confere com o sha256 que `@e2e-dev/argent-cloud` fixa para essa versão do agent-device. Os logs de uma reserva que falhou ficam no diretório `logs` do cache dele, legíveis só por você: eles contêm os comandos que a reserva rodou, com os argumentos, e o estado do agent-device. `ARGENT_CLOUD_API_KEY` chega a `argent-cloud` pelo ambiente, não pelos argumentos, e os shims a removem do que registram em log. |
 | A API do Kernel e os navegadores hospedados dela | Apenas a partir de [`kernel()`](/integrations/kernel). |
 | `api.notte.cc` (ou `NOTTE_API_URL`) e os navegadores hospedados dele | Apenas a partir de [`notte()`](/integrations/notte). Ele se autentica com `NOTTE_API_KEY`. O link do console da sessão vai para o log; a URL do visualizador da sessão, que carrega um token, nunca vai. |
 | O hub CDP do TestMu AI e os navegadores hospedados dele | Apenas a partir de [`testmuBrowsers()`](/integrations/testmu#run-web-targets-in-browsers). O nome de usuário e a chave de acesso trafegam apenas na URL CDP, nunca em uma linha de log. |

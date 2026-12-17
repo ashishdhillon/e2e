@@ -1,11 +1,19 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { SemanticNode } from '@e2e-dev/core/engine';
-import { web, surfaceOf } from '../../src/index.ts';
+import { web } from '../../src/index.ts';
 import { decodePng } from '../helpers/png.ts';
-import type { PlaywrightSurface } from '../../src/surface.ts';
-import { appAt, call, openHandle, startWorker, type OpenedHandle } from '../helpers/harness.ts';
-import { interceptDocumentReads } from '../helpers/document-reads.ts';
-import type { WebWorker } from '../../src/worker.ts';
+import { chromiumOf, testPage, appAt, call, openHandle, startWorker, type OpenedHandle, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
+
+/** Delay only the semantic reader's response, leaving the screenshot and mask commands live. */
+function interceptDocumentReads(handle: AnySurface, wait: () => Promise<void> | undefined): void {
+  const { connection } = chromiumOf(handle).target(undefined).page;
+  const send = connection.send.bind(connection);
+  vi.spyOn(connection, 'send').mockImplementation(async (method, params, session) => {
+    const response = await send(method, params, session);
+    if (method === 'Runtime.getProperties') await wait();
+    return response;
+  });
+}
 
 /** Every semantic ref, including nested documents. */
 function nodes(node: SemanticNode): SemanticNode[] {
@@ -14,20 +22,20 @@ function nodes(node: SemanticNode): SemanticNode[] {
 
 describe('masked fallback after a stalled semantic reader', () => {
   it('reserves capture time and takes fresh masked pixels', async () => {
-    const engine = web({});
-    let worker: WebWorker | undefined;
+    const engine = web();
+    let worker: AnyWorker | undefined;
     let opened: OpenedHandle | undefined;
-    let handle: PlaywrightSurface;
+    let handle: AnySurface;
     const operation = call({ timeoutMs: 2_000, origin: 'agent' });
     try {
       ({ worker } = await startWorker(engine, { app: appAt(undefined) }));
       opened = await openHandle(worker);
       handle = opened.handle;
       await handle.navigate({ url: 'about:blank' }, operation);
-      const page = surfaceOf(handle)!.page();
+      const page = await testPage(handle);
       await page.setContent('<style>input{position:absolute;left:20px;top:20px;width:100px;height:30px;border:0;padding:0;background:red}</style><input data-testid="password" type="password" value="private-value">');
       let stalled = false;
-      interceptDocumentReads(page, (read) => stalled ? new Promise(() => undefined) : read());
+      interceptDocumentReads(handle, () => stalled ? new Promise(() => undefined) : undefined);
       const old = await handle.observe({}, operation);
       const [password] = await handle.locate({ kind: 'query', query: { kind: 'testId', value: { kind: 'string', value: 'password', exact: true } } }, operation);
       expect(password).toBeDefined();
@@ -55,25 +63,20 @@ describe('masked fallback after a stalled semantic reader', () => {
   });
 
   it('keeps abandoned reader IDs distinct from new nodes, frames, and located refs', async () => {
-    const engine = web({});
-    let worker: WebWorker | undefined;
+    const engine = web();
+    let worker: AnyWorker | undefined;
     let opened: OpenedHandle | undefined;
-    let handle: PlaywrightSurface;
+    let handle: AnySurface;
     const operation = call({ timeoutMs: 5_000, origin: 'agent' });
     try {
       ({ worker } = await startWorker(engine, { app: appAt(undefined) }));
       opened = await openHandle(worker);
       handle = opened.handle;
       await handle.navigate({ url: 'about:blank' }, operation);
-      const page = surfaceOf(handle)!.page();
+      const page = await testPage(handle);
       await page.setContent('<button data-testid="a" onclick="document.body.dataset.clicked=\'A\'">Button A</button>');
       let pending: Promise<void> | undefined;
-      interceptDocumentReads(page, async (read) => {
-        const captured = await read();
-        // The real reader stamped B already; only its protocol reply is delayed.
-        await pending;
-        return captured;
-      });
+      interceptDocumentReads(handle, () => pending);
       await handle.observe({}, operation);
       await page.evaluate(() => {
         const button = document.createElement('button');
@@ -100,7 +103,7 @@ describe('masked fallback after a stalled semantic reader', () => {
         frame.srcdoc = '<button onclick="document.body.dataset.clicked=\'D\'">Button D</button>';
         document.body.append(frame);
       });
-      await page.frameLocator('iframe').getByRole('button', { name: 'Button D' }).waitFor();
+      await expect.poll(() => page.evaluate(() => frames[0]!.document.querySelector('button')?.textContent)).toBe('Button D');
       const fresh = await handle.observe({}, operation);
       const observed = nodes(fresh.root);
       const ids = observed.map((node) => node.ref.id);
@@ -112,8 +115,8 @@ describe('masked fallback after a stalled semantic reader', () => {
         expect(target, name).toBeDefined();
         await handle.perform(target!.ref, { kind: 'tap' }, operation);
         const clicked = name === 'Button D'
-          ? await page.frameLocator('iframe').locator('body').getAttribute('data-clicked')
-          : await page.locator('body').getAttribute('data-clicked');
+          ? await page.evaluate(() => frames[0]!.document.body.dataset.clicked)
+          : await page.evaluate(() => document.body.dataset.clicked);
         expect(clicked).toBe(name.slice(-1));
       }
     } finally {

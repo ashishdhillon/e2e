@@ -5,13 +5,10 @@
  * there matches nothing, under an index too, as neither matches a hidden node.
  */
 
-import type { Page } from 'playwright-core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { LocatorExpression } from '@e2e-dev/core/engine';
-import { surfaceOf, web } from '../../src/index.ts';
-import type { PlaywrightSurface } from '../../src/surface.ts';
-import { appAt, call, openHandle, startWorker, type OpenedHandle } from '../helpers/harness.ts';
-import type { WebWorker } from '../../src/worker.ts';
+import { web } from '../../src/index.ts';
+import { testPage, type TestPage, appAt, call, openHandle, startWorker, type OpenedHandle, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
 
 /** Wraps `source` in `frame` scopes, outermost first, as a `browser.frameLocator` chain does. */
 function withinFrames(selectors: readonly string[], source: LocatorExpression): LocatorExpression {
@@ -42,21 +39,20 @@ const DOCUMENT = `
 
 describe('a node inside a hidden frame', () => {
   const engine = web({});
-  let worker: WebWorker;
+  let worker: AnyWorker;
   let opened: OpenedHandle;
-  let handle: PlaywrightSurface;
+  let handle: AnySurface;
   const signal = new AbortController().signal;
   const operation = call({ signal, timeoutMs: 5_000 });
-  let page: Page;
+  let page: TestPage;
 
   beforeAll(async () => {
     ({ worker } = await startWorker(engine, { app: appAt(undefined) }));
     opened = await openHandle(worker);
     handle = opened.handle;
     await handle.navigate({ url: 'about:blank' }, operation);
-    page = surfaceOf(handle)!.page();
+    page = await testPage(handle);
     await page.setContent(DOCUMENT);
-    await page.frameLocator('#outer').frameLocator('#inner').getByRole('button').waitFor({ state: 'attached' });
   });
 
   afterAll(async () => {
@@ -87,7 +83,7 @@ describe('a node inside a hidden frame', () => {
   });
 
   it('reads as shown once the frame shows again', async () => {
-    await page.locator('#hidden').evaluate((frame: HTMLElement) => { frame.style.visibility = 'visible'; });
+    await page.evaluate(() => { document.getElementById('hidden')!.style.visibility = 'visible'; });
     const matches = await handle.locate(withinFrames(['#hidden'], BUTTON), operation);
     expect(matches).toHaveLength(1);
     expect(matches[0]!.states?.hidden).toBeUndefined();

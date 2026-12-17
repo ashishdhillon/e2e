@@ -239,16 +239,15 @@ reporters: ['list', 'ctrf'],
   `results.errors` e nunca contam como teste. Uma ferramenta que conta só os
   testes que falharam lê essa execução como verde, então
   [condicione o job](/ci#gate-pull-requests) ao código de saída.
-- Os anexos vinculam capturas de tela, vídeos e logs, como a tela em uma
-  falha, pela URL hospedada, depois pela referência `http(s)` do armazenamento
-  de artefatos, depois pelo caminho a partir da raiz do projeto
-  (`$CI_PROJECT_DIR` quando definida). Um arquivo fora dessa raiz, e todo
-  download, fica de fora. Um teste em um grupo serial lista só os próprios
-  arquivos, mais os arquivos do grupo, como o vídeo do grupo, que não
-  pertencem a nenhum teste. Um vídeo de um contexto que um teste criou com
-  `context.create()` conta como do grupo. Os arquivos de uma nova tentativa
-  cortada, ou de uma tentativa do grupo em que nenhum teste rodou, ficam só
-  no `report.json`.
+- Os anexos vinculam capturas de tela, vídeos e logs, como a tela em uma falha,
+  pela URL hospedada, depois pela referência `http(s)` do armazenamento de
+  artefatos, depois pelo caminho a partir da raiz do projeto (`$CI_PROJECT_DIR`
+  quando definida). Um arquivo fora dessa raiz, e todo download, fica de fora.
+  Um teste em um grupo serial lista só os próprios arquivos, mais os arquivos do
+  grupo, como o vídeo do grupo, que não pertencem a um teste específico. Um
+  vídeo de um contexto que um teste criou com `launch({ name })` conta como do
+  grupo. Os arquivos de uma nova tentativa cortada, ou de uma tentativa do grupo
+  em que nenhum teste rodou, ficam só no `report.json`.
 - Todo texto copiado do relatório passa de novo pela ocultação de segredos
   da execução. Um link que a ocultação mudaria fica de fora.
 - Os dados para os quais o CTRF não tem campo, como o status e2e de cada
@@ -258,25 +257,53 @@ reporters: ['list', 'ctrf'],
 #### `github()`
 
 `@e2e-dev/github` publica a execução como um comentário no pull request a
-partir do GitHub Actions, mantém esse comentário atualizado nas reexecuções e
-escreve o mesmo texto no resumo do job.
+partir do GitHub Actions, mantém esse comentário atualizado nas reexecuções,
+escreve o mesmo texto no resumo do job e pode publicar um relatório HTML ou
+Markdown na aba **Artifacts** do pull request.
 
 ```ts
 import { github } from '@e2e-dev/github';
+import { htmlReport } from '@e2e-dev/html-reporter';
 
-const reporter = github({ key: 'chromium' });
+const reporter = github({ key: 'chromium', artifact: htmlReport() });
 ```
 
-- `key` diferencia o comentário de um job do comentário de outro quando o
-  workflow, o job e o projeto são os mesmos, como em uma matriz. Sem ela, as
-  réplicas de um job na matriz compartilham um comentário, e a última a
-  terminar prevalece. Nunca use o id da execução: uma reexecução precisa
-  encontrar o comentário antigo. A chave também nomeia o comentário no
+- `key` diferencia o comentário (e o artefato do pull request) de um job dos de
+  outro quando o workflow, o job e o projeto são os mesmos, como em uma matriz.
+  Sem ela, as réplicas de um job na matriz compartilham um comentário, e a
+  última a terminar prevalece. Nunca use o id da execução: uma reexecução
+  precisa encontrar o comentário antigo. A chave também nomeia o comentário no
   título: `e2e chromium: 77 passed`.
+- `comment` tem `true` como padrão. Defina `comment: false` para não publicar o
+  comentário no pull request (ficam o resumo do job e o `artifact`, se
+  configurado).
+- `artifact` publica um documento na aba **Artifacts** do pull request,
+  associado ao commit head do pull request quando ele é conhecido:
+  - `'markdown'`: publica o resumo em Markdown embutido (`type: 'generic'`).
+  - `(run, signal) => { format: 'html' | 'markdown', body, name? } | undefined`:
+    uma função de renderização, como `htmlReport()` de
+    `@e2e-dev/html-reporter`, ou uma função personalizada que renderiza o seu
+    próprio HTML ou Markdown (retornar `undefined` pula a publicação). Ela
+    recebe a execução de `--last-failed` já incorporada, então as reexecuções
+    correspondem ao comentário.
+  - `{ report, name? }`: combina `'markdown'` ou uma função de renderização com
+    um nome de artefato explícito (que substitui qualquer `name` que a função
+    retorne). Nomes explícitos precisam seguir as regras do GitHub (de 1 a 231
+    caracteres Unicode, começando com uma letra ou um número, terminando com uma
+    letra, um número ou uma marca de combinação, usando só letras, números,
+    marcas de combinação ligadas a letras ou números, espaços, pontos, hifens e
+    sublinhados, e sem ser só dígitos ASCII).
+  - Os nomes padrão diferenciam o HTML (`e2e report`) do Markdown
+    (`e2e summary`), separam as execuções de `e2e explore` e acrescentam `key`
+    (ou o nome do job do Actions quando `key` não está definida e o job não é
+    `e2e`). Jobs que compartilham a mesma `key` compartilham um nome de artefato,
+    a menos que cada um defina um `artifact.name` distinto.
+  - O comentário e o artefato rodam de forma independente, então um erro em um
+    deles imprime a própria linha de resumo sem esconder o outro.
 - Ele lê o token, o evento e o repositório quando a execução termina, nunca
   quando a configuração carrega.
 - Com `--last-failed`, ele incorpora a reexecução a [`lastRun`](#onrunfinished)
-  para mostrar todas as execuções como um só comentário.
+  para mostrar todas as execuções como um só comentário e um só artefato.
 - A configuração e as permissões estão em
   [Comentários em pull requests](/github).
 
@@ -285,13 +312,14 @@ const reporter = github({ key: 'chromium' });
 `@e2e-dev/html-reporter` escreve a execução como uma página que você abre em
 um navegador: os testes por arquivo, com abas de status e uma caixa de busca,
 e, para cada teste, as tentativas, o erro, os passos, as capturas de tela e o
-vídeo. Veja [Relatório HTML](/html-report) para a configuração e capturas de
-tela.
+vídeo. O pacote também exporta `htmlReport()`, que renderiza a mesma página em
+memória para [`github({ artifact })`](#github). Veja
+[Relatório HTML](/html-report) para a configuração e capturas de tela.
 
 ```ts
 import { htmlReporter } from '@e2e-dev/html-reporter';
 
-const reporter = htmlReporter({ media: 'embed' });
+const reporter = htmlReporter({ media: 'screenshots' });
 ```
 
 - O [`reportFiles`](#reportfiles) dele escreve `report.html` ao lado do
@@ -305,7 +333,8 @@ const reporter = htmlReporter({ media: 'embed' });
   | `media` | A página | Para compartilhá-la |
   |---|---|---|
   | `'link'` (padrão) | vincula os arquivos a partir de `<output>/results/` por caminho relativo | mantenha o diretório de saída junto, como um só artefato de CI |
-  | `'embed'` | contém os arquivos, então esse único arquivo é o relatório inteiro | envie o arquivo; vídeos de dispositivos o deixam com dezenas de megabytes por minuto |
+  | `'screenshots'` | embute só os arquivos de captura de tela e deixa de fora os de vídeo, download e log (as entradas ocultadas de `appLog` no relatório permanecem) | envie o arquivo |
+  | `'embed'` | contém todos os arquivos elegíveis, então esse único arquivo é o relatório inteiro | envie o arquivo; vídeos de dispositivos o deixam com dezenas de megabytes por minuto |
   | `'none'` | deixa os arquivos de fora e mostra só texto | envie o arquivo |
 
   Um link de download salva o arquivo em vez de abri-lo. Um download que o
@@ -313,6 +342,10 @@ const reporter = htmlReporter({ media: 'embed' });
   fica fora de uma página com os arquivos embutidos, e um vídeo que um serviço
   de navegadores ou dispositivos hospedados mantém continua sendo um link
   para o vídeo nesse serviço.
+- `htmlReport({ media?, name? })` retorna uma função de renderização para quem a
+  consome em memória, como `github({ artifact: htmlReport() })`. `media` aceita
+  `'screenshots'` (padrão), `'embed'` ou `'none'`, e a função retorna `undefined`
+  quando a execução não escreveu nenhum relatório.
 - `outputFile` coloca a página em outro lugar, como um caminho a partir da
   raiz do projeto (passe esse caminho para `e2e report <path>` ao rodar a
   partir da raiz do projeto).
@@ -854,8 +887,9 @@ Toda fase de passo que o runner emite inclui `progress.identity`:
   grupo. Os IDs de passo de cada membro continuam distintos.
 - Use `stepId` para associar as fases de início, atividade, evento, replay e
   fim, incluindo passos aninhados.
-- `actor` nomeia a sessão em que um passo rodou quando ela não é a do próprio
-  teste: uma que o teste abriu com [`context.create()`](/reference/context#create).
+- `actor` nomeia o contexto em que um passo rodou quando ele não é o do próprio
+  teste: um que o teste abriu com
+  [`launch({ name })`](/reference/context#launch).
 - `parentStepId` é o `stepId` do [`test.step`](/reference/test#test-step)
   dentro do qual o passo roda. Um `test.step` é ele mesmo um passo do tipo
   `step`, com a api `test.step` e o título dele como rótulo.

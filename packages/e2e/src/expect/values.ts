@@ -18,6 +18,7 @@ import { isCloseTo, validDigits } from './close-to.ts';
 import { withMessage } from './heading.ts';
 import { anySignal, checkOptions, retry, track } from './retry.ts';
 import { describeExpected, isInstance, matchesThrown } from './thrown.ts';
+import { isOkStatus } from '../run/http-status.ts';
 import { vitestExpect } from './vitest-expect.ts';
 
 function fail(message: string): never {
@@ -389,7 +390,7 @@ class ValueExpectationImpl<T> implements ValueExpectation<T>, NegatedValueExpect
     if (fields === undefined) this.fail(`toBeOK requires a response, got ${kindOf(this.actual)}`);
     const { status, url } = fields;
     this.check(
-      status >= 200 && status <= 299,
+      isOkStatus(status),
       () => `expected a 2xx status, got ${status}${responseSource(url)}`,
       () => `expected a status outside 2xx, got ${status}${responseSource(url)}`,
     );

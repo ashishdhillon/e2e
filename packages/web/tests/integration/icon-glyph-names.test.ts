@@ -10,10 +10,8 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { EngineCall, LocatorExpression, SemanticNode } from '@e2e-dev/core/engine';
 import { web } from '../../src/index.ts';
-import type { PlaywrightSurface } from '../../src/surface.ts';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
-import { appAt, call, openHandle, startWorker, type OpenedHandle } from '../helpers/harness.ts';
-import type { WebWorker } from '../../src/worker.ts';
+import { testPage, appAt, call, openHandle, startWorker, type OpenedHandle, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
 
 const PAGE = `
   <style>
@@ -57,9 +55,9 @@ function flatten(node: SemanticNode, out: SemanticNode[] = []): SemanticNode[] {
 describe('names with CSS generated content', () => {
   let app: FixtureApp;
   const engine = web();
-  let worker: WebWorker | undefined;
+  let worker: AnyWorker | undefined;
   let opened: OpenedHandle | undefined;
-  let handle: PlaywrightSurface;
+  let handle: AnySurface;
   const op = operation();
   const names = (expression: LocatorExpression) => handle.locate(expression, op).then((nodes) => nodes.map((node) => node.name));
 
@@ -69,7 +67,7 @@ describe('names with CSS generated content', () => {
     opened = await openHandle(worker);
     handle = opened.handle;
     await handle.navigate({ url: `${app.url}/login` }, op);
-    await handle.requirePage().setContent(PAGE);
+    await (await testPage(handle)).setContent(PAGE);
   });
 
   afterAll(async () => {

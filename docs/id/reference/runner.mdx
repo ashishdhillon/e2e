@@ -1,0 +1,337 @@
+---
+title: "e2e/runner"
+description: "Referensi API e2e/runner untuk menjalankan rangkaian tes atau eksplorasi dari kode, atau membuat daftar pilihan."
+"og:image": "https://e2e.com/docs/images/og/reference/runner.png?v=a4609b13d7"
+"twitter:image": "https://e2e.com/docs/images/og/reference/runner.png?v=a4609b13d7"
+---
+
+`e2e/runner` menjalankan suite dari kode tanpa memanggil CLI. `run`
+menjalankan tes dan mengembalikan laporannya, `explore` menjalankan satu
+eksplorasi dan mengembalikan temuannya, sedangkan `list` mengembalikan
+pilihan. `openHost` dihapus pada `e2e` 0.27.0. Untuk menggunakan engine dan
+agent e2e di dalam Playwright Test, Vitest, atau test runner lain, gunakan
+[`@e2e-dev/core`](/core#use-in-another-test-runner).
+
+<Note>
+`run`, `list`, dan `explore` memerlukan Node.js. Di Bun, fungsi
+tersebut menghasilkan `NODE_UNSUPPORTED`; jalankan tes menggunakan
+[CLI](/reference/cli#bun).
+</Note>
+
+```ts title="scripts/run-e2e.ts"
+import type { E2EConfig } from 'e2e';
+import { run } from 'e2e/runner';
+import { web } from '@e2e-dev/web';
+
+const config: E2EConfig = {
+  targets: [{ name: 'web', engine: web(), app: { url: 'http://localhost:3000' } }],
+};
+const controller = new AbortController();
+const result = await run({
+  config,
+  files: ['tests/signup.e2e.ts'],
+  interruptSignal: controller.signal,
+  onEvent(event) {
+    if (event.type === 'test-started') console.log(event.title);
+  },
+});
+
+console.log(result.status, result.report.run.summary);
+```
+
+## Referensi
+
+### Fungsi
+
+| Fungsi | Nilai kembalian |
+| --- | --- |
+| [`run`](#run) | `Promise<RunResult>` |
+| [`explore`](#explore) | `Promise<ExploreResult>` |
+| [`list`](#list) | `Promise<ListResult>` |
+| [`isE2EError`](#ise2eerror) | `boolean` |
+
+#### `run`
+
+`run(options?: RunOptions)` menjalankan suite lengkap. Fungsi ini
+menyelesaikan pembersihan sebelum mengembalikan hasil dan tidak pernah
+menghentikan proses pemanggil.
+
+```ts
+const result = await run({ files: ['tests/signup.e2e.ts'] });
+process.exitCode = result.exitCode;
+```
+
+##### Opsi
+
+| Opsi | Contoh | Tipe | Bawaan |
+| --- | --- | --- | --- |
+| `cwd` | `'apps/web'` | `string` | direktori kerja saat ini |
+| `config` | `'e2e.ci.config.ts'` | `string \| E2EConfig` | discovered `e2e.config.ts` |
+| `files` | `['tests/signup.e2e.ts:12']` | `readonly string[]` | suite yang dikonfigurasi |
+| `targets`, `tags`, `grep`, dan [opsi `list`](#list) lainnya | `{ grep: [/checkout/] }` | seperti pada `list` | - |
+| `interruptSignal` | `controller.signal` | `AbortSignal` | - |
+| `onEvent` | `(event) => {}` | `RunEventSink` | - |
+
+- `run` memilih tes dengan setiap [opsi `list`](#list), dengan nama dan makna
+  yang sama.
+- `files` menerima path, glob, nama tanpa path, atau `file:line`.
+- `changedSince` berfungsi seperti [`--changed-since`](/filters).
+- `sinceLastRun` berfungsi seperti [`--since-last-run`](/reference/cli#since-last-run).
+- Pembatalan `interruptSignal` menginterupsi tes dan menjalankan teardown.
+- `onEvent` menerima peristiwa progres bertipe. Progres terminal nonaktif.
+  Callback tidak boleh memblokir. Callback yang melempar atau menolak promise
+  dinonaktifkan tanpa menggagalkan run.
+- Tempatkan setelan eksekusi seperti percobaan ulang dan worker di konfigurasi.
+- Konfigurasi runtime (nilai `E2EConfig`) berjalan dengan satu worker di
+  proses pemanggil. Konfigurasi berupa file mendukung proses worker yang
+  dikonfigurasi.
+
+##### Hasil
+
+| Kolom | Arti |
+| --- | --- |
+| `exitCode` | Kode keluar yang setara dengan CLI: `0`, `1`, `2`, `3`, `4`, atau `130`. |
+| `status` | `passed`, `failed`, `blocked`, `error`, atau `interrupted`. |
+| `report` | Laporan lengkap. Baca `report.run.results`, `report.run.errors`, dan `report.run.summary` untuk melihat hasil. |
+| `reportPath` | Path absolut ke `report.json`, atau `undefined` jika file tidak dapat ditulis atau run berhenti sebelum tes dimulai. |
+| `aiTracePath` | Path AI trace, atau `undefined` jika tidak ada AI trace yang ditulis. |
+
+Kegagalan tes, kegagalan konfigurasi, dan interupsi mengembalikan statusnya
+beserta error di laporan.
+
+| Error | Kondisi |
+| --- | --- |
+| `RUNNER_BUSY` | Suite lain sedang berjalan atau ada host yang terbuka. Tutup semua host sebelum menjalankan suite, dan tunggu hingga suite selesai sebelum membuka host. |
+
+- Modul helper yang diimpor file tes tetap tersimpan di cache di antara
+  pemanggilan `run` dalam satu proses. Perubahan pada modul tersebut
+  memerlukan proses baru.
+- Setiap run yang mengembalikan laporan mengirim satu peristiwa anonim
+  [`e2e_run_completed`](/telemetry), dengan opsi keluar yang sama seperti CLI.
+  Pemanggilan pertama dapat mencetak pemberitahuan telemetri ke stderr.
+- Keluaran suite disamarkan sebagai teks UTF-8, sehingga data biner tidak
+  dipertahankan.
+
+#### `explore`
+
+`explore(options?: ExploreOptions)` menjalankan satu [eksplorasi](/explore),
+seperti yang dimulai oleh `e2e explore`. Fungsi ini menyelesaikan pembersihan
+sebelum mengembalikan hasil dan tidak pernah menghentikan proses pemanggil.
+
+```ts title="scripts/explore-e2e.ts"
+import type { E2EConfig } from 'e2e';
+import { explore } from 'e2e/runner';
+import { web } from '@e2e-dev/web';
+import { gateway } from 'ai';
+
+const config: E2EConfig = {
+  agents: { default: { model: gateway('openai/gpt-6-luna-fast') } },
+  targets: [{ name: 'web', engine: web(), app: { url: 'http://localhost:3000' } }],
+};
+const controller = new AbortController();
+const result = await explore({
+  config,
+  goal: 'Explore the checkout flow like a first-time buyer and report anything off',
+  maxSteps: 4,
+  interruptSignal: controller.signal,
+  onEvent(event) {
+    if (event.type === 'explore' && event.progress.phase === 'finding') console.log(event.progress.finding.title);
+  },
+});
+
+console.log(result.status, result.explore.ended, result.explore.findings.length);
+```
+
+##### Opsi
+
+| Opsi | Contoh | Tipe | Bawaan |
+| --- | --- | --- | --- |
+| `cwd` | `'apps/web'` | `string` | direktori kerja saat ini |
+| `config` | `'e2e.ci.config.ts'` | `string \| E2EConfig` | `e2e.config.ts` yang ditemukan |
+| `goal` | `'Explore the login flow'` | `string` | `'Explore the app and find bugs'`; dengan `changedSince`, `'Explore what this change affects and find bugs in it'` |
+| `target` | `'web'` | `string` | target pertama yang dikonfigurasi |
+| `agent` | `'smart'` | `string` | `agents.default` |
+| `session` | `'loggedIn'` | `string` | - |
+| `changedSince` | `'origin/main'` | `string` | - |
+| `maxSteps` | `4` | `number` | `8` |
+| `timeoutMs` | `300_000` | `number` | `600_000` |
+| `interruptSignal` | `controller.signal` | `AbortSignal` | - |
+| `onEvent` | `(event) => {}` | `RunEventSink` | - |
+
+- `goal` maksimal 2.000 karakter.
+- `session` menyebut sesi yang disimpan oleh [tes penyiapan](/authentication).
+  Penyiapan itu dijalankan lebih dahulu, lalu eksplorasi dimulai dari sesi
+  tersebut, seperti perilaku `--session`.
+- `changedSince` mengeksplorasi perubahan sejak ref tersebut, seperti
+  [`--changed-since`](/reference/cli#e2e-explore).
+- Rentang `maxSteps` adalah 1 hingga 100. Rentang `timeoutMs` adalah `180000`
+  hingga `7200000`.
+- `onEvent` menerima peristiwa yang sama seperti `run`, ditambah peristiwa
+  `explore` untuk setiap keputusan perencanaan, langkah, dan temuan. Informasi
+  yang dicetak `e2e explore` sebelum run dimulai, seperti target yang dipilih,
+  tiba sebagai peristiwa `notice` dengan target `run`, sebelum peristiwa
+  `collected`.
+- Setelan perekaman dan keluaran, seperti `video`, `trace`, dan `output`,
+  berasal dari konfigurasi.
+
+##### Hasil
+
+`ExploreResult` memiliki semua kolom [`RunResult`](#run), ditambah `explore`,
+yang juga disimpan dalam rekaman `report.run.explore`.
+
+| Kolom | Arti |
+| --- | --- |
+| `explore.goal`, `explore.budgets` | Tujuan dengan nilai secret yang disamarkan, serta jatah langkah dan waktu yang digunakan. |
+| `explore.ended` | Alasan eksplorasi berhenti: `finished`, `skipped` (dengan `changedSince`, planner menilai tidak ada perubahan yang terlihat pengguna; run berhasil), `step-limit`, `time`, `stuck`, atau `aborted`. |
+| `explore.summary` | Penilaian akhir agent, jika diberikan. |
+| `explore.change` | Jika menggunakan `changedSince`, perubahan yang menjadi dasar perencanaan: `base` sebagai merge base dan `files` sebagai jumlah file yang berubah. |
+| `explore.steps` | Setiap langkah yang direncanakan dan dijalankan agent, beserta statusnya: `passed`, `failed`, `blocked`, atau `exhausted`. |
+| `explore.findings` | Setiap temuan: `kind`, `severity` dari 1 sampai 5, `title`, `expected`, `actual`, dan `reproduction`. `issue` menggagalkan run; `warning` tidak. |
+
+Setelah eksplorasi dimulai, temuan, kegagalan, dan interupsi mengembalikan
+statusnya di laporan. Opsi atau konfigurasi yang tidak dapat memulai
+eksplorasi langsung ditolak, seperti flag `e2e explore` yang sesuai. Kenali
+error tersebut dengan [`isE2EError`](#ise2eerror). Error disamarkan dan tidak menyertakan `cause` mentah.
+
+| Error | Kondisi |
+| --- | --- |
+| `INVALID_CONFIG` | `goal`, `maxSteps`, atau `timeoutMs` berada di luar rentang, atau `agent` menyebut agent yang tidak dikonfigurasi. |
+| `UNKNOWN_TARGET` | `target` menyebut target yang tidak dikonfigurasi. |
+| `MODEL_UNAVAILABLE` | Agent tidak memiliki model. |
+| `INVALID_CHANGED_SINCE` | `changedSince` kosong, diawali `-`, atau menyebut ref yang tidak dapat digunakan git untuk mengukur perubahan. |
+| `RUNNER_BUSY` | Suite atau eksplorasi lain sedang berjalan, atau ada host yang terbuka. |
+| Kode yang dicatat `run` | Konfigurasi tidak ditemukan atau ditolak loader. |
+
+Setiap eksplorasi yang mengembalikan laporan mengirim satu peristiwa anonim
+[`e2e_run_completed`](/telemetry), seperti `run`.
+
+#### `list`
+
+`list(options?: ListOptions)` mengumpulkan dan memilih tes seperti
+[`e2e list`](/reference/cli#e2e-list), lalu berhenti. Proses aplikasi, engine,
+atau worker tidak dimulai dan tidak ada yang ditulis, kecuali objek git yang
+direkam `sinceLastRun`.
+
+```ts
+import { isE2EError, list } from 'e2e/runner';
+
+const { pairs, unmatched, targets } = await list({
+  files: ['tests/signup.e2e.ts'],
+  grep: [/checkout/],
+});
+
+for (const pair of pairs) {
+  console.log(`${pair.id} ${pair.disposition} ${pair.titlePath.join(' › ')}`);
+}
+```
+
+Setiap pemanggilan mengimpor ulang file tes, sehingga pemanggilan `list()`
+berikutnya dalam proses yang sama melihat perubahan.
+
+##### Opsi
+
+| Opsi | Contoh | Tipe | Bawaan |
+| --- | --- | --- | --- |
+| `config` | `'e2e.ci.config.ts'` | `string \| E2EConfig` | ditemukan dari `cwd` dengan pencarian yang sama seperti `e2e list` |
+| `targets` | `['web']` | `readonly string[]` | - |
+| `cwd` | `'apps/web'` | `string` | direktori kerja saat ini |
+| `files` | `['tests/', 'signup.e2e.ts:12']` | `readonly string[]` | suite yang dikonfigurasi |
+| `tags`, `tagMode`, `excludeTags` | `{ tags: ['smoke'], tagMode: 'all' }` | `readonly string[]`, `'any' \| 'all'` | - |
+| `grep`, `grepInvert` | `[/checkout/]` | `readonly RegExp[]` | - |
+| `lastFailed` | `true` | `boolean` | - |
+| `shard` | `{ index: 1, total: 4 }` | `{ index, total }` | - |
+| `changedSince` | `'origin/main'` | `string` | - |
+| `sinceLastRun` | `true` | `boolean` | - |
+| `passWithNoTests` | `true` | `boolean` | - |
+| `output` | `'.e2e'` | `string` | `output` pada konfigurasi |
+| `env` | `{ ...process.env, CI: '1' }` | `NodeJS.ProcessEnv` | `process.env` |
+
+- `targets`, `tags`, `tagMode`, `excludeTags`, dan `shard` setara dengan flag
+  `--target`, `--tag`, `--tag-mode`, `--exclude-tag`, dan
+  `--shard index/total`.
+- `files` adalah pilihan file posisi: path, glob, nama tanpa path, dan
+  `file:line`.
+- `grep` dan `grepInvert`: judul `describe` dan judul tes yang digabung dengan
+  spasi harus cocok dengan salah satu pola `grep` dan tidak cocok dengan pola
+  `grepInvert` mana pun.
+- `lastFailed` hanya menyertakan tes yang tidak berhasil pada run sebelumnya,
+  berdasarkan `report.json` di bawah `output`.
+- `sinceLastRun` berfungsi seperti `--since-last-run`. Opsi ini merekam
+  working tree di git tanpa menulis `since-last-run.json`.
+- `changedSince` berfungsi seperti `--changed-since`. [Filter tes](/filters)
+  berjalan pada proses pemanggil; `list` tidak mencetak barisnya, sedangkan
+  `e2e list` mencetaknya.
+- `passWithNoTests` mengembalikan hasil tanpa tes yang dapat dijalankan alih-alih
+  menghasilkan `NO_TESTS`.
+- `output` adalah direktori hasil.
+- `env` adalah lingkungan yang digunakan untuk meresolusikan konfigurasi.
+
+##### Hasil
+
+`ListResult` berbentuk `{ pairs, unmatched, targets }`.
+
+- `pairs` berisi satu `ListedPair` untuk setiap kombinasi tes, target, dan
+  agent sesuai urutan pemilihan, termasuk pasangan yang dihapus oleh filter.
+  Pengulangan tidak diperluas.
+- `unmatched` adalah argumen posisi apa adanya yang tidak memilih file mana
+  pun yang ditemukan.
+- `targets` berisi nama target terpilih sesuai urutan konfigurasi.
+
+| Kolom | Arti |
+| --- | --- |
+| `id` | ID hasil yang disimpan `report.json` untuk pengulangan 0. |
+| `file`, `title`, `titlePath`, `kind`, `tags` | Tes yang dikumpulkan. `kind` bernilai `test` atau `setup`. `tags` bernilai `[]` jika tes tidak mendeklarasikan tag. |
+| `source` | Deklarasi relatif terhadap proyek: `{ file, line, column }`. Bernilai `undefined` jika tidak ada deklarasi yang direkam. |
+| `session` | Sesi yang digunakan tes, dari tes itu sendiri atau rangkaian `describe`-nya. Bernilai `undefined` jika tes tidak menggunakan sesi. |
+| `sessions` | Nama sesi yang dihasilkan penyiapan. Bernilai `[]` pada tes biasa. |
+| `serialId` | Disetel jika tes termasuk grup serial; jika tidak, bernilai `undefined`. |
+| `target`, `agent` | Nama target dan agent terkonfigurasi yang menjalankan pasangan ini. |
+| `disposition` | `run`, `skip`, atau `filtered`. |
+| `reason` | Alasan pasangan dilewati atau difilter, misalnya `title does not match --grep`. Tidak disertakan jika pasangan dijalankan. |
+| `filter` | Nama filter tes yang mengeluarkan pasangan tersebut. Pasangan yang disaring oleh flag pemilihan tidak memiliki nilai ini. |
+
+`e2e list` mencetak pasangan `run` dan `skip`, serta pasangan yang dikeluarkan
+filter tes. `list` mengembalikan semua pasangan `filtered`.
+
+##### Error
+
+Kegagalan menghasilkan error terklasifikasi yang sama dengan error saat
+`e2e list` keluar. Kenali dengan [`isE2EError`](#ise2eerror), lalu pilih alur
+berdasarkan `error.code`. Error
+disamarkan dan tidak menyertakan `cause` mentah: konfigurasi yang memuat kunci
+lalu gagal mungkin menampilkan kunci tersebut.
+
+| Error | Kondisi |
+| --- | --- |
+| `NO_TESTS` | Pilihan kosong dan `passWithNoTests` tidak disetel. Jenisnya `ConfigurationError`. Jika filter tes tidak menyisakan tes untuk dijalankan, `list` mengembalikan hasil dan semua pasangan berstatus `filtered` atau `skip`. |
+| `UNKNOWN_TARGET` | Nama di `targets` bukan target yang dikonfigurasi. |
+| `INVALID_CHANGED_SINCE` | `changedSince` kosong atau diawali `-`, atau filter tes dijalankan dan ref yang disebut tidak dapat digunakan git untuk mengukur perubahan. |
+| `SINCE_LAST_RUN_UNAVAILABLE` | `sinceLastRun` disetel, tetapi git tidak dapat merekam working tree: repositori git atau git tidak ada, `git add` menolak file, atau git tidak menjawab tepat waktu. |
+| Kode yang dicatat `run` | Konfigurasi tidak ditemukan, loader menolaknya, atau pengumpulan gagal. |
+
+#### `isE2EError`
+
+Type guard untuk mengenali error e2e yang terklasifikasi. Tentukan alur
+berdasarkan `error.code`.
+
+```ts
+if (isE2EError(error) && error.code === 'NO_TESTS') process.exitCode = 0;
+```
+
+`instanceof` mungkin tidak mengenali error e2e dari salinan paket lain, jadi
+gunakan `isE2EError`. `ConfigurationError` dan `isE2EError` sama-sama diekspor
+dari `e2e/runner`.
+
+
+## Tipe
+
+`e2e/runner` mengekspor tipe berikut bersama fungsinya.
+
+| Tipe | Keterangan |
+| --- | --- |
+| `RunOptions`, `RunResult` | Opsi dan hasil [`run`](#run) |
+| `ExploreOptions`, `ExploreResult` | Opsi dan hasil [`explore`](#explore) |
+| `RunEventSink` | Callback `onEvent` |
+| `ListOptions`, `ListResult`, `ListedPair` | Opsi dan hasil [`list`](#list), serta satu pasangan |
+| `StepProgress` | Payload progres langkah yang dikirim melalui `onEvent` |
+| `SerializedError` | Payload error terserialisasi yang dikirim melalui `onEvent` atau laporan |

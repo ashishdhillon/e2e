@@ -3,8 +3,8 @@
  * its checks and review threads (`ready.ts`).
  */
 
+import { graphql } from '../github/client.ts';
 import type { Candidate, Check } from './gates.ts';
-import { graphql } from './github.ts';
 
 interface Connection<T> {
   pageInfo: { hasNextPage: boolean; endCursor: string | null };

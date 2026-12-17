@@ -109,13 +109,13 @@ export default defineConfig({
 });
 ```
 
-Services start in the order of their keys in `services` and stop in reverse
-order.
+Each service starts after the services it
+[needs](#use-a-service-in-another-service), with ties following key order in
+`services`. Services stop in reverse start order.
 
-The `env` function is called after services start and before any app commands
-start, once for each set of services the targets that share it see. That's one
-time per run when those targets all see the same services. For the other `env` rules, see
-[`command`](/reference/config#command) in the config reference.
+The `env` function runs after services start and before any app commands start.
+For the full `env` rules, see [`command`](/reference/config#command) in the
+config reference.
 
 Use [`defineConfig`](/reference/config#defineconfig) instead of
 `satisfies E2EConfig` here so `services` in `env` is typed from your config.
@@ -154,9 +154,6 @@ test('signing up sends one welcome email', async ({ screen, services }) => {
 Each worker gets a copy of the yielded data. Any function you yield becomes
 an async function in tests, so `services.email.createInbox()` returns a
 promise.
-When a test calls it, the process that started the services runs the real
-function and sends back a copy of the result. That's the runner process in
-`e2e run` and the server in `e2e mcp`.
 
 In `e2e run` and `e2e explore`, all workers share the same service instance,
 so one test can see emails sent by other tests. If you reset a shared service
@@ -170,7 +167,7 @@ reads only the emails sent to it.
 ## Start a service for some targets
 
 If only some targets use a service, set `autoStart: false` on the service and
-list its name in those targets' [`needs`](/reference/config#needs):
+list it in [`needs`](/reference/config#needs) on those targets:
 
 ```ts title="e2e.config.ts"
 import { defineConfig, defineService } from 'e2e';
@@ -192,7 +189,7 @@ const payments = defineService({
 export default defineConfig({
   services: { email, payments },
   targets: [
-    { name: 'shop', engine: web(), needs: ['payments'], app: { url: 'http://localhost:3000' } },
+    { name: 'shop', engine: web(), needs: { payments }, app: { url: 'http://localhost:3000' } },
     { name: 'blog', engine: web(), app: { url: 'http://localhost:3001' } },
   ],
 });
@@ -202,22 +199,49 @@ Here, `payments` starts only when a `shop` test runs, so
 `e2e run --target blog` skips it. On `blog`, `services.payments` is
 `undefined`, even when `shop` tests run alongside it.
 
-Restrict a test with [`targets`](/reference/test#targets) to use
-`services.payments` without checking for `undefined`:
+## Use a service in another service
 
-```ts title="tests/checkout.e2e.ts"
-import { expect } from 'e2e';
-import { test } from './fixtures.ts';
+If a service uses other services, list them in its `needs`. e2e starts them
+first, even with `autoStart: false`, and stops them after the service that
+needs them. `start` gets their values in `services`:
 
-test('charges the card', { targets: ['shop'] }, async ({ screen, services }) => {
-  const orderId = crypto.randomUUID();
+```ts title="e2e.config.ts"
+import { defineConfig, defineService } from 'e2e';
+import { web } from '@e2e-dev/web';
+import { startBackend } from './services/backend.ts';
 
-  await screen.navigate(`/checkout?order=${orderId}`);
-  await screen.getByRole('button', { name: 'Pay' }).click();
+const backend = defineService({
+  autoStart: false,
 
-  await expect.poll(() => services.payments.charges(orderId)).toHaveLength(1);
+  async *start({ signal }) {
+    const server = await startBackend({ signal });
+
+    yield { url: server.url, createUser: (name: string) => server.createUser(name) };
+
+    await server.close();
+  },
+});
+
+const seed = defineService({
+  needs: { backend },
+  autoStart: false,
+
+  async *start({ services }) {
+    yield { user: await services.backend.createUser('ada') };
+  },
+});
+
+export default defineConfig({
+  services: { backend, seed },
+  targets: [{ name: 'shop', engine: web(), needs: { seed }, app: { url: 'http://localhost:3000' } }],
 });
 ```
+
+`start` gets the same copies as tests, so `createUser` is an async function.
+
+A target sees every `autoStart: true` service plus the ones it lists in `needs`.
+Here, `shop` tests can read `services.seed`, while `services.backend` is
+`undefined` because `shop` doesn't list it.
 
 ## Use a service in agent tools
 
@@ -284,15 +308,14 @@ The [error reference](/reference/errors#runner-codes) lists the failure codes:
 
 ## Services in e2e mcp
 
-`e2e mcp` starts each of a config file's services when the first session on
-it that uses the service opens, and stops it when the last of those sessions
-closes. All sessions on that file share them.
-A service with `autoStart: false` starts when the first session opens for a
-target that lists it in `needs`, and stops when the last session using it
-closes.
-If you edit the config while sessions on it are open, the running services
-don't change. A new session joins a running service as it is, and your changes
-to it apply after the last session using it closes and a new one opens.
+`e2e mcp` shares services across all sessions on the same config file. Each
+service starts when the first session that uses it opens and stops when the
+last one closes. See [`services`](/reference/config#services) for the full
+lifecycle rules.
+
+If you edit the config while sessions are open, running services don't change.
+New sessions join each running service as it is, and your changes apply after
+the last session using it closes and a new session opens.
 
 ## Run a local API emulator
 

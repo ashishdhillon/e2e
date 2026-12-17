@@ -84,8 +84,14 @@ export interface RawObservedNode extends RawNodeData {
   frame?: number;
   /** Where this iframe's content box sits inside its border box (`rect`); set only for iframes. */
   frameInset?: FrameInset;
-  /** Under `aria-hidden`, so out of the accessibility tree though it may paint; set only in an `all` read. */
+  /** Out of the accessibility tree a role query reads: under `aria-hidden`, which may still paint, or hidden for ARIA as Playwright's role selector reads it; set only in an `all` read. */
   ariaHidden?: true;
+  /**
+   * Its `checked` or `pressed` state is mixed (an indeterminate checkbox, or
+   * `aria-checked` or `aria-pressed` of `mixed`), which a role query reads as
+   * neither true nor false; set only in an `all` read.
+   */
+  mixed?: true;
 }
 
 interface ObservedDocument {
@@ -117,6 +123,11 @@ export interface RegistryObservation extends ObservedDocument {
 
 export type RawObservation = HandleObservation | RegistryObservation;
 
+/** Pattern used by a page-side `text` candidate filter. */
+export type TextFilterPattern =
+  | { readonly kind: 'string'; readonly value: string; readonly exact: boolean }
+  | { readonly kind: 'regexp'; readonly source: string; readonly flags: string };
+
 /**
  * Optional candidate filter for an `all` read: restricts `describe` and wire
  * output to elements that could match a locator query, skipping style and
@@ -125,9 +136,12 @@ export type RawObservation = HandleObservation | RegistryObservation;
 export type AllCandidateFilter =
   | { readonly kind: 'role'; readonly role: string }
   | { readonly kind: 'label' }
-  | { readonly kind: 'testId' }
+  | { readonly kind: 'testId'; readonly pattern?: TextFilterPattern }
   | { readonly kind: 'placeholder' }
-  | { readonly kind: 'keep' };
+  | { readonly kind: 'displayValue' }
+  | { readonly kind: 'text'; readonly pattern: TextFilterPattern }
+  | { readonly kind: 'keep' }
+  | { readonly kind: 'any'; readonly filters: readonly AllCandidateFilter[] };
 
 export type SemanticMode =
   | { kind: 'node' }

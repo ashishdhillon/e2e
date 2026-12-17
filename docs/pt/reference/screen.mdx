@@ -20,8 +20,8 @@ descreve.
 ```ts title="tests/invoices.e2e.ts"
 import { expect, test } from 'e2e';
 
-test('void an invoice', async ({ app, screen }) => {
-  await app.open('/invoices');
+test('void an invoice', async ({ screen }) => {
+  await screen.navigate('/invoices');
   const row = screen.getByRole('listitem').filter({ hasText: 'Invoice 42' });
   await row.getByRole('button', 'Void').tap();
   await expect(row.getByText('Voided')).toBeVisible();
@@ -304,7 +304,7 @@ gaveta fechada ou um painel de aba inativo, e sem `visible` as duas cópias
 correspondem.
 
 ```ts
-await context.reload();
+await screen.reload();
 // Two "No memories yet" nodes exist for a moment; one is display:none.
 await expect(screen.getByText('No memories yet', { visible: true })).toBeVisible();
 await screen.getByPlaceholder('Search memory...', { visible: true }).fill('launch');
@@ -432,6 +432,180 @@ await screen.getByRole('row').nth(2).getByRole('checkbox').check();
 | --- | --- |
 | `INVALID_LOCATOR` | Um índice negativo ou não inteiro. |
 
+### Ciclo de vida da tela
+
+| Método | Retorna |
+| --- | --- |
+| [`screen.navigate`](#screen-navigate) | `Promise<void>` |
+| [`screen.back`](#screen-back) | `Promise<void>` |
+| [`screen.screenshot`](#screen-screenshot) | `Promise<string>` |
+| [`screen.startRecording`](#screen-startrecording) | `Promise<void>` |
+| [`screen.stopRecording`](#screen-stoprecording) | `Promise<readonly [RecordedVideo, ...RecordedVideo[]]>` |
+
+Esses métodos substituem as antigas
+[chamadas de `app`](/reference/app#migration). Os relatórios usam os nomes dos
+métodos de `screen`.
+
+Eles controlam a tela inteira, então um localizador e o escopo de um frame não
+os têm. Toda `Screen` tem `navigate` e `back`. A web e o mobile suportam os
+dois. O Electron suporta só `back`. O desktop não suporta nenhum dos dois.
+Chamadas sem suporte falham com `UNSUPPORTED_CAPABILITY`.
+
+Nada abre o app por conta própria. Um teste chama
+[`app.open()`](/reference/app#open) ou `screen.navigate()` primeiro; toda
+leitura ou ação da tela antes disso, e depois de `app.close()`, falha com
+`APP_NOT_OPEN`.
+
+#### `screen.navigate`
+
+Abre uma URL nesta tela: um caminho relativo ao `app.url` do alvo, ou qualquer
+URL `http(s)` absoluta.
+
+```ts
+await screen.navigate('/settings/billing'); // a path relative to app.url
+await screen.navigate('https://example.com/login', { timeout: 60_000 }); // default: timeout
+```
+
+Na [web](/reference/web#navigate), o método espera por `DOMContentLoaded`, assim
+como a navegação inicial de `app.open()`.
+As imagens ainda podem estar carregando. Use um localizador para esperar pelo
+controle de que você precisa.
+Na web, passe [`waitUntil`](/reference/web#navigate) junto com `timeout` para
+esperar por `load` ou `networkidle`.
+
+Em um navegador, o método abre a primeira aba se ela foi fechada ou nunca foi
+aberta. Ele abre o app como [`app.open()`](/reference/app#open) faz. Em um
+dispositivo, um caminho abre como um link no app quando o alvo declara
+[`app.linkBase`](/reference/config#linkbase), e resulta em `APP_URL_REQUIRED`
+sem essa chave; o app é iniciado primeiro quando não está rodando. Um link
+absoluto abre como foi passado, incluindo um deep link de qualquer esquema: veja
+[mobile](/reference/mobile#navigate).
+
+| Lança | Quando |
+| --- | --- |
+| `APP_URL_REQUIRED` | Um caminho, em um alvo que não declara `app.url` (ou, em um dispositivo, não declara `app.linkBase`). |
+| `POLICY_DENIED` | Em um navegador, uma URL cujo esquema não é `http:` nem `https:`. `about:blank` é permitida. Em um alvo cujo [`app.url` é um arquivo](/reference/config#a-file-as-the-app), uma URL `file:` fora do diretório desse arquivo, ou que indique um diretório. Em um dispositivo, um link `file:`, `data:`, `javascript:`, `view-source:`, `blob:`, `filesystem:`, `intent:` ou `content:`. |
+| `APP_UNREACHABLE` | Não foi possível alcançar a URL do app. |
+| `ACTION_FAILED` | A operação falhou ou excedeu o tempo limite. |
+| `UNSUPPORTED_CAPABILITY` | A engine não consegue abrir uma URL. Em um dispositivo sem `app.bundleId`, também quando o build do alvo ainda não foi instalado ([mobile](/reference/mobile#the-app-under-test)). |
+
+#### `screen.back`
+
+Volta uma vez.
+
+```ts
+await screen.back({ timeout: 10_000 }); // default: actionTimeout (30 seconds)
+```
+
+| Lança | Quando |
+| --- | --- |
+| `APP_NOT_OPEN` | A engine informou um estado inválido. |
+| `ACTION_FAILED` | A operação falhou ou excedeu o tempo limite, ou a aba ou janela não tem página para a qual voltar. |
+| `UNSUPPORTED_CAPABILITY` | A engine não tem navegação para trás. |
+
+#### `screen.screenshot`
+
+Faz uma captura de tela de evidência, com dados sensíveis ocultados, e retorna
+o caminho absoluto dela: do viewport, da página inteira ou de uma parte de um
+dos dois.
+
+```ts
+const shot = await screen.screenshot('after-checkout');
+const page = await screen.screenshot('receipt', { fullPage: true });
+const header = await screen.screenshot({ clip: { x: 0, y: 0, width: 1280, height: 80 } });
+```
+
+| Opção | Tipo | Padrão |
+| --- | --- | --- |
+| `fullPage` | `boolean` | `false` |
+| `clip` | `{ x, y, width, height }` | - |
+
+- `fullPage` captura a página rolável inteira. A opção precisa de uma engine
+  que consiga capturar além do viewport: as engines web e Electron conseguem,
+  as engines mobile e desktop não.
+- `clip` mantém um retângulo em pixels CSS, medido a partir do canto superior
+  esquerdo do viewport, ou da página com `fullPage`. A parte fora da captura
+  de tela fica de fora. Um recorte do viewport não precisa de flag: o e2e o
+  recorta da captura de tela da engine na densidade da própria captura, em
+  qualquer engine que observa e salva capturas de tela em PNG.
+- O arquivo é um artefato da tentativa em `screenshots/`. O relatório registra
+  o caminho relativo à raiz dos artefatos.
+- O resumo do reporter `list` lista até 10 arquivos em uma linha `Screenshots`
+  e depois conta o restante. A linha também traz os arquivos de
+  [`locator.screenshot`](#screenshot).
+- `label` dá nome ao passo e entra no nome do arquivo.
+- Uma captura de tela feita enquanto a página navega registra o documento
+  exibido no momento.
+
+| Lança | Quando |
+| --- | --- |
+| `INVALID_ARGUMENT` | Uma opção desconhecida, um `clip` que não é um retângulo de tamanho positivo, ou um `clip` sem nada dentro do viewport ou da página. |
+| `UNSUPPORTED_CAPABILITY` | A engine não faz capturas de tela, `fullPage` em uma engine que não consegue capturar além do viewport, `clip` em uma engine sem `observe` ou cuja captura de tela não é PNG, ou, no Electron, uma página inteira com mais de 16.384 pixels de imagem em um dos lados (recorte a captura). |
+| `POLICY_DENIED` | No iOS e no Android, um campo seguro na tela não informa os limites (a área) a mascarar. |
+| `ENGINE_FAILURE` | A captura falhou. |
+
+<Note>
+A captura de tela mascara só os campos seguros, inclusive depois do
+preenchimento de um `Secret`. Um segredo que o app mostra em qualquer outro
+lugar aparece na imagem. Veja
+[capturas de tela após o preenchimento de um segredo](/reference/security#screenshots-after-a-secret-fill).
+</Note>
+
+#### `screen.startRecording`
+
+Grava a tela ativa até você chamar `screen.stopRecording()`. Todas as telas de
+um contexto compartilham um único gravador. Ele acompanha a aba ou a janela
+ativa quando você troca de tela.
+
+```ts
+test('the dialog slides in', { video: 'off' }, async ({ app, screen }) => {
+  await app.open();
+  await screen.startRecording({ name: 'dialog' });
+  await screen.getByRole('button', 'Open').tap();
+  await expect(screen.getByRole('dialog')).toBeVisible();
+  const [video] = await screen.stopRecording();
+});
+```
+
+- Defina `video: 'off'` no teste. Você não pode iniciar uma gravação enquanto o
+  [vídeo](/reference/config#video) do teste está sendo gravado. Isso inclui
+  `--video`, `retain-on-failure` e as novas tentativas que `on-first-retry`
+  grava.
+- `name` é o radical do nome do arquivo, `recording` por padrão.
+- Uma gravação ainda em andamento quando o teste termina é encerrada e mantida.
+- Como o vídeo do teste, uma gravação não mascara nada.
+
+| Lança | Quando |
+| --- | --- |
+| `UNSUPPORTED_CAPABILITY` | O vídeo do teste está sendo gravado, ou a engine não grava vídeo. |
+| `INVALID_ARGUMENT` | Outra gravação está em andamento ou `name` não é uma string. |
+
+#### `screen.stopRecording`
+
+Encerra a gravação e retorna os vídeos dela, na ordem de reprodução.
+
+```ts
+const [video] = await screen.stopRecording();
+if ('path' in video) console.log(video.path);
+```
+
+- Um vídeo é um arquivo (`path`, absoluto) na pasta `recordings/` da tentativa,
+  com o nome `001-<name>.<ext>`, ou uma `url` quando um navegador ou
+  dispositivo hospedado mantém a gravação.
+- A maioria das engines retorna um único vídeo. O screencast da web gera um por
+  página. Um novo vídeo começa quando a aba ativa muda ou a página é
+  substituída ([`app.open({ restart: true })`](/reference/app#open),
+  [`app.close()`](/reference/app#close)).
+- Cada vídeo tem um timestamp ISO `startedAt`. Vídeos hospedados têm uma URL
+  `http(s)` e um `mediaType`, como `video/mp4`, ou `text/html` para uma página
+  de player.
+- O passo traz um link para cada vídeo no trace.
+
+| Lança | Quando |
+| --- | --- |
+| `INVALID_ARGUMENT` | Nenhuma gravação está em andamento. |
+| `ACTION_FAILED` | Nada foi exibido durante a gravação. |
+
 ### Ações da tela
 
 | Método | Retorna |
@@ -476,8 +650,9 @@ await screen.tapAt({ x: '50%', y: '50%' });
 | `UNSUPPORTED_CAPABILITY` | A engine não lista `tap` nas suas ações de ponteiro. |
 
 <Note>
-`tapAt` não respeita escopo: chamado em um localizador, ele toca um ponto do
-viewport do mesmo jeito.
+Só `screen` tem `tapAt` e `doubleTapAt`. Um localizador e um frame não têm:
+chame [`tap({ position })`](#tap) em um localizador para um ponto dentro do nó
+dele.
 </Note>
 
 #### `screen.doubleTapAt`
@@ -645,12 +820,12 @@ dentro da página, chame o método na lista: [`scrollTo`](#scrollto).
 - Na web, o método resolve na hora quando o contêiner já está na borda ou
   nada rola. Em um dispositivo, ele envia mesmo assim um arrasto para confirmar,
   o que pode acionar o pull-to-refresh.
-- A tela de um frame (`screen.frameLocator()`) recusa o método. Chame-o em um
-  localizador dentro do frame.
+- Um frame (`screen.frameLocator()`) não tem `scrollTo`, `swipe` nem
+  `scrollUntilVisible`. Chame-os em um localizador dentro do frame.
 
 | Lança | Quando |
 | --- | --- |
-| `INVALID_ARGUMENT` | Uma borda que o método não conhece, uma opção diferente de `timeout`, ou a tela de um frame. |
+| `INVALID_ARGUMENT` | Uma borda que o método não conhece, ou uma opção diferente de `timeout`. |
 | `ACTION_FAILED` | A borda não foi alcançada antes do tempo limite: `scrollTo('bottom') did not reach the edge within 30000ms (the content was still moving after 24 drags when the budget ran out)`. Os parênteses trazem o motivo da engine. |
 | `UNSUPPORTED_CAPABILITY` | A engine não lista `scrollTo` nas suas ações; a engine desktop, por exemplo, não lista. |
 
@@ -663,8 +838,8 @@ dentro da página, chame o método na lista: [`scrollTo`](#scrollto).
 | [`screen.pause`](#screen-pause) | `Promise<void>` |
 
 `tree` e `debug` leem a tela inteira uma vez, sem esperar, e funcionam em
-todas as engines. Eles rodam como um passo. Um localizador não tem esses
-métodos, e um frame lança `INVALID_ARGUMENT`.
+todas as engines. Eles rodam como um passo. Um localizador e um frame
+não têm esses métodos.
 
 #### `screen.tree`
 
@@ -689,7 +864,7 @@ tree(options?: ActionOptions): Promise<string>;
 
 | Lança | Quando |
 | --- | --- |
-| `INVALID_ARGUMENT` | Chamado em um frame, ou com uma opção que o método não aceita. |
+| `INVALID_ARGUMENT` | Chamado com uma opção que o método não aceita. |
 
 #### `screen.debug`
 
@@ -778,12 +953,12 @@ Next: e2e run --step next to resume the test, or e2e run --step stop to end the 
   falha mesmo assim com `PAUSE_UNAVAILABLE` em `run()`, como em `e2e run`.
 - Em `e2e run --watch`, só a execução atual é cancelada quando `q` é
   pressionado em uma pausa ou quando `e2e run --step stop` roda.
-- Um localizador não tem esse método.
+- Um localizador e um frame não têm esse método.
 
 | Lança | Quando |
 | --- | --- |
 | `PAUSE_UNAVAILABLE` | `CI` está definida. Remova a chamada antes de fazer commit, ou rode o teste com `e2e run` em um terminal. Uma chamada em um lugar onde a pausa não é permitida falha, em vez disso, com o erro correspondente abaixo. |
-| `INVALID_ARGUMENT` | É chamado em um localizador ou em um frame, em um hook [`afterEach`](/reference/test#aftereach), na desmontagem de uma fixture ou em código não aguardado que roda depois que o corpo retornou. Chame-o em `screen`, entre passos na preparação de uma fixture, em um hook `beforeEach` ou no corpo do teste. |
+| `INVALID_ARGUMENT` | É chamado em um hook [`afterEach`](/reference/test#aftereach), na desmontagem de uma fixture ou em código não aguardado que roda depois que o corpo retornou. Chame-o em `screen`, entre passos na preparação de uma fixture, em um hook `beforeEach` ou no corpo do teste. |
 | `ACTION_FAILED` | É chamado dentro de um passo do agente, como um hook [`onAction`](/reference/agent#agent-act) ou um [executor personalizado](/executors). O passo falha com a mensagem da pausa, e o teste não é pausado. Em uma [ferramenta do projeto](/tools) no agente embutido, a recusa volta para o modelo como um resultado de ferramenta com falha, e o passo continua. Chame-o entre passos em vez disso. |
 | `ASSERTION_FAILED` | É chamado dentro de uma leitura de [`expect.poll`](/reference/expect#polling-a-value). A leitura é tentada de novo até o polling esgotar o tempo limite. Chame-o fora da leitura. |
 | `STEP_NOT_AWAITED` | O corpo do teste retorna enquanto um `screen.pause()` que o corpo não aguardou ainda está esperando. O teste falha na linha da pausa. Coloque `await` antes da chamada. |
@@ -803,6 +978,11 @@ um passo registrado. Prefira [`locator.fill`](#fill) e
 [`locator.press`](#press) quando houver um elemento para nomear. Um
 localizador não tem `keyboard`.
 
+Um navegador e o Electron substituem `type` e `press` pelo próprio teclado, que
+aceita mais nomes de tecla, como `Digit5` e `NumpadEnter` na
+[web](/reference/web#keyboard), e acrescenta teclas próprias. Cada um recusa o
+que não consegue aceitar, como faz o teclado do core.
+
 Em uma aba ou em uma janela do Electron em segundo plano, as teclas chegam
 sem tornar essa tela a ativa. No desktop, a janela vem primeiro para a frente, já que
 o sistema operacional envia as teclas para a janela da frente.
@@ -818,7 +998,8 @@ await screen.keyboard.type('order 7', { timeout: 10_000 }); // default: actionTi
 
 | Lança | Quando |
 | --- | --- |
-| `INVALID_ARGUMENT` | `text` não é uma string, ou é um `Secret`: preencha um segredo com [`locator.fill`](#fill), que nunca o digita como pressionamentos de tecla. Uma opção diferente de `timeout`. |
+| `POLICY_DENIED` | `text` é um `Secret`: preencha um segredo com [`locator.fill`](#fill), que nunca o digita como pressionamentos de tecla. |
+| `INVALID_ARGUMENT` | `text` não é uma string, ou uma opção diferente de `timeout`. |
 | `UNSUPPORTED_CAPABILITY` | A engine não declara teclado. |
 
 #### `screen.keyboard.press`
@@ -836,9 +1017,11 @@ await screen.keyboard.press('Escape');
 
 #### `screen.keyboard.dismiss`
 
-Só no mobile. Esconde o teclado virtual, como
-[`context.dismissKeyboard`](/reference/mobile#dismisskeyboard) faz, e falha nos
-mesmos casos.
+Só no mobile. Esconde o teclado virtual. Não faz nada quando nenhum teclado está
+aberto. [`keyboard.dismiss`](/reference/mobile#keyboard-dismiss), na página do
+mobile, explica como o método funciona e quando falha, e
+[`keyboard.isShown`](/reference/mobile#keyboard-isshown) lê se o teclado está
+aberto.
 
 ```ts
 await screen.keyboard.dismiss({ timeout: 10_000 }); // default: actionTimeout
@@ -1300,6 +1483,11 @@ getAttribute(name: string): Promise<string | null>;
 const href = await screen.getByRole('link', 'Docs').getAttribute('href');
 ```
 
+O nome corresponde com qualquer combinação de maiúsculas e minúsculas, como o
+nome de um atributo HTML em uma página: `getAttribute('tabIndex')` lê
+`tabindex`. Um nome que o documento mantém com maiúsculas e minúsculas
+misturadas, como o `viewBox` de um SVG, precisa ser escrito exatamente assim.
+
 Em um dispositivo, um nó tem até cinco atributos:
 
 - `label`: o rótulo de acessibilidade. No iOS, é o próprio rótulo do
@@ -1436,8 +1624,8 @@ screenshot(label?: string): Promise<string>;
 const card = await screen.getByTestId('order-summary').screenshot('summary');
 ```
 
-- O arquivo é o que [`app.screenshot`](/reference/app#screenshot) salva,
-  recortado na caixa da correspondência: um artefato da tentativa em
+- O arquivo é o que [`screen.screenshot`](#screen-screenshot) salva, recortado
+  na caixa da correspondência: um artefato da tentativa em
   `screenshots/`, com o mesmo mascaramento e a mesma densidade de pixels.
 - `label` entra no nome do passo e no nome do arquivo.
 - Retorna o caminho absoluto do arquivo.
@@ -1690,7 +1878,52 @@ export type ScrollDirection = 'up' | 'down' | 'left' | 'right';
 export type ScrollEdge = 'top' | 'bottom' | 'left' | 'right';
 
 export type Momentum = 'none' | 'slow' | 'fast';
+
+export interface ScreenQueries {
+  getByRole(role: Role | RoleAlias, options?: RoleOptions): Locator;
+  getByRole(role: Role | RoleAlias, name: TextMatch, options?: Omit<RoleOptions, 'name'>): Locator;
+  getByLabel(text: TextMatch, options?: TextMatchOptions): Locator;
+  getByPlaceholder(text: TextMatch, options?: TextMatchOptions): Locator;
+  getByText(text: TextMatch, options?: TextMatchOptions): Locator;
+  getByDisplayValue(value: TextMatch, options?: TextMatchOptions): Locator;
+  getByTestId(id: TextMatch, options?: { visible?: boolean }): Locator;
+}
+
+export type ScreenScope = Omit<Screen, 'navigate' | 'back' | 'screenshot' | 'startRecording' | 'stopRecording'>;
+
+export interface RecordingOptions {
+  readonly name?: string;
+}
+
+export type RecordedVideo = RecordedVideoFile | RecordedVideoLink;
+
+export interface RecordedVideoFile {
+  readonly path: string;
+  readonly startedAt: string;
+}
+
+export interface RecordedVideoLink {
+  readonly url: string;
+  readonly mediaType: string;
+  readonly startedAt: string;
+}
+
+export interface ScreenshotClip {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface ScreenScreenshotOptions {
+  fullPage?: boolean;
+  clip?: ScreenshotClip;
+}
+
 ```
+
+`Screen` e `Locator` estendem `ScreenQueries`. O escopo de um frame tem só as
+consultas: toque, role e leia por meio de um localizador criado nele.
 
 ## Relacionados
 

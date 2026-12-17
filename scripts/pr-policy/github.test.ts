@@ -1,19 +1,18 @@
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, it, mock } from 'node:test';
-import { COMPLIANCE_LABEL, COMPLIANCE_MARKER, TAKEOVER_MARKER, complianceComment } from './rules.ts';
+import type { Comment } from '../github/client.ts';
 import {
   announceTakeover,
   clear,
   closeWithComment,
   flag,
-  graphql,
   labeledBy,
   livePullRequest,
   policyComment,
   takeoverAnnouncement,
   withdrawTakeover,
-  type Comment,
 } from './github.ts';
+import { COMPLIANCE_LABEL, COMPLIANCE_MARKER, TAKEOVER_MARKER, complianceComment } from './rules.ts';
 
 const TOKEN = 'test-token';
 
@@ -95,13 +94,6 @@ describe('pr-policy GitHub layer', () => {
     assert.deepEqual(sent.variables, { owner: 'e2e-inc', name: 'e2e', number: 7 });
     assert.match(sent.query, /repository\(owner: \$owner, name: \$name\)/);
     assert.deepEqual(data, { title: 'x', body: 'y', closingIssues: 2, labels: ['l'] });
-  });
-
-  it('graphql joins the messages of a GraphQL error and refuses a response without data', async () => {
-    stubFetch(() => ({ json: { errors: [{ message: 'bad' }, { message: 'worse' }] } }));
-    await assert.rejects(graphql('query {}'), /bad; worse/);
-    stubFetch(() => ({ json: {} }));
-    await assert.rejects(graphql('query {}'), /without data/);
   });
 
   it('policyComment pages until a short page and finds only the bot marker comment', async () => {

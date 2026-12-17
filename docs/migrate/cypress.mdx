@@ -10,8 +10,8 @@ import { SetupPrompt } from '../snippets/setup-prompt-card.jsx';
 export const migrationPrompt = `Migrate this project's Cypress tests to e2e, one spec at a time. Docs: \`https://e2e.com/docs/migrate/cypress.md\`
 
 1. Read the migration guide.
-2. If I chose locators only, skip agent setup. Otherwise keep my provider or ask about Claude Code, Codex, GitHub Copilot or another subscription before offering a local model, API access or locators only.
-3. For a new config, run \`npx e2e init --yes\` in the test project (or the pnpm or bun equivalent). Choose \`--gateway <id>\` from \`e2e init --help\` or \`--gateway none\` for locators only.
+2. Keep my chosen or configured provider. If I haven't chosen, ask which login to use (Claude Code, Codex, GitHub Copilot or another subscription) before offering a local model or API access. Stop and wait for my reply before setup or writing tests. Use locators only on explicit request, even without an API key.
+3. For a new config, run \`npx e2e init --yes --gateway <id>\` in the test project (or the pnpm or bun equivalent). Choose \`<id>\` from \`e2e init --help\` or \`--gateway none\` for locators only.
 4. Follow the e2e skill (\`.agents/skills/e2e/SKILL.md\`, \`.claude/skills/e2e/SKILL.md\` or \`node_modules/e2e/skills/e2e/SKILL.md\`). For a new provider, configure it and show any required login command. Wait for me to sign in if prompted.
 5. Port \`cypress.config.*\` into the e2e config: \`baseUrl\` and the dev server command become the target's \`app\`, and if the specs select by \`data-cy\`, set \`web({ testIdAttribute: 'data-cy' })\` so \`screen.getByTestId\` reads it. Keep Cypress installed while both suites run.
 6. Install dependencies.
@@ -131,7 +131,7 @@ Planned gaps are on the roadmap, and Not yet gaps have no date. Not planned gaps
 | `.trigger()` | `hover()`, `dragTo()`; for other synthetic events use `screen.evaluate` |
 | `cy.intercept({ headers })` and other header matchers | Check `route.request.headers` in the handler, otherwise call `route.fallback()` |
 | `cy.wait('@alias')`, `.its('request.body')`, `@alias.all` | Start `context.waitForResponse` or `context.waitForRequest` before the action with a pattern or predicate, then parse the raw `postData` string on `response.request` or the returned `WebRequest`. For `@alias.all`, record each request in a `context.route` handler |
-| `Cypress.on('uncaught:exception')` | An app error doesn't fail a test. To fail on one, assert that `await app.errors.snapshot()` is empty. See [`app.errors`](/reference/app#errors) |
+| `Cypress.on('uncaught:exception')` | An app error doesn't fail a test by default. Set [`failOnAppError: true`](/reference/config#failonapperror) to fail like Cypress, and `failOnAppError: false` on a test whose handler returned `false`. See [`app.errors`](/reference/app#errors) |
 | `--browser chrome`, `edge`, `electron`, `before:browser:launch` | `web({ browser: 'chromium' })`, or attach to your own Chrome with `web({ connect: { cdpEndpoint } })` |
 | `cypress open`, time-travel snapshots | `npx e2e run --headed --watch`, or `--step`; the [trace page](/debugging#traces) shows each step after the run |
 | `before()` and `after()` that drive the app | UI setup in `beforeEach`, cleanup in `afterEach`; sign-in in a top-level `test.setup` that saves a session |

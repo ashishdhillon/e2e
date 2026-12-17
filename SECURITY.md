@@ -185,6 +185,10 @@ full list, integrations and reporters included, is under
   without one)
 - `readyUrl` probes against the app the runner starts
 - Playwright browser downloads, once, when Chromium is missing
+- GitHub Releases for [ffmpeg-static](https://github.com/eugeneware/ffmpeg-static/releases)
+  when recording video locally with `@e2e-dev/web` (Chromium) or
+  `@e2e-dev/electron` if no suitable ffmpeg is available. The engine checks
+  the archive against a pinned SHA-256 hash before installing it
 - the app under test, and whatever that app itself loads
 
 `e2e run --ai-trace` writes every model call to a local file. Nothing uploads

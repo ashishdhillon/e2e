@@ -17,6 +17,7 @@ import { serveMcp, type ServeOptions } from './mcp/server.ts';
 import { processSecrets, registerStaticSecrets } from '@e2e-dev/core/lib/run/secrecy';
 import { discoverConfig, onConfigLoaded } from './config/load.ts';
 import { loadProjectConfig } from './mcp/config.ts';
+import { killManagedProcessGroups } from './run/managed-process.ts';
 import { warnOfNodeDebug } from './run/node-debug.ts';
 import { claimStrayRejection } from './run/standalone-test.ts';
 import { claimRunCodeStray } from './session-tools/code-strays.ts';
@@ -119,7 +120,19 @@ export async function mcp(version: string, options: McpCommandOptions, telemetry
   const { protocol, output } = claimStdio();
   warnOfNodeDebug();
   const stop = new AbortController();
-  const onSignal = (): void => stop.abort();
+  let signalled = false;
+  // The first signal closes every session. Another, while that teardown
+  // runs, exits at once, killing the app process groups first as `e2e run`'s
+  // last rung does: Node's default action would leave them running.
+  const onSignal = (): void => {
+    if (!signalled) {
+      signalled = true;
+      stop.abort();
+      return;
+    }
+    killManagedProcessGroups();
+    process.exit(130);
+  };
   // Node would print an error nobody caught (a project tool's unawaited
   // promise) straight to the stderr descriptor, past the redaction, and
   // exit with every session's app still running. It is logged redacted, and
@@ -143,8 +156,8 @@ export async function mcp(version: string, options: McpCommandOptions, telemetry
     if (claimStrayRejection(cause, warn)) return;
     onUncaught(cause);
   };
-  process.once('SIGINT', onSignal);
-  process.once('SIGTERM', onSignal);
+  process.on('SIGINT', onSignal);
+  process.on('SIGTERM', onSignal);
   process.on('unhandledRejection', onRejection);
   process.on('uncaughtException', onUncaught);
   const loadedConfigs = new Set<string>();

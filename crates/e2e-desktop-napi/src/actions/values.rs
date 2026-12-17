@@ -235,6 +235,28 @@ pub(super) fn finite(text: &str) -> Result<f64, ()> {
     text.trim().parse::<f64>().ok().filter(|number| number.is_finite()).ok_or(())
 }
 
+/// Whether an `AXValue` read back after a numeric write matches `expected`, either exactly or as its 32-bit float
+/// round-trip: AppKit controls such as `NSSlider` can store their value as a 32-bit float, so writing `0.6` reads back
+/// as `0.6000000238418579`.
+pub(super) fn numeric_matches(actual: &Value, expected: f64) -> bool {
+    if !expected.is_finite() {
+        return false;
+    }
+    let actual = match actual {
+        Value::Number(number) if number.is_finite() => *number,
+        Value::Text(text) => match finite(text) {
+            Ok(number) => number,
+            Err(()) => return false,
+        },
+        _ => return false,
+    };
+    if actual == expected {
+        return true;
+    }
+    let rounded = expected as f32;
+    rounded.is_finite() && rounded != 0.0 && actual == f64::from(rounded)
+}
+
 pub(super) fn set_value(element: &Element, text: &str, deadline: Instant) -> Outcome<()> {
     // A disabled field takes no value: wait for it to be enabled, as a fill's actionability wait does.
     enabled(element, deadline, "set value")?;
@@ -294,9 +316,10 @@ pub(super) fn set_value(element: &Element, text: &str, deadline: Instant) -> Out
     };
     // The reads above can take long on a slow app; the caller may have given up since.
     go("set value").map_err(|failure| if moved_focus { failure.delivered() } else { failure })?;
-    let written = match (numeric, finite(text)) {
-        (true, Ok(number)) => element.set_number("AXValue", number),
-        _ => element.set_text("AXValue", text),
+    let target_number = if numeric { finite(text).ok() } else { None };
+    let written = match target_number {
+        Some(number) => element.set_number("AXValue", number),
+        None => element.set_text("AXValue", text),
     };
     // A write the app answered with anything but a refusal may have run its change handler (one that replaced the
     // field answers a gone element): only a refusal says nothing was sent.
@@ -311,11 +334,13 @@ pub(super) fn set_value(element: &Element, text: &str, deadline: Instant) -> Out
         }
         return Err(Failure::unconfirmed(codes::ACTION_FAILED, "the secure field did not take the whole text set"));
     }
-    let expected = if numeric { finite(text).map(ax::format_number).unwrap_or_else(|_| text.to_owned()) } else { text.to_owned() };
     // An empty AppKit text field may answer no value at all, which reads as empty, as the projection reads it.
     let shown = || match element.attribute("AXValue") {
-        Ok(value) => value.display().as_deref() == Some(expected.as_str()),
-        Err(ax::AX_NO_VALUE) if roles::takes_text(role) => expected.is_empty(),
+        Ok(value) => match target_number {
+            Some(expected) => numeric_matches(&value, expected),
+            None => value.display().as_deref() == Some(text),
+        },
+        Err(ax::AX_NO_VALUE) if target_number.is_none() && roles::takes_text(role) => text.is_empty(),
         Err(_) => false,
     };
     if until(deadline, shown) { Ok(()) } else { Err(Failure::unconfirmed(codes::ACTION_FAILED, "the value did not change to the text set")) }

@@ -1,6 +1,6 @@
 ---
 title: From Playwright
-description: "Migrate from Playwright to e2e by running both side by side, porting the config, and moving tests one file at a time with a map of each Playwright API."
+description: "Migrate from Playwright to e2e side by side, one spec at a time, with a map of each Playwright API. Choose an existing subscription, another provider, or locators only before writing config or tests."
 "og:image": "https://e2e.com/docs/images/og/migrate/playwright.png?v=e01f34cedb"
 "twitter:image": "https://e2e.com/docs/images/og/migrate/playwright.png?v=e01f34cedb"
 ---
@@ -10,8 +10,8 @@ import { SetupPrompt } from '../snippets/setup-prompt-card.jsx';
 export const migrationPrompt = `Migrate this project's Playwright tests to e2e, one spec at a time. Docs: \`https://e2e.com/docs/migrate/playwright.md\`
 
 1. Read the migration guide.
-2. If I chose locators only, skip agent setup. Otherwise keep my provider or ask about Claude Code, Codex, GitHub Copilot or another subscription before offering a local model, API access or locators only.
-3. For a new config, run \`npx e2e init --yes\` in the test project (or the pnpm or bun equivalent). Choose \`--gateway <id>\` from \`e2e init --help\` or \`--gateway none\` for locators only.
+2. Keep my chosen or configured provider. If I haven't chosen, ask which login to use (Claude Code, Codex, GitHub Copilot or another subscription) before offering a local model or API access. Stop and wait for my reply before setup or writing tests. Use locators only on explicit request, even without an API key.
+3. For a new config, run \`npx e2e init --yes --gateway <id>\` in the test project (or the pnpm or bun equivalent). Choose \`<id>\` from \`e2e init --help\` or \`--gateway none\` for locators only.
 4. Follow the e2e skill (\`.agents/skills/e2e/SKILL.md\`, \`.claude/skills/e2e/SKILL.md\` or \`node_modules/e2e/skills/e2e/SKILL.md\`). For a new provider, configure it and show any required login command. Wait for me to sign in if prompted.
 5. Port \`playwright.config.ts\` into the e2e config with the guide's config table. Keep \`@playwright/test\` installed and the two file patterns apart.
 6. Install dependencies.
@@ -205,7 +205,7 @@ calls on `context` run only in a browser, so a test that uses them declares
 | `context.addCookies()`, `cookies(urls)`, `clearCookies()` | `context.setCookies()`, `context.cookies(urls)`, `context.clearCookies()` |
 | The `browserName` fixture, `browser.browserType().name()`, `browser.version()` | [`context.metadata.browser`](/reference/web#metadata), `context.metadata.version`; `test.skip(context.metadata.browser === 'firefox', reason)` in the body |
 | `context.setOffline(true)` | [`context.setNetwork('offline')`](/reference/web#setnetwork), `'online'` to go back |
-| The `request` fixture: `get()`, `post()`, `put()`, `patch()`, `delete()`, `head()`, `fetch()` | the same on [`request`](/reference/request): `{ json }` for `data` (it refuses an `undefined` value or a `Date`), the query in the URL for `params`, `{ redirect: 'manual' }` for `maxRedirects: 0`, `status` and `headers` as properties. It keeps no cookies between calls: pass a token or session cookie in `headers` |
+| The `request` fixture: `get()`, `post()`, `put()`, `patch()`, `delete()`, `head()`, `fetch()` | the same on [`request`](/reference/request): `{ json }` for `data` (it refuses an `undefined` value or a `Date`), `{ params }` for `params` (it refuses an `undefined`, `NaN`, or `Infinity` value, where Playwright skips `undefined` and sends the other two as text, and it keeps the URL's own query as written, where Playwright, given an object, encodes it again), `{ body: new URLSearchParams(...) }` for `form`, `{ body: formData }` for `multipart`, `{ body: buffer }` for a `Buffer` in `data` (with no `content-type`, where Playwright sends `application/octet-stream`), `{ redirect: 'manual' }` for `maxRedirects: 0`, [`expect(response).toBeOK()`](/reference/expect#tobeok) for `failOnStatusCode` (it passes 2xx only, so a 3xx kept with `redirect: 'manual'` fails it where Playwright passes it), `status`, `ok`, `statusText`, and `headers` as properties. It keeps no cookies between calls: pass a token or session cookie in `headers`. |
 | `page.request`, which shares the page's cookies | `request` with a `cookie` header from `context.cookies(url)`, see [Signed-in requests](/api-testing#signed-in-requests) |
 
 </Accordion>
@@ -317,7 +317,7 @@ purpose. Use the workaround, or keep the test in Playwright.
 | --- | --- |
 | `devices['iPhone 15']`, `isMobile`, `hasTouch` | `web({ viewport, userAgent, deviceScaleFactor })`; a mobile target for real touch |
 | `waitForFunction()` | `expect.poll` over `screen.evaluate` |
-| `page.on('request')`, `response.ok()` | Wait for one request with `context.waitForRequest` or `context.waitForResponse`. To observe every request, record `route.request` in a `context.route` handler and call `route.fallback()`. For `response.ok()`, use `expect(response).toBeOK()` or check `response.status` |
+| `page.on('request')`, `response.ok()` | Wait for one request with `context.waitForRequest` or `context.waitForResponse`. To observe every request, record `route.request` in a `context.route` handler and call `route.fallback()`. For `response.ok()`, use `expect(response).toBeOK()`, or read the `ok` property. Older versions of `@e2e-dev/web` may leave `ok` unset. Both pass on a 200 to 299 status only, where Playwright's `ok()` also passes on status `0` |
 | `route.fulfill({ response })`, `route.abort(code)`, `route.fetch(options)`, `request.postDataJSON()` | Pass `status`, `headers`, and `body` from `route.fetch()` to `route.fulfill()`. For `postDataJSON()`, read `postData` on the `WebRequest`: `undefined` with no body, where Playwright returns `null`; `JSON.parse` it for JSON, `Object.fromEntries(new URLSearchParams(postData))` for a form |
 | `page.addLocatorHandler()` | Dismiss the overlay in `beforeEach`, or set its consent cookie with `context.setCookies` |
 | `setGeolocation()`, `grantPermissions()` | A `context.addInitScript` stub; `app.permissions` on the target |
@@ -415,7 +415,8 @@ purpose. Use the workaround, or keep the test in Playwright.
   so there is no `.auth/user.json` to reuse.
 - Tests do not receive a raw `Page` directly, because Playwright calls on one
   are not recorded, redacted, or masked. Use [`surfaceOf(context)`](/reference/web#surfaceof)
-  only as an explicit escape hatch bound to a specific web `context`.
+  only as an explicit escape hatch bound to a specific Firefox or WebKit
+  `context` (returns `undefined` on Chromium).
 
 ## Defaults that differ
 
@@ -434,8 +435,8 @@ purpose. Use the workaround, or keep the test in Playwright.
 A suite that drives an Electron app with Playwright's `_electron` moves to the
 [Electron engine](/electron), not the web one: a target with
 `engine: electron()` and `app: { appPath: '.' }`, and `test` from
-`@e2e-dev/electron`. `npx e2e init --yes --engine electron` writes that config and
-an example test.
+`@e2e-dev/electron`. `npx e2e init --yes --gateway <id> --engine electron` writes
+that config and an example test.
 
 | Playwright | e2e |
 | --- | --- |

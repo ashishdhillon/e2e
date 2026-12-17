@@ -229,29 +229,20 @@ function embeddedUrl(artifactPath: string, files: Readonly<Record<string, string
   }
 }
 
-/** A video segment of an attempt and the span of the run it covers. */
+/** A playable video segment and its start time in milliseconds since the epoch. */
 export interface TimedVideo {
   readonly artifact: Artifact;
   readonly url: string;
   readonly startsAt: number;
-  readonly endsAt: number;
 }
 
-/**
- * The attempt's playable videos in recording order, each ending where the
- * next of its session begins: a session the test opened beside its own
- * records at the same time as the test's, so its video ends no other's.
- */
+/** The attempt's playable videos in recording order, with ties in artifact order. */
 export function timedVideos(artifacts: readonly Artifact[], media: ReportMedia): TimedVideo[] {
   const videos = artifacts.flatMap((artifact) => {
     const url = artifact.kind === 'video' ? artifactUrl(artifact, media) : undefined;
     return url === undefined || artifact.startedAt === undefined ? [] : [{ artifact, url, startsAt: Date.parse(artifact.startedAt) }];
   });
-  const sorted = videos.toSorted((a, b) => a.startsAt - b.startsAt);
-  return sorted.map((video, index) => ({
-    ...video,
-    endsAt: sorted.slice(index + 1).find((next) => next.artifact.actor === video.artifact.actor)?.startsAt ?? Infinity,
-  }));
+  return videos.toSorted((a, b) => a.startsAt - b.startsAt);
 }
 
 /**
@@ -274,9 +265,8 @@ export function videoName(video: TimedVideo, videos: readonly TimedVideo[]): str
  */
 export function videoPosition(step: Step, videos: readonly TimedVideo[]): { readonly video: number; readonly seconds: number } | undefined {
   const at = Date.parse(step.startedAt);
-  // A step is in the recording of the session it ran on, never in one of a session beside it.
   const ofSession = (video: TimedVideo): boolean => video.artifact.actor === step.actor;
-  const index = videos.findLastIndex((video) => ofSession(video) && video.startsAt <= at && at < video.endsAt);
+  const index = videos.findLastIndex((video) => ofSession(video) && video.startsAt <= at);
   if (index !== -1) return { video: index, seconds: (at - (videos[index]?.startsAt ?? at)) / 1000 };
   const first = videos.findIndex(ofSession);
   return first !== -1 && at < (videos[first]?.startsAt ?? 0) ? { video: first, seconds: 0 } : undefined;

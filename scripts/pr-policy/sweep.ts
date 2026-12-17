@@ -13,7 +13,8 @@
  * per run (default 20).
  */
 
-import { addLabel, clear, closeWithComment, flag, graphql, livePullRequest, policyComment } from './github.ts';
+import { addLabel, graphql } from '../github/client.ts';
+import { clear, closeWithComment, flag, livePullRequest, policyComment } from './github.ts';
 import {
   COMPLIANCE_CLOSE_MESSAGE,
   COMPLIANCE_LABEL,

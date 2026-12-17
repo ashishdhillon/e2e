@@ -445,3 +445,8 @@ translation moves or goes with it in the same change.
 | read-only (a tool) | somente leitura |
 | UI testing target (Xcode) | target de testes de UI (o alvo do e2e continua “alvo”) |
 | menu bar | barra de menus |
+| provision (an engine's `provision()`) | provisionar, provisionamento |
+| runtime (`EngineRuntime`) | runtime (o runtime) |
+| client (opened by the `launch` fixture) | cliente |
+| standalone (`launch`, an `@e2e-dev/core` program) | avulso |
+| uncaught error | erro não capturado |

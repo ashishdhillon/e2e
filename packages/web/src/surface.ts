@@ -69,6 +69,8 @@ import { environmentFacts, TraceFeed } from './trace-feed.ts';
 import { DialogRouter } from './dialogs.ts';
 import { applyPostSteps, frameSelectors, projectExpression } from './locators.ts';
 import { ROOT_NODE_ID } from './observation.ts';
+import { frameProbe } from './frame-probe.ts';
+import { probeMatches, withObservedFrame } from './observed-frame.ts';
 import { captureObservation } from './observation-capture.ts';
 import { maskOptions, secureFieldMasks } from './observe.ts';
 import { clipOutsidePage, regionOptions } from './screenshot-region.ts';
@@ -82,7 +84,7 @@ import { installReaderScripts } from './document-scripts.ts';
 import { scrollToEdge } from './scroll-to.ts';
 import type { WebMedia } from './media.ts';
 import { applyClockCall, readClockNow, type ClockCall } from './clock.ts';
-import { locatedNode, prefersBase64Transfer, readSemanticsFunction, SECURE_FIELD_SELECTOR, type LocatedFrame, type RawNodeData } from '@e2e-dev/dom';
+import { locatedNode, prefersBase64Transfer, readSemanticsFunction, SECURE_FIELD_SELECTOR, type FrameInset, type LocatedFrame, type RawNodeData } from '@e2e-dev/dom';
 import { readSelector, takeReadsFunction } from './read-selector.ts';
 import { httpCredentials, installConfiguredHeaders, configuredHeadersFor } from './protected-app.ts';
 import { RefRegistry } from './refs.ts';
@@ -118,6 +120,18 @@ interface NavigationWatch {
 
 type RoutePredicate = (url: URL) => boolean;
 type RouteHandler = (route: Route) => Promise<void>;
+
+type FrameInsetOptions = {
+  testIdAttribute: string;
+  secureFieldSelector: string;
+  mode: { kind: 'frameInset' };
+};
+
+/** The two reads common to a live frame locator and a pinned frame element. */
+interface MeasurableFrame {
+  boundingBox(): ReturnType<Locator['boundingBox']>;
+  evaluate(read: (element: Element, options: FrameInsetOptions) => FrameInset, options: FrameInsetOptions): Promise<FrameInset>;
+}
 
 interface StoredRoute {
   readonly predicate: RoutePredicate;
@@ -777,6 +791,18 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
       operation,
       'locate',
       (currentOperation) => this.readingTab(currentOperation, async (tab) => {
+        const probe = frameProbe(expression);
+        if (probe !== undefined) {
+          if (probe.path.some((selector) => selector.includes(' >>> '))) return [];
+          return await withObservedFrame(tab, this.worker.app.site, probe.id, probe.selectors, async (target, frames) => {
+            const hidden = await Promise.all(frames.map((frame) => frame.evaluate(readSemanticsFunction<{ kind: 'hidden' }>, {
+              testIdAttribute: this.testIdAttribute, secureFieldSelector: SECURE_FIELD_SELECTOR, mode: { kind: 'hidden' as const },
+            })));
+            const geometry = await this.frameGeometry(frames, hidden.some(Boolean));
+            const matches = await this.locateNow(tab, probe.source, currentOperation, { target, ...geometry });
+            return matches.map((node) => ({ ...node, framePath: probe.path }));
+          }) ?? [];
+        }
         try {
           return await this.locateNow(tab, expression, currentOperation);
         } catch (cause) {
@@ -805,9 +831,14 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
   }
 
   /** The body of `locate`, inside its guard. */
-  private async locateNow(tab: TabTarget, expression: LocatorExpression, currentOperation: EngineCall): Promise<readonly SemanticNode[]> {
+  private async locateNow(
+    tab: TabTarget,
+    expression: LocatorExpression,
+    currentOperation: EngineCall,
+    observed?: { target: ElementHandle<Element>; box: LocatedFrame; hidden: boolean },
+  ): Promise<readonly SemanticNode[]> {
     const { refs, page } = tab;
-    const frame = await this.frameOf(page, expression);
+    const frame = observed ?? await this.frameOf(page, expression);
     const projected = projectExpression(page, expression, { testIdAttribute: this.testIdAttribute, frameHidden: frame.hidden });
     const { displayValue, name, steps } = projected;
     // Every match is read by the `e2e-read` selector engine in the task that finds it, so a
@@ -820,8 +851,9 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
     // acted on are one set of elements by construction.
     const read = readSelector({ testIdAttribute: this.testIdAttribute, secureFieldSelector: SECURE_FIELD_SELECTOR });
     const reading = projected.locator.locator(read.selector);
-    const handles =
-      displayValue !== null || name !== null
+    const handles = observed !== undefined
+      ? await probeMatches(observed.target, reading)
+      : displayValue !== null || name !== null
         ? ((await reading.elementHandles()) as ElementHandle<Element>[])
         : null;
     /** Disposes every handle this locate took, on the paths that hand none of them out. */
@@ -863,9 +895,28 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
             candidates.filter(({ raw }) => predicate(raw)),
             steps,
             // A filter after a position runs on that one element alone.
-            async ({ index }, options) =>
-              (await projected.locator.nth(index).filter(options).count()) > 0,
+            async ({ index }, options) => {
+              const filtered = projected.locator.nth(index).filter(options);
+              if (observed === undefined) return (await filtered.count()) > 0;
+              const hits = await probeMatches(observed.target, filtered);
+              try {
+                return hits.length === 1 && await hits[0]!.evaluate((hit, selected) => hit === selected, handles![index]!);
+              } finally {
+                for (const hit of hits) void hit.dispose().catch(() => undefined);
+              }
+            },
           );
+    if (observed !== undefined && handles !== null && matches.length > 0) {
+      const elements = matches.map(({ index }) => handles[index]!);
+      const found = await observed.target.evaluate((target, hits) => hits.includes(target), elements).catch((cause: unknown) => {
+        releaseHandles();
+        throw cause;
+      });
+      if (!found) {
+        releaseHandles();
+        return [];
+      }
+    }
     if (currentOperation.signal.aborted) {
       releaseHandles();
       throw callAborted(currentOperation.signal, 'locate');
@@ -1056,6 +1107,11 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
       elements.push(scope.locator(selector));
       scope = scope.frameLocator(selector);
     }
+    return this.frameGeometry(elements, hidden);
+  }
+
+  /** Clip the inner viewport to each enclosing frame, including pinned probe frames. */
+  private async frameGeometry(elements: readonly MeasurableFrame[], hidden: boolean): Promise<{ box: LocatedFrame; hidden: boolean }> {
     if (elements.length === 0) return { box: undefined, hidden };
     try {
       const boxes = await Promise.all(elements.map(async (element) => {

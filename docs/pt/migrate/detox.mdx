@@ -9,15 +9,19 @@ import { SetupPrompt } from '../../snippets/setup-prompt-card.jsx';
 
 export const migrationPrompt = `Migre os testes do Detox deste projeto para o e2e, uma spec por vez. Documentação: \`https://e2e.com/docs/migrate/detox.md\` e \`https://e2e.com/docs/mobile.md\`
 
-1. Leia o guia de migração acima. Ele mapeia o \`.detoxrc.js\` e a API do Detox para o e2e, e lista o que o e2e ainda não tem. O guia mobile cobre dispositivos e builds do app.
-2. Se o projeto não tiver uma configuração do e2e (\`e2e.config.ts\`, \`.mts\`, \`.js\` ou \`.mjs\`), rode \`npx e2e init --yes --engine mobile\` (ou o equivalente em pnpm ou bun). Ele escreve uma configuração mobile com um alvo para a plataforma desta máquina e um teste de exemplo contra o app Settings, e ainda não instala nada. Reescreva \`tests/example.e2e.ts\` para o seu app ou apague esse arquivo.
-3. Leia a skill do e2e (\`.agents/skills/e2e/SKILL.md\`, \`.claude/skills/e2e/SKILL.md\` ou \`node_modules/e2e/skills/e2e/SKILL.md\`; se nenhum existir ainda, rode \`npx skills add e2e-inc/e2e\` ou instale as dependências primeiro) e siga-a em todos os passos abaixo.
-4. Se você rodou o init, me pergunte qual modelo usar nos passos do agente: uma assinatura do ChatGPT, GitHub Copilot, OpenCode Console ou SuperGrok, uma chave de API ou um modelo local. Configure o modelo com o pacote do provedor dele. Se o modelo exigir login, me passe o comando \`npx e2e login\` e espere até eu confirmar.
+1. Leia o guia de migração e o guia mobile.
+2. Se eu escolhi só localizadores, pule a configuração do agente. Caso contrário, mantenha meu provedor ou pergunte sobre Claude Code, Codex, GitHub Copilot ou outra assinatura antes de oferecer um modelo local, acesso por API ou só localizadores.
+3. Para uma configuração nova, rode \`npx e2e init --yes --engine mobile\` no
+   projeto de testes (ou o equivalente em pnpm ou bun). Escolha um
+   \`--gateway <id>\` entre os listados em \`e2e init --help\`, ou
+   \`--gateway none\` para usar só localizadores. Adapte ou remova o exemplo
+   gerado.
+4. Siga a skill do e2e (\`.agents/skills/e2e/SKILL.md\`, \`.claude/skills/e2e/SKILL.md\` ou \`node_modules/e2e/skills/e2e/SKILL.md\`). Para um provedor novo, configure-o e mostre o comando de login, se algum for necessário. Espere eu fazer login se isso for pedido.
 5. Porte o \`.detoxrc.js\` para a configuração do e2e: um alvo por plataforma com \`mobile({ platform })\`, o \`bundleId\` e o \`appPath\` do app no alvo, e o tipo de dispositivo como \`mobile({ device })\`. O e2e usa o build normal de debug ou de release, sem o framework do Detox.
 6. Instale as dependências, depois rode \`npx e2e doctor\` (e2e 0.23.0 ou mais recente) e corrija o que ele apontar.
 7. Liste as specs do Detox e me pergunte qual mover primeiro. Sugira um fluxo que precise de manutenção frequente.
 8. Confira cada chamada do Detox nessa spec em “O que o e2e ainda não tem”. Use a entrada de “Use hoje” ou “Use em vez disso”, ou deixe a spec no Detox e diga por quê. Depois reescreva a spec como um arquivo \`.e2e.ts\` em \`tests/\` (o e2e roda \`tests/**/*.e2e.ts\` por padrão), não na pasta do Detox, com as tabelas de mapeamento do guia. Comece cada teste com \`await app.open()\`. Restrinja as consultas que correspondem a vários nós.
-9. Mantenha as asserções finais determinísticas, com asserções de localizador. Onde uma sequência de interações roteirizadas quebra com frequência, proponha um objetivo \`agent.act\` no lugar dela.
+9. Ao usar passos do agente, prefira \`agent.act\` para fluxos de usuário. Termine com asserções de localizador.
 10. Faça o build e instale o app, rode o novo arquivo com \`npx e2e run <file>\` em cada alvo de plataforma e corrija-o até ele passar. Mantenha a spec do Detox até eu confirmar que ela pode ser removida.
 11. Resuma quais testes foram movidos, quais ficaram no Detox e por quê.`;
 
@@ -31,7 +35,7 @@ normal de debug ou de release, sem o framework do Detox no app. Suas props
 
 </SetupPrompt>
 
-Para uma migração que se estende por várias sessões, instale a [skill `e2e`](/migrate#let-an-agent-migrate-the-suite) para que seu agente continue portando uma fatia por vez enquanto a suíte antiga continua passando.
+Para uma migração que se estende por várias sessões, instale a [skill `e2e`](/migrate#let-an-agent-migrate-the-suite) para que seu agente continue portando uma fatia por vez enquanto a suíte antiga continua verde.
 
 ## Porte a configuração
 

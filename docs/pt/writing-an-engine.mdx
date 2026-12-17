@@ -31,12 +31,12 @@ Não repita consultas nem rejeite várias correspondências.
 
 ## A estrutura de uma engine
 
-Retorne uma engine de `defineEngine`. Essa função preserva os tipos inferidos da
-engine e verifica em tempo de compilação que os dados de worker do `prepare()`
-sobrevivem à conversão para JSON. A engine em si guarda apenas fatos estáticos e
-o ciclo de vida; toda operação é um membro do handle que `worker.open()`
-retorna, e o que esse handle declara é o que o alvo consegue fazer enquanto o
-handle está aberto.
+Retorne uma engine de `defineEngine` para preservar os tipos inferidos dela. O
+runner verifica se os recursos de `provision()` são seguros para JSON antes de
+enviá-los aos workers.
+A engine guarda apenas fatos estáticos e o ciclo de vida. Toda operação é um
+membro do handle que `runtime.launch()` retorna, e o que esse handle declara é
+o que o alvo consegue fazer enquanto o handle está aberto.
 
 <Note>
 Importe tipos e funções auxiliares apenas de `@e2e-dev/core/engine`; não existe
@@ -68,8 +68,7 @@ export function hyperdrive(options: { device: string }) {
       const device = await connectDevice(options.device, { signal });
       const bundleId = String(app.declared['bundleId']);
       return {
-        // One isolated app instance per test, and one more per context.create().
-        async open({ signal, onEvent }) {
+        async launch({ signal, onEvent }) {
           const session = await device.createSession({ signal });
           session.onLog((text) => onEvent?.({ type: 'console', level: 'info', text }));
           return {
@@ -114,7 +113,7 @@ targets: [{ name: 'phone', engine: hyperdrive({ device: 'iPhone 16' }), app: { b
 - `version` é obrigatório. Os relatórios o informam, e uma sessão salva só é
   restaurada sob a versão que a salvou. O cache de replay não usa esse campo
   na chave.
-- Toda operação é um membro do handle que `open` retornou e recebe o
+- Toda operação é um membro do handle que `launch` retornou e recebe o
   próprio `EngineCall` por último: `signal`, `timeoutMs`, `origin` e `screenId`.
   O estado que as operações compartilham, como a sessão do app, fica no
   closure do handle ou em uma instância de classe.
@@ -127,7 +126,7 @@ targets: [{ name: 'phone', engine: hyperdrive({ device: 'iPhone 16' }), app: { b
   aplica as regras padrão de consulta a uma árvore semântica.
 - O app em teste é o `app` do alvo, não uma opção da engine. `validate` o
   verifica no carregamento da configuração, e o runner prefixa os erros dessa
-  função com o nome do alvo. `prepare` e `start` o recebem como `app`, com os
+  função com o nome do alvo. `provision` e `start` o recebem como `app`, com os
   campos que você verificou em `app.declared`.
 
 ## Capabilities
@@ -174,35 +173,34 @@ nova tentativa, com o código `INVALID_STATE`. O core reporta `APP_NOT_OPEN`.
 
 ## Ciclo de vida
 
-Uma engine tem três estágios: `prepare` uma vez por execução, `start` uma vez
-por worker e `open` uma vez por handle isolado. `start` e `open` retornam algo
-com um `dispose`. `prepare` é opcional, e o resultado dele pode conter
-`workers` e um `dispose`, cada um deles opcional.
+O hook opcional `provision` reserva recursos. `start` retorna um
+`EngineRuntime` que consegue abrir handles isolados. Feche cada handle quando o
+contexto dele fechar, e depois feche o runtime quando o dono dele terminar.
 
 | Hook | Quando | Use para |
 | --- | --- | --- |
-| `prepare(options)` | Uma vez por alvo, no processo do runner, em uma execução com testes a rodar | Instalar runtimes, montar um pool de dispositivos, reservar recursos na nuvem. Retornar uma entrada `WorkerData` por worker, no máximo `maxWorkers` |
-| `start(options)` | Uma vez por processo de worker, por chamada de `launch()` e por sessão MCP | Fazer o boot do dispositivo ou do processo do navegador. Retornar `{ open, dispose }` |
-| `worker.open(options)` | Uma vez por tentativa, e de novo a cada `context.create()` | Criar um handle isolado com o próprio armazenamento, um contexto de navegador ou uma instância do app, e as operações sobre ele |
+| `provision(options)` | Uma vez por alvo agendado e a cada inicialização em outro alvo | Instalar runtimes, montar um pool de dispositivos, reservar recursos na nuvem. Para reservas, retornar no máximo `demand` entradas em `resources`. Retornar `limit` para limitar quantos runtimes rodam ao mesmo tempo |
+| `start(options)` | Uma vez por runtime | Fazer o boot do dispositivo ou do processo do navegador. Retornar `{ launch, dispose }` |
+| `runtime.launch(options)` | Uma vez por cliente, incluindo o contexto do próprio teste | Criar um handle isolado com o próprio armazenamento, um contexto de navegador ou uma instância do app, e as operações sobre ele |
 | `handle.flush(call)` | Antes de o runner capturar as evidências da falha e fixar o veredito | Aguardar handlers em segundo plano ainda em andamento, como um callback de diálogo |
-| `handle.dispose(options)` | Quando o contexto do handle termina | Fechar o que `open` criou. Torne o hook idempotente |
-| `worker.dispose(options)` | Quando o worker, ou o contexto que `launch()` retornou, termina | Fechar o que `start` iniciou. Enquanto `reuseSignal` não for abortado, mantenha a reserva para o worker substituto |
-| `dispose(options)` no resultado de `prepare` | Depois que o último worker termina, em todo caminho de saída | Liberar o que `prepare` adquiriu |
+| `handle.dispose(options)` | Quando o contexto do handle termina | Fechar o que `launch` criou. Torne o hook idempotente |
+| `runtime.dispose(options)` | Quando o dono do runtime fecha | Fechar o que `start` iniciou. Enquanto `reuseSignal` não for abortado, mantenha a reserva para o worker substituto |
+| `dispose(options)` no resultado de `provision` | Depois que o último runtime que usa esses recursos fecha | Liberar o que `provision` adquiriu |
 
-O `start` de cada worker recebe só a própria entrada `WorkerData` como
-`worker`, e um worker substituto recebe a mesma entrada. As entradas passam
-para os processos dos workers, então mantenha-as em JSON. Um `prepare` que
-falha no meio do caminho libera o que já reservou antes de lançar o erro. Um
-hook `beforeAll` não abre nenhum handle.
+Cada runtime recebe a própria reserva como `start({ resource })`, e um worker
+substituto recebe a mesma. As entradas passam para os processos dos workers,
+então mantenha-as em JSON. Um `provision` que falha no meio do caminho libera o
+que já reservou antes de lançar o erro. Um hook `beforeAll` não abre nenhum
+handle.
 
 A engine se comunica de volta por um único callback, `onEvent(event)`, nunca
 lançando erros fora de uma chamada:
 
 | Evento | Entregue a | Conteúdo |
 | --- | --- | --- |
-| `{ type: 'notice', message }` | `doctor`, `prepare`, `start`, `open` | Uma linha de progresso para o reporter. Mantenha segredos fora dela |
-| `console`, `pageError`, `network`, `system`, `navigation`, `download` e `snapshot` quando `open` definiu `traced` | `open` | O que o app fez por conta própria |
-| `{ type: 'error', error }` | `open` | Uma falha que nenhum passo aguardou, como um handler de rota que lança um erro ou um diálogo nativo não tratado. A tentativa falha com o primeiro desses eventos |
+| `{ type: 'notice', message }` | `doctor`, `provision`, `start`, `launch` | Uma linha de progresso para o reporter. Mantenha segredos fora dela |
+| `console`, `pageError`, `network`, `system`, `navigation`, `download` e `snapshot` quando `launch` definiu `traced` | `launch` | O que o app fez por conta própria |
+| `{ type: 'error', error }` | `launch` | Uma falha que nenhum passo aguardou, como um handler de rota que lança um erro ou um diálogo nativo não tratado. A tentativa falha com o primeiro desses eventos |
 
 [Ciclo de vida em `e2e/engine`](/reference/engine#lifecycle) traz as opções e
 os orçamentos de cada hook.
@@ -274,7 +272,7 @@ forma segura ou lance `UNSUPPORTED_CAPABILITY`. As capturas de tela depois
 dele continuam indo para o modelo, com os
 [campos seguros mascarados](/reference/security#screenshots-after-a-secret-fill).
 
-Quando o `app` do alvo declara `basicAuth`, `open` recebe o valor como
+Quando o `app` do alvo declara `basicAuth`, `launch` recebe o valor como
 `basicAuth: { username, password }`, já resolvido. O runner já registrou a
 senha e as formas em base64 de `username:password` para ocultação, então
 envie esses valores ao app como estão. O contrato não dá à engine nenhuma
@@ -291,7 +289,7 @@ não o guarde em cache, não o registre em log nem o coloque em erros.
 `storage.set` precisa substituir todo o estado persistido do app, não se
 mesclar a ele. Os mesmos bytes servem de base para
 [`context.storage.get()`](/reference/context) e `set()`, e para
-`launch({ storage })` no [@e2e-dev/core](/core).
+`launch(engine, { storage })` no [@e2e-dev/core](/core).
 
 ## Erros
 
@@ -349,19 +347,23 @@ export const test = base.extend<{}, {}, typeof config>();
 
 | Função auxiliar | Use para |
 | --- | --- |
-| `expectable(target, matchers)` | Fazer `expect(member)` retornar matchers que você constrói com `step({ kind: 'assertion' })` |
 | `customLocator(screen, expression)` | Retornar um `Locator` para a sua própria consulta, uma expressão `{ kind: 'custom', type, value }` que chega a `locate` sem alterações |
-| `scopeScreen(screen, wrap)` | Retornar um `ScreenScope` em que toda consulta roda dentro de algo, como uma WebView, envolvendo a consulta em uma expressão personalizada |
+| `scopeScreen(screen, wrap)` | Retornar as consultas `getBy*` (`ScreenQueries`), cada uma rodando dentro de algo, como uma WebView, ao envolvê-la em uma expressão personalizada |
 
-Só `navigate` e `back` podem substituir membros do core. `agentTools` é um
-objeto de valores `defineTool` indexado pelo nome que o modelo chama. Uma
-engine com teclas próprias retorna um hook `keyboard(core, info, step)` que
-monta o `screen.keyboard` de cada tela, como o do core com `isShown` ao lado,
-ou o de um navegador, que aceita qualquer nome de tecla. Adicione membros do
-app, como o `install` de um dispositivo, por meio de `app`. Tipe opções de
-inicialização personalizadas pelo parâmetro `AppType` de `EngineExtension` e
-valide essas opções em `openApp`. Veja
-[`extend` em `e2e/engine`](/reference/engine#extensions).
+Implemente `navigate` e `back` no handle de sessão. As extensões de tela não
+podem substituir membros do core. `agentTools` é um objeto de valores
+`defineTool` indexado pelo nome que o modelo chama. Uma engine com membros de
+teclado próprios retorna um hook `keyboard(core, step)` que monta o
+`screen.keyboard` de cada tela, como o do core com `isShown` ao lado, ou o de um
+navegador, que aceita qualquer nome de tecla. Adicione membros do app, como o
+`install` de um dispositivo, por meio de `app`. Valide as opções de `app.open()`
+em `openApp`.
+
+Para compartilhar um tipo entre `launch()` e o runner, estenda `ContextBase`
+com o app, a tela, os metadados e os métodos que a sua engine expõe. Passe
+`EngineExtensionOf<YourContext>` a `defineEngine` como o terceiro argumento de
+tipo. O runner deriva as fixtures dele desse contexto.
+Veja [`extend` em `e2e/engine`](/reference/engine#extensions).
 
 ## Abas, janelas e um segundo usuário
 
@@ -376,10 +378,17 @@ retornou, ou `FIRST_SCREEN`. Nunca dê a uma tela o id `first`, que é o valor d
 `screenId`, a chamada vai para a tela com foco, como fazem as chamadas do
 agente.
 
-`context.create()` chama `worker.open()` de novo no mesmo worker, então cada
-handle precisa ficar isolado dos outros que o worker tem abertos. Lance
-`UNSUPPORTED_CAPABILITY` em `open` quando não houver espaço para mais um.
-Veja [Telas em `e2e/engine`](/reference/engine#screens).
+Retorne `{ screens, primaryId, activeId }` em `list`. Omita `primaryId` se a
+janela principal fechou e um popup continua aberto. Um passo de `screen` ou de
+`keyboard` já recebe o `call.screenId` certo. Resolva `FIRST_SCREEN` a cada
+chamada, porque reiniciar o app pode substituir essa tela.
+
+A [fixture `launch`](/reference/context#launch) chama `runtime.launch()` de
+novo no mesmo alvo. Um alvo diferente recebe um runtime próprio. Aplique
+`overrides` só ao novo handle. Lance `UNSUPPORTED_CAPABILITY` se o runtime não
+tiver espaço para mais um cliente. Para pools de dispositivos, retorne
+`reservedResources` em [`provision`](/reference/engine#provision), para que
+outros alvos possam pular os dispositivos atribuídos a workers.
 
 ## Publique um pacote de ferramentas
 

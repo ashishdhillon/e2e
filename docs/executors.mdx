@@ -274,10 +274,11 @@ changing an agent's executor keeps its entries.
 Use `ctx.actions` in a custom executor. Its `ctx` describes the agent step
 and does not expose a Playwright page.
 
-For direct Playwright access in a test, pass the test's `context` to
-[`surfaceOf(context)`](/reference/web#surfaceof). An engine can serve several
-contexts at once, so the engine alone cannot identify the right page.
-Direct Playwright calls bypass action authorization and replay.
+For direct Playwright access in a test on Firefox or WebKit, pass the test's
+`context` to [`surfaceOf(context)`](/reference/web#surfaceof) (returns
+`undefined` on Chromium, which drives the browser directly over CDP). An engine
+can serve several contexts at once, so the engine alone cannot identify the
+right page. Direct Playwright calls bypass action authorization and replay.
 
 ## Provider keys
 

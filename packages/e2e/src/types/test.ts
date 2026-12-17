@@ -81,6 +81,12 @@ export interface TestOptions {
    * records as one unit. A mode set here is required of the target's engine.
    */
   video?: RecordingMode;
+  /**
+   * Fails the test when the app threw an error nothing caught during it, in
+   * place of the run's: the same as the config's `failOnAppError`. Innermost
+   * wins; each member of a serial group keeps its own.
+   */
+  failOnAppError?: boolean;
 }
 
 export interface DescribeOptions extends TestOptions {

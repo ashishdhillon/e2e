@@ -6,11 +6,10 @@ import type { RawObservedNode } from '@e2e-dev/dom';
 import { BrowserConnection } from '../../src/browser-connection.ts';
 import { captureObservation } from '../../src/observation-capture.ts';
 import { RefRegistry } from '../../src/refs.ts';
-import { call, openHandle, startWorker } from '../helpers/harness.ts';
-import type { WebWorker } from '../../src/worker.ts';
+import { call, openHandle, startWorker, type AnyWorker, playwrightOf } from '../helpers/harness.ts';
 
 type ReadStage = 'evaluation' | 'metadata' | 'elements' | 'element' | 'frame';
-const workers = new Set<WebWorker>();
+const workers = new Set<AnyWorker>();
 
 /** One externally completed protocol reply. */
 function deferred() {
@@ -95,10 +94,10 @@ async function setup(stalled?: ReadStage) {
   vi.spyOn(BrowserConnection.prototype, 'acquire').mockResolvedValue(browser);
   const controller = new AbortController();
   const operation: EngineCall = call({ signal: controller.signal, timeoutMs: 80, origin: 'agent' });
-  const { worker } = await startWorker();
+  const { worker } = await startWorker({ browser: 'firefox' });
   workers.add(worker);
   const { handle: surface } = await openHandle(worker);
-  await surface.ensurePage();
+  await playwrightOf(surface).ensurePage();
   return { ...doc, surface, page, makePage, context, connected, screenshot, count, operation, controller };
 }
 
@@ -282,7 +281,7 @@ describe('whole observation capture ownership', () => {
     await vi.advanceTimersByTimeAsync(0);
     fixture.page.isClosed.mockReturnValue(true);
     fixture.context.newPage.mockResolvedValue(fixture.makePage() as unknown as Page);
-    await fixture.surface.ensurePage();
+    await playwrightOf(fixture.surface).ensurePage();
     fixture.gate.resolve();
     await failure;
     expect(fixture.elements.dispose).toHaveBeenCalledOnce();

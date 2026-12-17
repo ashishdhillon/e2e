@@ -17,10 +17,11 @@
  * Exits 1 listing every problem.
  */
 
-import { existsSync, readFileSync } from 'node:fs';
-import { basename, join, posix, relative, sep } from 'node:path';
+import { existsSync } from 'node:fs';
+import { basename, join, posix, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { pages } from './docs-pages.ts';
+import { docsPath, pages, read } from './docs-pages.ts';
+import { split } from './docs-prose.ts';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const DOCS = join(ROOT, 'docs');
@@ -35,35 +36,11 @@ const SECTIONS: { dir: string; overview: string }[] = [
 ];
 
 const CARD = /<Card\b[^>]*>/g;
-const FENCE = /^ {0,3}(`{3,}|~{3,})/;
 const JSX_COMMENT = /\{\/\*[\s\S]*?\*\/\}/g;
-
-/** A docs path relative to `docs/`, with `/` separators on every OS. */
-function docsPath(path: string): string {
-  return relative(DOCS, path).split(sep).join('/');
-}
-
-/** A page's source with LF line endings, so the patterns match a CRLF checkout too. */
-function read(path: string): string {
-  return readFileSync(path, 'utf8').replaceAll('\r\n', '\n');
-}
 
 /** The source with code fences and JSX comments blanked, keeping line numbers, so only rendered cards count. */
 function rendered(source: string): string {
-  let open: string | undefined;
-  const lines = source.split('\n').map((line) => {
-    const fence = FENCE.exec(line)?.[1];
-    if (open) {
-      if (fence && fence[0] === open[0] && fence.length >= open.length && line.trim() === fence) open = undefined;
-      return '';
-    }
-    if (fence) {
-      open = fence;
-      return '';
-    }
-    return line;
-  });
-  return lines.join('\n').replace(JSX_COMMENT, (comment) => comment.replace(/[^\n]/g, ''));
+  return split(source).prose.join('\n').replace(JSX_COMMENT, (comment) => comment.replace(/[^\n]/g, ''));
 }
 
 /** Whether a page's frontmatter sets `icon:`. */

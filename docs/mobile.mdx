@@ -440,7 +440,9 @@ tools: { ...mobileTools(iphoneDuo), ...foldTools(iphoneDuo) },
 
 [`screen.startRecording()` and `screen.stopRecording()`](/reference/screen#screen-startrecording)
 record one span of the screen as an `.mp4`. A locator's `boundingBox()`
-gives an element's frame in points (physical pixels on Android).
+gives an element's frame in points on iOS and
+[density-independent pixels (dp)](/reference/mobile#coordinates) by default on
+Android.
 
 ```ts
 test('the sheet slides up', { video: 'off' }, async ({ app, screen }) => {
@@ -708,8 +710,8 @@ fails the run as a configuration error with the provider's code, such as
 
 **`client`** is agent-device client configuration, as JSON data, applied on
 top of the session name and the `daemon` address. A lease that sets
-`session`, `daemonBaseUrl`, `daemonAuthToken`, or `daemonTransport` is
-refused. For agent-device's own device-cloud runtimes, `client` carries the
+`session`, `daemonBaseUrl`, `daemonAuthToken`, `daemonTransport`,
+`coordinateUnit`, or `coordinateDensity` is refused. For agent-device's own device-cloud runtimes, `client` carries the
 lease scope that `leases.allocate` returned: `tenant`, `runId`, `leaseId`,
 `leaseBackend`, and `leaseProvider`. A command without a scope falls back
 to the local devices. A lease without `daemon` attaches to a local daemon

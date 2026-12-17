@@ -11,10 +11,8 @@ import { setTimeout } from 'node:timers/promises';
 import { firefox, webkit } from 'playwright-core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { BrowserName } from '../../src/index.ts';
-import type { PlaywrightSurface } from '../../src/surface.ts';
-import type { WebWorker } from '../../src/worker.ts';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
-import { appAt, driverOf, call, focusOpened, openHandle, startWorker, type Driver } from '../helpers/harness.ts';
+import { appAt, driverOf, call, focusOpened, openHandle, startWorker, type Driver, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
 
 const operation = () => call({ timeoutMs: 30_000 });
 
@@ -29,7 +27,7 @@ const browsers: readonly { name: BrowserName; installed: boolean }[] = [
 
 describe.each(browsers)('history moves in $name', ({ name, installed }) => {
   let app: FixtureApp;
-  let worker: WebWorker;
+  let worker: AnyWorker;
 
   beforeAll(async () => {
     if (!installed) return;
@@ -47,7 +45,7 @@ describe.each(browsers)('history moves in $name', ({ name, installed }) => {
   });
 
   /** Runs `body` on a handle of its own on the worker's one browser, as the runner runs each test. */
-  async function attempt(body: (browser: Driver, handle: PlaywrightSurface) => Promise<void>): Promise<void> {
+  async function attempt(body: (browser: Driver, handle: AnySurface) => Promise<void>): Promise<void> {
     const opened = await openHandle(worker);
     try {
       await body(driverOf(opened.handle, [], { action: 30_000, test: 30_000 }), opened.handle);
@@ -271,13 +269,15 @@ describe.each(browsers)('history moves in $name', ({ name, installed }) => {
       });
     });
 
-    it.skipIf(!installed)('forward is not held behind a pending slow navigation: it reports the aborted navigation and the tab goes forward', async () => {
+    it.skipIf(!installed)('forward supersedes a pending slow navigation', async () => {
       await attempt(async (browser) => {
         await browser.shown.navigate('/');
         await browser.shown.navigate('/form');
         await browser.shown.back();
         await inPage(browser, "location.href = '/slow'");
-        await expect(browser.shown.forward()).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
+        // Playwright reports the superseded navigation as an error even when the history move succeeds.
+        if (name === 'chromium') await browser.shown.forward();
+        else await expect(browser.shown.forward()).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
         await expect.poll(() => browser.shown.url()).toBe(`${app.url}/form`);
       });
     });

@@ -338,7 +338,9 @@ The standalone [`launch` import](/reference/core#launch) has its own lifetime
 and doesn't contribute to the test report.
 
 The CLI report labels each client's steps with its name. Screenshots, downloads
-and manual recordings go under `contexts/<name>/` in the attempt directory.
+and manual recordings go under `contexts/<name>/` in the attempt directory,
+and the client's [app log](/reference/config#app-log-files) goes to
+`logs/<name>.jsonl`.
 The test's video policy also applies to each client's video, saved as
 `video/<name>.webm` with later parts named `video/<name>~part<n>.webm`.
 When a client name consists of three or more digits, the runner inserts
@@ -354,7 +356,7 @@ recordings in place.
 | `INVALID_ARGUMENT` | A missing, invalid or reused name, an unknown option, invalid `signal`, `storage`, `session` or `overrides`, or both `session` and `storage`. |
 | `UNKNOWN_TARGET` | No configured target has that name. |
 | `INVALID_CONFIG` | The test didn't list that session. |
-| `UNSUPPORTED_CAPABILITY` | The engine can't open another client, the resource is already reserved, or a different target declares `app.command` or is asked to restore a saved session. |
+| `UNSUPPORTED_CAPABILITY` | The engine can't open another client, the resource is already reserved, or a different target declares `app.command` or is asked to restore a saved session. Also when [`failOnAppError`](/reference/config#failonapperror) is on for the test and the client's engine doesn't report errors. |
 | `ENGINE_FAILURE` | Another client temporarily holds the last runtime slot or a cancelled reservation is still being released. The test can retry if configured. |
 | `POLICY_DENIED` | `overrides` contains a `Secret`. |
 | `CANCELLED` | The signal aborted or the test phase ended during launch. |

@@ -357,7 +357,8 @@ describe('e2e mcp', { timeout: 120_000 }, () => {
     expect(stale.isError).toBe(true);
     expect(stale.text).toMatch(/^tap #n9999 failed: LOCATOR_NOT_FOUND: node #n9999 is not on the current screen/);
     expect(stale.text).not.toContain('Tapped');
-    expect(stale.text).toContain('re-observe');
+    // The fixture's delayed button can turn the fresh observation into a diff.
+    expect(stale.text).toMatch(/\((?:re-observed as|now) revision b\d+, path \//);
 
     const before = await call('screenshot');
     expect(before.isError, before.text).toBe(false);

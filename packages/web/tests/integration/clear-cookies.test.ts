@@ -10,10 +10,8 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import type { Page } from 'playwright-core';
 import type { CookieFilter } from '../../src/browser.ts';
-import { appAt, driverOf, openHandle, startWorker, type OpenedHandle, type Driver } from '../helpers/harness.ts';
-import type { WebWorker } from '../../src/worker.ts';
+import { testPage, type TestPage, appAt, driverOf, openHandle, startWorker, type OpenedHandle, type Driver, type AnyWorker } from '../helpers/harness.ts';
 
 /** Answers every path with an empty page. */
 function startServer(): Promise<{ server: Server; port: number }> {
@@ -28,11 +26,11 @@ function startServer(): Promise<{ server: Server; port: number }> {
 
 describe('context.clearCookies', () => {
   const projectRoot = mkdtempSync(path.join(tmpdir(), 'e2e-clear-cookies-'));
-  let worker: WebWorker;
+  let worker: AnyWorker;
   let opened: OpenedHandle;
   let server: Server;
   let origin: string;
-  let page: Page;
+  let page: TestPage;
   let browser: Driver;
 
   beforeAll(async () => {
@@ -44,7 +42,7 @@ describe('context.clearCookies', () => {
 
   beforeEach(async () => {
     opened = await openHandle(worker);
-    page = await opened.handle.ensurePage();
+    page = await testPage(opened.handle);
     await page.goto(`${origin}/`);
     browser = driverOf(opened.handle);
     await browser.setCookies([

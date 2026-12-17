@@ -22,7 +22,7 @@ import type { ActionOptions } from '@e2e-dev/core';
 import type { Page } from 'playwright-core';
 import { classifyInputError } from './actions.ts';
 import { compileEvaluation, decodeEvaluation, pageFunctionSource } from './evaluation.ts';
-import { waitForUrlStep } from './page-reads.ts';
+import { readTab, waitForUrlStep } from './page-reads.ts';
 import type { FrameScreen, WebExtension, WebKeyboard, WebMouse, WebScreenMembers, WebTypeOptions } from './fixtures.ts';
 import { frameNode, selectorNode } from './locators.ts';
 import { pageScriptFailure, traverseHistory } from './support.ts';
@@ -207,7 +207,7 @@ export function screenHooks(surface: PlaywrightSurface, resolveUrl: (url: string
   return {
     screen: (screen: ScreenScope, step): Omit<WebScreenMembers, 'url' | 'keyboard'> => ({
       ...screenMembers(surface, screen, step),
-      waitForURL: waitForUrlStep(surface, step, resolveUrl),
+      waitForURL: waitForUrlStep((call) => readTab(surface, call, 'url'), step, resolveUrl),
     }),
     keyboard: (_core, step) => tabKeyboard(surface, step),
   } satisfies Pick<WebExtension, 'screen' | 'keyboard'>;
@@ -221,6 +221,13 @@ export function screenMembers(surface: PlaywrightSurface, screen: ScreenScope, s
     forward: historyStep(surface, step, 'screen.forward', (page, call) => traverseHistory(page, 'forward', surface.browserName, call)),
     mouse: tabMouse(surface, step),
     webMcp: createWebMcp(surface, step),
+    ...selectorQueries(screen),
+  };
+}
+
+/** A screen's selector queries, `locator` and `frameLocator`: compiled into the screen's own expressions, so every engine resolves them. */
+export function selectorQueries(screen: ScreenScope): Pick<WebScreenMembers, 'locator' | 'frameLocator'> {
+  return {
     locator(selector: string, options?: { within?: Locator }) {
       const valid = requireSelector('screen.locator', selector);
       rejectUnknownOptions('screen.locator', options, ['within'], 'INVALID_LOCATOR');

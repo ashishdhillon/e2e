@@ -14,6 +14,14 @@ import { parseLine, readSocketLines, stepAddress } from '../run/step-socket.ts';
 
 type RequestReply = Extract<AttachReply, { type: 'detail' | 'result' }>;
 
+/**
+ * How long detach waits for the run to acknowledge it. The run bounds saving
+ * the attachment's recording by its `cleanupTimeout` (30 s by default); a run
+ * that is stuck or gone without closing the socket must not hold the
+ * session's close, or the server's shutdown, forever.
+ */
+const DETACH_TIMEOUT_MS = 60_000;
+
 type PendingReply<Value> = {
   resolve(value: Value): void;
   reject(reason: Error): void;
@@ -152,8 +160,21 @@ class AttachmentClient {
         return Promise.resolve(undefined);
       }
 
-      this.detachPromise = new Promise<string | undefined>((resolve) => {
-        this.detachReply = resolve;
+      this.detachPromise = new Promise<string | undefined>((resolve, reject) => {
+        const timer = setTimeout(() => {
+          const timedOut = new ConfigurationError(
+            'NO_SESSION',
+            `the run did not acknowledge detach within ${DETACH_TIMEOUT_MS / 1000} s, so the session closed without its reply; a recording the run was still saving is not reported`,
+          );
+          // Rejected, not resolved with nothing: a close without the run's reply is no clean close.
+          this.detachReply = undefined;
+          reject(timedOut);
+          this.end(timedOut);
+        }, DETACH_TIMEOUT_MS);
+        this.detachReply = (recording) => {
+          clearTimeout(timer);
+          resolve(recording);
+        };
         this.socket.write(`${JSON.stringify({ type: 'detach' } satisfies AttachRequest)}\n`);
       });
     }

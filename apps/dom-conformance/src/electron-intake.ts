@@ -4,7 +4,7 @@ import { DevTools, startWindow, type PageRead, type PageReadOptions } from '../.
 import { locateIn, readWindow } from '../../../packages/electron/src/locate.ts';
 import type { PageTarget } from '../../../packages/electron/src/page.ts';
 import ensureElectron from '../../../packages/electron/tests/integration/electron-binary.ts';
-import { openTestWindow } from '../../../packages/electron/tests/integration/test-window.ts';
+import { openTestWindow } from './test-window.ts';
 import { TEST_ID_ATTRIBUTE, VIEWPORT, type Intake, type RawNode } from './intake.ts';
 
 /** The engine's own protocol calls, with each read's raw answer kept as it passes. */

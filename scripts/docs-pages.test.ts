@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, describe, it } from 'node:test';
 import { REPO_ROOT } from './public-packages.ts';
-import { pages } from './docs-pages.ts';
+import { docsPath, pages, read } from './docs-pages.ts';
 
 const fixture = mkdtempSync(join(tmpdir(), 'e2e-docs-pages-'));
 after(() => rmSync(fixture, { recursive: true, force: true }));
@@ -31,5 +31,18 @@ describe('pages', () => {
     const found = pages(join(REPO_ROOT, 'docs'));
     assert.ok(found.length > 50, `expected the docs tree to hold pages, found ${found.length}`);
     assert.ok(found.some((path) => path.endsWith(join('docs', 'index.mdx'))));
+  });
+});
+
+describe('docsPath', () => {
+  it('names a page relative to docs/ with / separators', () => {
+    assert.equal(docsPath(join(REPO_ROOT, 'docs', 'ja', 'reference', 'cli.mdx')), 'ja/reference/cli.mdx');
+  });
+});
+
+describe('read', () => {
+  it('turns CRLF line endings into LF', () => {
+    writeFileSync(join(fixture, 'crlf.mdx'), '---\r\ntitle: A\r\n---\r\n');
+    assert.equal(read(join(fixture, 'crlf.mdx')), '---\ntitle: A\n---\n');
   });
 });

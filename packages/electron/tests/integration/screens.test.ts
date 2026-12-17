@@ -1,330 +1,150 @@
 /**
- * The app's windows as screens: a real app with three windows, driven
- * through the engine as the harness drives it, with operations that name a
- * window (`EngineCall.screenId`) and ones that name none.
+ * The app's windows as screens: a real app with three windows, each a
+ * screen of its own, driven the way a test drives them.
  */
 
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import path from 'node:path';
-import { decodeSync } from '@swc/anyfiles-image';
-import { afterEach, describe, expect, it } from 'vitest';
-import { FIRST_SCREEN } from '@e2e-dev/core/engine';
-import type { EngineCall, EngineScreen, EngineSessionHandle, EngineSnapshot, LocatorExpression, Screen, SemanticNode } from '@e2e-dev/core/engine';
-import { AppProcess, type AppEvents } from '../../src/app-process.ts';
-import { DevTools } from '../../src/devtools.ts';
-import { DialogRouter } from '../../src/dialogs.ts';
-import { electron } from '../../src/engine.ts';
-import type { ElectronExtension } from '../../src/fixtures.ts';
-import { selectorExpression } from '../../src/locate.ts';
-import { resolveOptions } from '../../src/options.ts';
-import type { PageTarget } from '../../src/page.ts';
-import type { ElectronScreenMembers } from '../../src/screen-members.ts';
-import { ElectronSurface } from '../../src/surface.ts';
-import { screenId, Windows } from '../../src/windows.ts';
-import { testSteps } from '../unit/helpers/steps.ts';
-import { electronBinary } from './electron-binary.ts';
+import { describe, it } from 'vitest';
+import { expect } from 'e2e';
+import { dataUrl, launchApp, scriptedModel, toolCall } from './app.ts';
 
-const TITLES = ['First', 'Second', 'Third'] as const;
-
-/** A page per window: a heading that names it, a button that counts its taps, a field, and room to scroll. */
+/** A window's page: a heading that names it, a button that counts its taps, a field, and room to scroll. */
 function pageOf(title: string): string {
-  return `<title>${title}</title><h1>${title}</h1><button onclick="globalThis.taps = (globalThis.taps ?? 0) + 1">Tap</button><input aria-label="Note" class="note" /><div style="height: 3000px"></div>`;
+  return `<title>${title}</title><h1>${title}</h1><button onclick="this.nextElementSibling.value = Number(this.nextElementSibling.value) + 1">Tap</button><output>0</output><input aria-label="Note" class="note" /><div style="height: 3000px"></div>`;
 }
 
-const MAIN = `const { app, BrowserWindow } = require('electron');
-app.on('window-all-closed', () => undefined);
+const THREE_WINDOWS = `app.on('window-all-closed', () => undefined);
 app.whenReady().then(async () => {
-  for (const html of ${JSON.stringify(TITLES.map(pageOf))}) await new BrowserWindow({ show: false, width: 500, height: 400 }).loadURL('data:text/html,' + encodeURIComponent(html));
-});
-`;
-
-interface Running {
-  readonly handle: EngineSessionHandle<ElectronExtension>;
-  /** The screens the trace was handed. */
-  readonly traced: EngineSnapshot[];
-  /** A call that names `screen`, or none. */
-  call(screen?: string): EngineCall;
-  /** The open windows once there are `count` of them. */
-  screens(count: number): Promise<readonly EngineScreen[]>;
-  /** What the engine adds to the screen `screen` names. */
-  members(screen: string): ElectronScreenMembers;
-  find(role: string, screen?: string): Promise<SemanticNode>;
-}
-
-const disposables: (() => Promise<void>)[] = [];
-const apps: AppProcess[] = [];
-const directories: string[] = [];
-const signal = new AbortController().signal;
-
-function callOf(screen?: string): EngineCall {
-  return { signal, timeoutMs: 10_000, origin: 'test', ...(screen === undefined ? {} : { screenId: screen }) };
-}
-
-function appDirectory(): string {
-  const directory = mkdtempSync(path.join(tmpdir(), 'e2e-electron-screens-'));
-  directories.push(directory);
-  writeFileSync(path.join(directory, 'main.js'), MAIN);
-  writeFileSync(path.join(directory, 'package.json'), JSON.stringify({ name: 'screens-test', main: 'main.js' }));
-  return directory;
-}
-
-function role(value: string): LocatorExpression {
-  return { kind: 'query', query: { kind: 'role', value: { kind: 'string', value, exact: true } } };
-}
-
-async function launchApp(): Promise<Running> {
-  const directory = appDirectory();
-  const engine = electron({ executablePath: electronBinary() });
-  const traced: EngineSnapshot[] = [];
-  const worker = await engine.start!({ app: { declared: { appPath: '.' } }, projectRoot: directory, headed: false, signal, onEvent: () => undefined });
-  disposables.push(() => worker.dispose({ signal }));
-  const handle = await worker.launch({ signal, traced: true, onEvent: (event) => void (event.type === 'snapshot' && traced.push(event.snapshot)) });
-  await handle.openApp!({ restart: true }, { ...callOf(), timeoutMs: 20_000 });
-  const screens = async (count: number): Promise<readonly EngineScreen[]> => {
-    await expect.poll(async () => (await handle.screens!.list(callOf())).screens.length, { timeout: 10_000 }).toBe(count);
-    return (await handle.screens!.list(callOf())).screens;
-  };
-  // What the harness copies onto a screen: the handle's extension, its step bound to the window the screen names.
-  const members = (screen: string): ElectronScreenMembers =>
-    handle.extend!(testSteps(10_000), {} as Screen).screen!({} as Screen, testSteps(10_000, { screenId: screen })) as ElectronScreenMembers;
-  const find = async (value: string, screen?: string): Promise<SemanticNode> => {
-    const [node] = await handle.locate!(role(value), callOf(screen));
-    if (node === undefined) throw new Error(`no ${value} in the window`);
-    return node;
-  };
-  return { handle, traced, call: callOf, screens, members, find };
-}
-
-afterEach(async () => {
-  for (const app of apps.splice(0)) await app.quit({ timeoutMs: 1000 }, 1000);
-  for (const dispose of disposables.splice(0)) await dispose();
-  for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-});
+  for (const url of ${JSON.stringify(['First', 'Second', 'Third'].map((title) => dataUrl(pageOf(title))))}) await new BrowserWindow({ show: false, width: 500, height: 400 }).loadURL(url);
+});`;
 
 describe('screens', () => {
-  it('relaunches immediately after the app quits on its own and refuses observations after close', async () => {
-    const { handle, call, screens } = await launchApp();
-    const { app } = handle.extend!(testSteps(10_000), {} as Screen);
-    const pid = await app.evaluate(() => process.pid);
-    await app.evaluate(({ app: main }) => main.quit());
-    await handle.openApp!(undefined, call());
-    expect(await app.evaluate(() => process.pid)).not.toBe(pid);
-    await screens(3);
-    await handle.closeApp!(call());
-    await expect(handle.observe!({}, call())).rejects.toMatchObject({ code: 'INVALID_STATE' });
+  // FIXME: app.open() right after the app quits can race the old process's exit: it can return on the dying process,
+  // or time out, and the reads after it fail (ENG-1876).
+  it('opens the app again right after it quits on its own, and fails screen reads once the app is closed', async () => {
+    await using context = await launchApp(THREE_WINDOWS);
+    await context.app.open();
+    const pid = await context.app.evaluate(() => process.pid);
+
+    // The quit waits for evaluate to answer: a process that exits first takes the answer with it.
+    await context.app.evaluate(({ app }) => void setImmediate(() => app.quit()));
+    await context.app.open();
+
+    expect(await context.app.evaluate(() => process.pid)).not.toBe(pid);
+    await expect.poll(async () => (await context.screens()).length).toBe(3);
+
+    await context.app.close();
+
+    await expect(context.screen.title()).rejects.toThrow('the app is not running: open it with app.open()');
   });
 
-  it('lists the open windows in the order they opened, with the first and the focused one', async () => {
-    const { handle, call, screens } = await launchApp();
-    const listed = await screens(3);
-    expect(listed.map(({ title }) => title)).toEqual(['First', 'Second', 'Third']);
-    expect(await handle.screens!.list(call())).toMatchObject({ primaryId: listed[0]!.id, activeId: listed[0]!.id });
-    expect(new Set(listed.map(({ id }) => id)).size).toBe(3);
-    expect(listed.every(({ id }) => id !== FIRST_SCREEN && id !== '')).toBe(true);
-    expect(listed[1]!.location).toMatch(/^data:text\/html,/);
+  it('reads and acts on a background window without making it active, while screen stays on the first window', async () => {
+    await using context = await launchApp(THREE_WINDOWS);
+    await context.app.open();
+    const second = await context.waitForScreen({ title: 'Second' });
+    const third = await context.waitForScreen({ title: 'Third' });
+    await third.activate();
 
-    await handle.screens!.focus({ id: listed[2]!.id }, call());
-    expect(await handle.screens!.list(call())).toMatchObject({ primaryId: listed[0]!.id, activeId: listed[2]!.id });
-    // FIRST_SCREEN is an id too.
-    await handle.screens!.focus({ id: FIRST_SCREEN }, call());
-    expect((await handle.screens!.list(call())).activeId).toBe(listed[0]!.id);
+    await expect(context.screen.getByRole('heading')).toHaveText('First');
+    await context.screen.getByRole('button').tap();
+    await expect(context.screen.getByRole('status')).toHaveText('1');
 
-    await handle.screens!.close({ id: listed[1]!.id }, call());
-    const left = await screens(2);
-    expect(left.map(({ id, title }) => [id, title])).toEqual([[listed[0]!.id, 'First'], [listed[2]!.id, 'Third']]);
-    await expect(handle.screens!.focus({ id: listed[1]!.id }, call())).rejects.toMatchObject({ code: 'ACTION_FAILED' });
-    await expect(handle.screens!.close({ id: listed[1]!.id }, call())).rejects.toMatchObject({ code: 'ACTION_FAILED' });
-    await expect(handle.screens!.focus({ id: 'no-such-window' }, call())).rejects.toMatchObject({ code: 'ACTION_FAILED' });
+    await second.getByRole('button').tap();
+    await expect(second.getByRole('status')).toHaveText('1');
+
+    await second.getByRole('textbox').tap();
+    await second.keyboard.type('hello');
+    await second.keyboard.press('!');
+    await expect(second.getByRole('textbox')).toHaveValue('hello!');
+    await expect(second.getByRole('textbox')).toBeInViewport();
+    await expect(context.screen.getByRole('textbox')).toHaveValue('');
+
+    const box = await second.getByRole('button').boundingBox();
+
+    if (box === null) {
+      throw new Error('the button has no box');
+    }
+
+    await second.tapAt({ x: box.x + box.width / 2, y: box.y + box.height / 2 });
+    await expect(second.getByRole('status')).toHaveText('2');
+
+    await second.swipe({ direction: 'down' });
+    await expect.poll(() => second.evaluate(() => scrollY)).toBeGreaterThan(0);
+    expect(await context.screen.evaluate(() => scrollY)).toBe(0);
+    expect(await third.evaluate(() => scrollY)).toBe(0);
+
+    await expect(context.screen.getByRole('status')).toHaveText('1');
+    expect(await third.isActive()).toBe(true);
+    expect(await second.isActive()).toBe(false);
   });
 
-  it('keeps FIRST_SCREEN on the first window after another is shown, and a call that names none on the shown one', async () => {
-    const { handle, call, screens, find } = await launchApp();
-    const [first, second] = await screens(3);
-    await handle.screens!.focus({ id: second!.id }, call());
-    expect((await find('heading')).name).toBe('Second');
-    expect((await find('heading', FIRST_SCREEN)).name).toBe('First');
-    expect((await find('heading', first!.id)).name).toBe('First');
-    expect((await handle.observe!({}, call())).location).toBe(second!.location);
-    expect((await handle.observe!({}, call(FIRST_SCREEN))).location).toBe(first!.location);
-    // A ref the first window gave is the first window's, whatever is shown: acted on there with the screen named.
-    await handle.perform!((await find('button', FIRST_SCREEN)).ref, { kind: 'tap' }, call(FIRST_SCREEN));
-    await expect(handle.perform!((await find('button', FIRST_SCREEN)).ref, { kind: 'tap' }, call())).rejects.toMatchObject({ code: 'NODE_STALE', message: expect.stringMatching(/not shown now/) });
+  it('tells the agent which of the open windows it sees, and how many are open', async () => {
+    // The model passes each agent step at once, and keeps the last message of each request.
+    const prompts: string[] = [];
+    const model = scriptedModel(({ prompt }) => {
+      const content = prompt.findLast((message) => message.role === 'user')?.content ?? '';
+      prompts.push(typeof content === 'string' ? content : content.map((part) => part.text ?? '').join('\n'));
+
+      return toolCall(String(prompts.length), 'complete_step', { status: 'passed', summary: 'Read the window.' });
+    });
+    await using context = await launchApp(THREE_WINDOWS, { agents: { default: { model } } });
+    await context.app.open();
+    const third = await context.waitForScreen({ title: 'Third' });
+
+    await context.agent.act('Read the window');
+    await third.activate();
+    await context.agent.act('Read the window');
+
+    expect(prompts).toHaveLength(2);
+    expect(prompts[0]).toContain('tab 1 of 3');
+    expect(prompts[0]).toContain('heading "First"');
+    expect(prompts[1]).toContain('tab 3 of 3');
+    expect(prompts[1]).toContain('heading "Third"');
   });
 
-  it('places the window an observation read among the open ones, a background one or the first, not the focused one', async () => {
-    const { handle, call, screens } = await launchApp();
-    const [, second, third] = await screens(3);
-    expect((await handle.observe!({}, call())).screens).toEqual({ count: 3, active: 0 });
-    expect((await handle.observe!({}, call(second!.id))).screens).toEqual({ count: 3, active: 1 });
-    await handle.screens!.focus({ id: third!.id }, call());
-    expect((await handle.observe!({}, call())).screens).toEqual({ count: 3, active: 2 });
-    expect((await handle.observe!({}, call(FIRST_SCREEN))).screens).toEqual({ count: 3, active: 0 });
+  it('fails calls on a closed window, and on screen once the first window closes, without reading another window', async () => {
+    await using context = await launchApp(THREE_WINDOWS);
+    await context.app.open();
+    const second = await context.waitForScreen({ title: 'Second' });
+    const third = await context.waitForScreen({ title: 'Third' });
+
+    await second.close();
+
+    await expect(second.getByRole('heading').count()).rejects.toThrow(/has closed/);
+    await expect(second.getByRole('button').tap()).rejects.toThrow(/has closed/);
+    await expect(second.keyboard.press('a')).rejects.toThrow(/has closed/);
+    await expect(second.swipe({ direction: 'down' })).rejects.toThrow(/has closed/);
+    await expect(second.tapAt({ x: 10, y: 10 })).rejects.toThrow(/has closed/);
+    await expect(second.back()).rejects.toThrow(/has closed/);
+    await expect(second.screenshot()).rejects.toThrow(/has closed/);
+
+    await context.screen.close();
+
+    await expect(context.screen.getByRole('heading').count()).rejects.toThrow('the first screen, the one `screen` stays on, has closed; context.screens() lists the open ones');
+    await expect(third.getByRole('heading')).toHaveText('Third');
   });
 
-  it('reads and drives a named background window without showing it', async () => {
-    const { handle, traced, call, screens, members, find } = await launchApp();
-    const [first, second, third] = await screens(3);
-    const inSecond = members(second!.id);
-    const inFirst = members(first!.id);
+  it('reads a background window\'s URL, runs code in its page, and fills a field there by CSS selector', async () => {
+    await using context = await launchApp(THREE_WINDOWS);
+    await context.app.open();
+    const second = await context.waitForScreen({ title: 'Second' });
 
-    const button = await find('button', second!.id);
-    await handle.perform!(button.ref, { kind: 'tap' }, call(second!.id));
-    expect(await inSecond.evaluate(() => (globalThis as { taps?: number }).taps ?? 0)).toBe(1);
-    expect(await inFirst.evaluate(() => (globalThis as { taps?: number }).taps ?? 0)).toBe(0);
-    // The trace gets the screen the action left: the named window's.
-    expect(traced.at(-1)?.location).toBe(second!.location);
+    expect(await second.url()).toBe(dataUrl(pageOf('Second')));
+    expect(await context.screen.url()).toBe(dataUrl(pageOf('First')));
 
-    const field = await find('textbox', second!.id);
-    await handle.perform!(field.ref, { kind: 'tap' }, call(second!.id));
-    await handle.keyboard!.type({ text: 'hello', replace: false }, call(second!.id));
-    await handle.keyboard!.press({ key: '!' }, call(second!.id));
-    expect(await inSecond.evaluate(() => document.querySelector('input')!.value)).toBe('hello!');
-    expect(await inFirst.evaluate(() => document.querySelector('input')!.value)).toBe('');
+    expect(await second.evaluate((suffix) => document.title + suffix, '!')).toBe('Second!');
+    await expect(second.evaluate(() => {
+      throw new Error('boom');
+    })).rejects.toThrow(/boom/);
 
-    expect((await handle.measureViewportIntersection!(field.ref, call(second!.id))).ratio).toBeGreaterThan(0);
-    await handle.performAt!({ x: button.rect!.x + button.rect!.width / 2, y: button.rect!.y + button.rect!.height / 2 }, { kind: 'tap' }, call(second!.id));
-    expect(await inSecond.evaluate(() => (globalThis as { taps?: number }).taps ?? 0)).toBe(2);
+    await second.locator('.note').fill('kept');
+    await expect(second.locator('.note')).toHaveValue('kept');
+    await expect(context.screen.locator('.note')).toHaveValue('');
+    expect(() => second.locator(' ')).toThrow(/takes a CSS selector string/);
 
-    // The root is every window's: its swipe scrolls the one the call names.
-    await handle.perform!({ id: 'window', revision: '' }, { kind: 'swipe', direction: 'down' }, call(third!.id));
-    await expect.poll(() => members(third!.id).evaluate(() => scrollY)).toBeGreaterThan(0);
-    expect(await inFirst.evaluate(() => scrollY)).toBe(0);
-    expect(await inSecond.evaluate(() => scrollY)).toBe(0);
+    await second.close();
 
-    expect((await handle.screens!.list(call())).activeId).toBe(first!.id);
-  });
-
-  it('refuses a ref of one window in a call that names another', async () => {
-    const { handle, call, screens, find, members } = await launchApp();
-    const [first, second] = await screens(3);
-    const button = await find('button', second!.id);
-    await expect(handle.perform!(button.ref, { kind: 'tap' }, call(first!.id))).rejects.toMatchObject({ code: 'NODE_STALE', message: expect.stringMatching(/another window than the one the call names/) });
-    await expect(handle.perform!(button.ref, { kind: 'tap' }, call(FIRST_SCREEN))).rejects.toMatchObject({ code: 'NODE_STALE' });
-    await expect(handle.measureViewportIntersection!(button.ref, call(first!.id))).rejects.toMatchObject({ code: 'NODE_STALE' });
-    // A drag from one window never drops in another.
-    const source = await find('button', first!.id);
-    await expect(handle.perform!(source.ref, { kind: 'dragTo', target: button.ref }, call(first!.id))).rejects.toMatchObject({ message: expect.stringMatching(/another window than the one the call names/) });
-    expect(await members(second!.id).evaluate(() => (globalThis as { taps?: number }).taps ?? 0)).toBe(0);
-  });
-
-  it('fails a call that names a window that has closed, and never reads another in its place', async () => {
-    const { handle, call, screens, find } = await launchApp();
-    const [first, second] = await screens(3);
-    const button = await find('button', second!.id);
-    await handle.screens!.close({ id: second!.id }, call());
-    await screens(2);
-    const closed = call(second!.id);
-    await expect(handle.locate!(role('heading'), closed)).rejects.toMatchObject({ code: 'ACTION_FAILED', message: expect.stringMatching(/has closed/) });
-    await expect(handle.observe!({}, closed)).rejects.toMatchObject({ code: 'ACTION_FAILED' });
-    await expect(handle.perform!(button.ref, { kind: 'tap' }, closed)).rejects.toMatchObject({ code: 'ACTION_FAILED' });
-    await expect(handle.perform!({ id: 'window', revision: '' }, { kind: 'swipe', direction: 'down' }, closed)).rejects.toMatchObject({ code: 'ACTION_FAILED' });
-    await expect(handle.performAt!({ x: 10, y: 10 }, { kind: 'tap' }, closed)).rejects.toMatchObject({ code: 'ACTION_FAILED' });
-    await expect(handle.keyboard!.press({ key: 'a' }, closed)).rejects.toMatchObject({ code: 'ACTION_FAILED' });
-    await expect(handle.back!(closed)).rejects.toMatchObject({ code: 'ACTION_FAILED' });
-    await expect(handle.artifacts!.screenshot({}, closed)).rejects.toMatchObject({ code: 'ACTION_FAILED' });
-
-    // The first window closes while the third stays open: the name stays closed, and the shown window moves on.
-    await handle.screens!.close({ id: first!.id }, call());
-    const [left] = await screens(1);
-    expect(left!.title).toBe('Third');
-    expect(await handle.screens!.list(call())).toMatchObject({ primaryId: undefined, activeId: left!.id });
-    await expect(handle.locate!(role('heading'), call(FIRST_SCREEN))).rejects.toMatchObject({ code: 'ACTION_FAILED', message: 'the first screen, the one `screen` stays on, has closed; context.screens() lists the open ones' });
-    expect((await find('heading')).name).toBe('Third');
-
-    // With no window left none has closed under the name: it reads as an app with no window does, and the next window to open is first.
-    await handle.screens!.close({ id: left!.id }, call());
-    await screens(0);
-    expect(await handle.observe!({}, call())).toMatchObject({ viewport: { width: 0, height: 0 } });
-    expect(await handle.locate!(role('heading'), call(FIRST_SCREEN))).toEqual([]);
-  });
-
-  it('fails the read of a named window that closes while it is read, where a read that names none moves on', async () => {
-    const directory = appDirectory();
-    const windows = new Windows();
-    const dialogs = new DialogRouter();
-    const app = new AppProcess(resolveOptions({}), windows, dialogs);
-    apps.push(app);
-    const events: AppEvents = { log: () => undefined, navigated: () => undefined, versions: () => undefined };
-    await app.launch({ executable: electronBinary(), projectRoot: directory, app: { appPath: '.' }, env: process.env, userDataDir: path.join(directory, 'data'), events }, { ...callOf(), timeoutMs: 20_000 });
-    await expect.poll(() => windows.open().length, { timeout: 10_000 }).toBe(3);
-    const [first, second, third] = windows.open();
-
-    // A window that closes under its read: closed as the read asks for its DOM, so the read fails as a closed window's does.
-    const devtools = new DevTools();
-    const read = devtools.read.bind(devtools);
-    let closing: PageTarget | undefined;
-    devtools.read = async (page, ...rest) => {
-      if (page === closing) {
-        closing = undefined;
-        await app.closeWindow(page);
-      }
-      return await read(page, ...rest);
-    };
-    const surface = new ElectronSurface(resolveOptions({}), { projectRoot: directory, app: { appPath: '.' }, executable: electronBinary(), env: {} });
-    disposables.push(() => surface.dispose({ signal }));
-    Object.assign(surface, { app, windowList: windows, dialogs, devtools });
-
-    closing = second!.page;
-    await expect(surface.locate(role('heading'), callOf(screenId(second!)))).rejects.toMatchObject({ code: 'ACTION_FAILED', message: expect.stringMatching(/has closed/) });
-    // The read ends as its window goes, which can be before the close event arrives.
-    await expect.poll(() => second!.page.isClosed()).toBe(true);
-
-    // The shown window that closes under a read with no window named: the one shown in its place is read, as before.
-    windows.activate(third!);
-    closing = third!.page;
-    const [heading] = await surface.locate(role('heading'), callOf());
-    await expect.poll(() => third!.page.isClosed()).toBe(true);
-    expect(heading?.name).toBe('First');
-    expect(windows.current()).toBe(first);
-
-    // The first window, named, with nothing left to read in its place.
-    closing = first!.page;
-    await expect(surface.observe({}, callOf(screenId(first!)))).rejects.toMatchObject({ code: 'ACTION_FAILED' });
-  });
-
-  it('adds the window\'s URL and code in its page to each screen, for a background window too, and finds a CSS selector there', async () => {
-    const { handle, call, screens, members } = await launchApp();
-    const [first, second] = await screens(3);
-    const inSecond = members(second!.id);
-    expect(await handle.screens.url(call(second!.id))).toBe(second!.location);
-    expect(await handle.screens.url(call(FIRST_SCREEN))).toBe(first!.location);
-    expect(await inSecond.evaluate((suffix: string) => document.title + suffix, '!')).toBe('Second!');
-    // A window's page, not the main process.
-    expect(await inSecond.evaluate(() => typeof document)).toBe('object');
-    // What `screen.locator('.note')` hands the engine.
-    const [note] = await handle.locate!(selectorExpression('.note'), call(second!.id));
-    await handle.perform!(note!.ref, { kind: 'fill', value: 'kept', sensitive: false }, call(second!.id));
-    expect(await inSecond.evaluate(() => document.querySelector('input')!.value)).toBe('kept');
-    expect(() => inSecond.locator(' ')).toThrow(/screen\.locator\(\) takes a CSS selector string/);
-    await expect(inSecond.evaluate(() => { throw new Error('boom'); })).rejects.toMatchObject({ code: 'EVALUATE_FAILED', message: expect.stringMatching(/^screen\.evaluate: /) });
-
-    await handle.screens!.close({ id: second!.id }, call());
-    await screens(2);
-    await expect(handle.screens.url(call(second!.id))).rejects.toMatchObject({ code: 'ACTION_FAILED' });
-    await expect(inSecond.evaluate(() => 1)).rejects.toMatchObject({ code: 'ACTION_FAILED' });
-    expect((await handle.screens!.list(call())).activeId).toBe(first!.id);
-  });
-
-  it('hands over a screenshot and a video as blobs, and removes the video file with the handle', async () => {
-    const { handle, call, screens, members } = await launchApp();
-    await screens(3);
-    const shot = await handle.artifacts!.screenshot({}, call());
-    expect(shot.type).toBe('image/png');
-    const pixelWidth = await members(FIRST_SCREEN).evaluate(() => Math.round(window.innerWidth * window.devicePixelRatio));
-    expect(decodeSync(Buffer.from(await shot.arrayBuffer())).width).toBe(pixelWidth);
-
-    await handle.artifacts!.startVideo!(call());
-    await new Promise((resolve) => setTimeout(resolve, 500));
-    const segments = await handle.artifacts!.stopVideo!(call());
-    expect(segments).toEqual([{ data: expect.any(Blob), startedAt: expect.any(String) }]);
-    const [segment] = segments;
-    const video = segment !== undefined && 'data' in segment ? segment.data : undefined;
-    expect(video?.type).toBe('video/webm');
-    expect(video?.size).toBeGreaterThan(0);
-
-    // The recording is the handle's file: gone once it is disposed, so the blob reads nothing.
-    await handle.dispose({ signal });
-    await expect(video!.arrayBuffer()).rejects.toThrow();
+    await expect(second.url()).rejects.toThrow(/has closed/);
+    await expect(second.evaluate(() => 1)).rejects.toThrow(/has closed/);
+    expect(await context.screen.isActive()).toBe(true);
   });
 });

@@ -12,7 +12,7 @@
  * divergence.
  */
 
-import { isRelocatableDescriptor, MAIN_LIST_SHARE, matchedTierRank, relocateDescriptor, relocationGroupCounter, type RelocationFailure, type RelocationResult } from '../cache/relocate.ts';
+import { fieldsEqual, isRelocatableDescriptor, MAIN_LIST_SHARE, matchedTierRank, relocateDescriptor, relocationGroupCounter, type RelocationFailure, type RelocationResult } from '../cache/relocate.ts';
 import type { CompletedToolCall } from '../cache/recorder.ts';
 import { toolOutputDigest, type ParamTemplate } from '../cache/template.ts';
 import {
@@ -31,6 +31,7 @@ import { hasCause } from '../internal/errors.ts';
 import { clampToViewport, containsPoint, type Box } from '../internal/geometry.ts';
 import { sleep } from '../internal/time.ts';
 import type { JsonValue, ScrollDirection } from '../types.ts';
+import { describeTarget } from './actions.ts';
 import {
   isRuntimeHardStop,
   type ExecutorActions,
@@ -796,21 +797,32 @@ export class ReplayTarget implements ExecutorTarget {
   readonly #descriptor: TraceTargetDescriptor;
   readonly #original: ObservedNodes;
   #held: number | undefined;
+  #observed: TraceTargetDescriptor | undefined;
 
   constructor(descriptor: TraceTargetDescriptor, found: Found) {
     this.id = found.id;
     this.#descriptor = descriptor;
     this.#original = found.screen.nodes;
     this.#held = found.rank;
+    this.#observed = describeTarget(found.node);
   }
 
-  /** Reuse the initial match only on the observation that established it. */
-  resolve(nodes: ObservedNodes): RedactedNode | undefined {
-    if (nodes === this.#original) return nodes.get(this.id);
+  /** A node the live lookup found must also match the recording and the control replay last saw. */
+  matches(node: RedactedNode, nodes: ObservedNodes): boolean {
+    if (nodes === this.#original) return node.ref.id === this.id;
     const rank = matchedTierRank(this.#descriptor, nodes);
     const result = heldToTier(relocateDescriptor(this.#descriptor, nodes), this.#held, rank);
     this.#held = strongerTier(this.#held, rank);
-    return result.kind === 'found' ? nodes.get(result.id) : undefined;
+    if (result.kind !== 'found' || result.id !== node.ref.id) return false;
+    const observed = this.#observed;
+    const candidate = describeTarget(node);
+    if (observed === undefined || candidate === undefined) return false;
+    // The live lookup and the held tier already govern test IDs. Keep other
+    // identity fields the running app showed, including a new placeholder.
+    if (!fieldsEqual(observed, candidate, ['role', 'name', 'placeholder', 'inputPurpose'])) return false;
+    if (observed.name === undefined && observed.testId === undefined && !fieldsEqual(observed, candidate, ['text'])) return false;
+    this.#observed = candidate;
+    return true;
   }
 }
 

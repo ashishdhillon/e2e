@@ -193,7 +193,9 @@ export const FLOWS: readonly Flow[] = [
     title: 'reserves offer B',
     // The replay run renders the `b` variant, the offers reversed, under the recorded URL.
     open: () => '/repeats',
-    body: `  await agent.act('reserve offer B');
+    // The chat widget shifts the rows. Let it arrive before the agent observes the button.
+    body: `  await expect(screen.getByText('Chat with us')).toBeVisible();
+  await agent.act('reserve offer B');
   await expect(screen.getByRole('status', { name: 'Picked' })).toHaveText('B');`,
     script: {
       'reserve offer B': {

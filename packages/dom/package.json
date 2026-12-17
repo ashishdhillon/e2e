@@ -39,7 +39,7 @@
     "test:unit": "vitest run tests/unit"
   },
   "peerDependencies": {
-    "@e2e-dev/core": ">=0.25.1 <1"
+    "@e2e-dev/core": ">=0.26.0 <1"
   },
   "devDependencies": {
     "@e2e-dev/core": "workspace:*",

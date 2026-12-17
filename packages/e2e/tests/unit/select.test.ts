@@ -200,6 +200,34 @@ describe('resolveOptions', () => {
     expect(pairRecording({ options: resolveOptions(off!, plain), target }, 'video')).toEqual({ mode: 'off', source: 'test' });
   });
 
+  it("resolves a test's failOnAppError innermost first, keeps each serial member's own, and leaves a test that sets none to its target", async () => {
+    const col = await collection(() => {
+      test('unset', noop);
+      test.describe('outer', { failOnAppError: true }, () => {
+        test('inherits', noop);
+        test('opts out', { failOnAppError: false }, noop);
+        test.describe('inner', { failOnAppError: false }, () => {
+          test('inner opts out', noop);
+          test('opts back in', { failOnAppError: true }, noop);
+        });
+      });
+      test.describe('members', { serial: true, failOnAppError: true }, () => {
+        test('member', noop);
+        test('member that opts out', { failOnAppError: false }, noop);
+      });
+    });
+    const plain = config();
+    expect(col.tests.map((each) => [each.title, resolveOptions(each, plain).failOnAppError])).toEqual([
+      ['unset', undefined],
+      ['inherits', true],
+      ['opts out', false],
+      ['inner opts out', false],
+      ['opts back in', true],
+      ['member', true],
+      ['member that opts out', false],
+    ]);
+  });
+
   it("resolves a test's trace on the same terms as its video, the test over its target", async () => {
     const col = await collection(() => {
       test('unset', noop);
@@ -320,6 +348,32 @@ describe('select', () => {
       ['by option', 'skip', { cause: 'explicit', reason: 'fixme' }],
       ['inside a skipped group', 'skip', { cause: 'fixme', reason: 'fixme' }],
       ['plain member', 'skip', { cause: 'explicit', reason: 'tracked in #42' }],
+    ]);
+  });
+
+  it('skips only on a truthy skip option, as skipIf reads the same value', async () => {
+    const col = await collection(() => {
+      test('blank option', { skip: '' }, noop);
+      test.describe('blank group', { skip: '' }, () => {
+        test('member', noop);
+      });
+      test.describe('blank serial group', { serial: true, skip: '' }, () => {
+        test('serial member', noop);
+      });
+      test.skipIf('')('blank skipIf', noop);
+      test.describe('skipped group', { skip: 'tracked in #42' }, () => {
+        test('blank inside', { skip: '' }, noop);
+      });
+      test.skipIf(true)('skipIf with a blank option', { skip: '' }, noop);
+    });
+    const skips = select(col, config()).pairs.map((pair) => [pair.test.title, pair.disposition, pair.skip]);
+    expect(skips).toEqual([
+      ['blank option', 'run', undefined],
+      ['member', 'run', undefined],
+      ['serial member', 'run', undefined],
+      ['blank skipIf', 'run', undefined],
+      ['blank inside', 'skip', { cause: 'explicit', reason: 'tracked in #42' }],
+      ['skipIf with a blank option', 'skip', { cause: 'explicit', reason: 'skipped' }],
     ]);
   });
 

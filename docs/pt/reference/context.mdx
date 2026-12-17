@@ -1,6 +1,6 @@
 ---
 title: context
-description: "Referência da API da fixture context no e2e: o cliente do app que pertence ao teste, com as abas e janelas desse cliente como telas, e context.create() para um segundo usuário."
+description: "Referência da API da fixture context no e2e: o cliente do app que pertence ao teste, com as abas e janelas desse cliente como telas, e a fixture launch para usuários adicionais."
 ---
 
 A fixture `context` é um cliente isolado do app: um contexto de navegador na
@@ -41,8 +41,7 @@ o que essa engine adiciona.
 | [`screens`](#screens) | `Promise<readonly WindowScreen[]>` |
 | [`waitForScreen`](#waitforscreen) | `Promise<WindowScreen>` |
 | [`newScreen`](#newscreen) | `Promise<WebScreen>` |
-| [`create`](#create) | `Promise<this>` |
-| [`close`](#dispose) | `Promise<void>` |
+| [`dispose`](#dispose) | `Promise<void>` |
 
 `screens`, `waitForScreen` e `newScreen` existem só onde
 [a engine os tem](#what-each-engine-has).
@@ -100,7 +99,7 @@ um navegador e `context.setLocale()` em um dispositivo.
 | Engine | Membros | Referência |
 | --- | --- | --- |
 | `web()` | rotas, cookies, diálogos, downloads | [O navegador](/reference/web#the-browser) |
-| `mobile()` | ajustes do dispositivo, botões físicos | [Dispositivo](/reference/mobile#device) |
+| `mobile()` | configurações do dispositivo, botões físicos | [Dispositivo](/reference/mobile#device) |
 | `desktop()` | nenhum | [Desktop](/reference/desktop#context-members) |
 | `electron()` | diálogos, downloads | [Electron](/reference/electron#context-members) |
 
@@ -113,13 +112,9 @@ test('exports a report', async ({ screen, context }) => {
 ```
 
 Um membro é `undefined` em um alvo cuja engine não o adiciona. Um contexto
-que [`create`](#create) criou tem os seus. Em uma configuração com alvos de
+aberto por [`launch`](#launch) tem os seus. Em uma configuração com alvos de
 várias engines, verifique [`platform`](#platform) para restringir `context`
 aos membros de uma engine.
-
-Web e mobile mantêm as fixtures obsoletas `browser` e `device`.
-O runner avisa no primeiro uso em cada alvo.
-Electron e desktop usam `app`, `context` e `screen` diretamente.
 
 #### `platform`
 
@@ -150,9 +145,9 @@ Uma engine que não informa nenhum fato o deixa vazio.
 
 #### `name`, `target`
 
-`name` é `default` para o próprio contexto do teste, e o nome explícito ou
-gerado para um contexto que [`create`](#create) criou. `target` é o nome do
-alvo da configuração em que o contexto roda.
+O próprio contexto do teste tem o nome `default`. Cada contexto adicional tem
+o nome que você passa para [`launch`](#launch). `target` nomeia o alvo
+configurado que roda o contexto.
 
 <a id="screen-agent" />
 
@@ -165,10 +160,10 @@ eles são as fixtures de mesmo nome, incluindo uma [sobrescrita feita com
 `context` prepara as sobrescritas delas, como se as nomeasse, exceto uma
 sobrescrita que precisa desse código: uma fixture que envolve um membro de
 `context` e uma sobrescrita de `screen` que nomeia essa fixture não formam um
-ciclo, e o contexto da fixture guarda a `screen` embutida. Um contexto criado
-por [`create`](#create) guarda as suas e não recebe sobrescrita. O `app`
-embutido e `context.app` compartilham os mesmos [métodos de ciclo de
-vida](/reference/app).
+ciclo, e o contexto da fixture guarda a `screen` embutida. Um contexto aberto
+por [`launch`](#launch) tem as próprias fixtures embutidas. O `app` embutido e
+`context.app` compartilham os mesmos
+[métodos de ciclo de vida](/reference/app).
 
 ```ts
 test('same objects', async ({ app, screen, context }) => {
@@ -182,10 +177,13 @@ o teste inteiro.
 
 #### `screens`
 
-Retorna as telas abertas: `screen` primeiro, depois as outras na ordem em que
-abriram. Não espera uma tela abrir. Uma listagem que a engine não conseguiu
-fazer é tentada novamente até a chamada atingir o tempo limite, como em
-`waitForScreen`, `screen.title` e `screen.isClosed`.
+Retorna as janelas físicas, começando pela janela principal, se ela estiver
+aberta, e depois as outras na ordem em que abriram. Uma janela listada mantém
+a própria identidade depois de uma reinicialização. A janela antiga continua
+fechada, enquanto `context.screen` segue a substituta. O método não espera uma
+tela abrir. Uma listagem que a engine não conseguiu fazer é tentada novamente
+até a chamada atingir o tempo limite, como em `waitForScreen`, `screen.title`
+e `screen.isClosed`.
 
 ```ts
 const all = await context.screens();
@@ -194,8 +192,9 @@ const [receipt] = await context.screens({ title: /^Receipt/ });
 
 - `title` escolhe telas pelo título: uma string corresponde ao título inteiro,
   e uma `RegExp` é testada contra ele.
-- `url` as escolhe pela URL do mesmo jeito. Uma janela do desktop não tem URL
-  e não corresponde a nenhuma.
+- `url` compara a URL do mesmo jeito. Uma janela do desktop não tem URL, então
+  nem `{ url: /.*/ }` encontra alguma. Use `title` para encontrar uma janela
+  do desktop.
 - A mesma tela é o mesmo objeto durante o teste inteiro, então `===` compara
   dois resultados.
 
@@ -221,13 +220,15 @@ const settings = await context.waitForScreen(
   continua esperando depois que o gatilho retornou.
 - O tempo limite conta a partir da chamada e inclui o tempo do próprio gatilho.
 - Uma tela que se fecha logo depois de abrir, como um popup de impressão ou de
-  login, é perdida.
+  login, não é detectada.
 - Um gatilho que lança uma exceção falha com o próprio erro.
 - É um passo registrado com o nome `context.waitForScreen`.
 
 Para uma tela que o app abre por conta própria, passe um
 [matcher](#screens) em vez de um gatilho. A chamada resolve com a primeira
-tela aberta que corresponde, incluindo uma que já estava aberta, e espera uma abrir.
+tela aberta que corresponde, incluindo uma que já estava aberta, e espera uma
+abrir. No desktop, um matcher com `url` sempre atinge o tempo limite, mesmo
+que `title` corresponda.
 
 ```ts
 const updates = await context.waitForScreen({ title: 'Updates' });
@@ -237,7 +238,7 @@ const docs = await context.waitForScreen({ url: /\/docs\// });
 | Lança | Quando |
 | --- | --- |
 | `INVALID_ARGUMENT` | O primeiro argumento não é nem uma função nem um matcher com `title` ou `url`, ou uma opção diferente de `timeout`. |
-| `ACTION_FAILED` | Nenhuma tela nova, ou nenhuma que corresponda, abriu a tempo. Para um matcher, a mensagem lista os títulos abertos. |
+| `ACTION_FAILED` | Nenhuma tela nova, ou nenhuma que corresponda, estava aberta a tempo. Para um matcher, a mensagem lista os títulos abertos. |
 
 #### `newScreen`
 
@@ -249,84 +250,130 @@ branco ou em `url`. Ela abre em segundo plano. Chame `app.open()` ou
 const second = await context.newScreen('/settings');
 ```
 
-#### `create`
-
-Cria outro contexto do teste no mesmo alvo: um segundo usuário, com cookies,
-armazenamento e dados do app que são só dele.
-
-```ts
-test('two users', { sessions: ['reviewer'] }, async ({ context }) => {
-  await using reviewer = await context.create({ name: 'reviewer', session: 'reviewer' });
-  await reviewer.screen.navigate('/inbox');
-  await reviewer.screen.getByRole('link', 'Drafts').tap();
-});
-```
-
-| Opção | Tipo | Padrão |
-| --- | --- | --- |
-| `name` | `string` | `context-1`, `context-2`, ... |
-| `session` | `string` | - |
-| `storage` | `Blob` | - |
-| `signal` | `AbortSignal` | - |
-
-- `name` é como o relatório chama o contexto. Tem de 1 a 64 letras ASCII,
-  dígitos, `_`, `.` ou `-`, e é único entre os contextos abertos do teste.
-  Os nomes são comparados sem diferenciar maiúsculas de minúsculas:
-  `Reviewer` e `reviewer` são um só nome, e `default` e `video` são recusados.
-  Sem `name`, `create()` escolhe `context-1`, `context-2` e assim por diante,
-  pulando os nomes já usados neste teste.
-- `session` é uma sessão que um teste de preparação salvou. O teste precisa
-  listá-la na opção [`sessions`](/reference/test#sessions) ou `session` dele,
-  para que o teste de preparação rode antes. Sem `session` nem `storage`, os
-  contextos de navegador e do Electron começam sem login; no mobile, o
-  contexto pega outro dispositivo livre do pool, com os dados do app que esse
-  dispositivo tiver (mobile e Electron não salvam sessões).
-- `storage` restaura um [Blob de armazenamento](/reference/core#storage) da
-  mesma engine e do mesmo app. Passar `storage` e `session` juntos lança
-  `INVALID_ARGUMENT`. Use `signal` para cancelar a abertura e as operações
-  seguintes.
-- Na engine web, o novo contexto é um segundo contexto de navegador no próprio
-  navegador do teste: nenhum segundo navegador é iniciado, e um provedor de
-  navegadores com escopo `'worker'` não reserva nenhum. Um com escopo
-  `'attempt'` reserva um navegador novo para ele, e um que roda o app ao lado
-  de cada navegador, como o [smol](/integrations/smol) com `app`, dá a ele uma
-  cópia própria do app. No Electron, o novo contexto inicia um segundo
-  processo do app, e no mobile usa outro dispositivo livre do pool do alvo.
-  Usa o app do alvo como configurado e não roda nenhum comando de app.
-- Tem `app`, `screen`, `agent`, `storage` e membros da engine próprios, e os
-  mesmos membros de tela que o contexto do teste. O app dele não está aberto:
-  chame `app.open()` ou `screen.navigate()` nele antes.
-- O relatório lista os passos dele sob `name`. Quando o teste grava vídeo, o
-  vídeo do contexto é mantido como `video/<name>.webm`, com as partes seguintes
-  como `video/<name>~part<n>.webm`. Os passos de agente dele têm gravações
-  próprias.
-- Um nome usado de novo depois que o contexto dele fechou mantém os arquivos
-  separados, em `<name>~2`, depois `<name>~3`.
-- Fecha com o teste, ou antes com [`close`](#dispose).
-
-| Lança | Quando |
-| --- | --- |
-| `INVALID_ARGUMENT` | Um `name` que quebra as regras acima ou que um contexto aberto já usa, uma opção desconhecida, ou uma `session` que não é um nome. |
-| `INVALID_CONFIG` | `session` nomeia uma sessão que o teste não lista nem em `sessions` nem em `session`. |
-| `UNSUPPORTED_CAPABILITY` | A engine hospeda só um contexto por teste: desktop, mobile sem outro dispositivo livre no pool ou com um pool reservado, e um alvo web em `connect.reconnectEndpoint`. Também em um hook `beforeAll` ou `afterAll` e em uma sessão de `e2e mcp`, onde nenhum teste fecharia o contexto. |
-
 <a id="dispose" />
 
-#### `close`
+#### `dispose`
 
-Encerra um contexto que `create` criou e cancela as chamadas que ainda rodam
-nele, que falham com `CANCELLED`. Fechá-lo duas vezes não faz nada.
-`await using` o fecha no fim do bloco. Para fechar o app e manter o
-contexto, chame [`app.close()`](/reference/app#close).
+Libera em definitivo um contexto aberto por [`launch`](#launch) e cancela as
+chamadas pendentes nele, que falham com `CANCELLED`. Chamadas repetidas
+retornam a mesma promise. `await using` fecha o contexto no fim do bloco. Para
+fechar o app e manter o contexto, chame
+[`app.close()`](/reference/app#close).
 
 ```ts
-await using reviewer = await context.create({ name: 'reviewer' });
-await reviewer.close(); // or let await using do it
+await using reviewer = await launch({ name: 'reviewer' });
+await reviewer.dispose(); // or let await using do it
 ```
 
 | Lança | Quando |
 | --- | --- |
 | `INVALID_ARGUMENT` | Chamado no próprio contexto do teste, que termina com o teste. |
+
+<a id="create" />
+
+### `launch`
+
+Peça a fixture `launch` para adicionar outro usuário a um teste. O `context`
+do teste é o primeiro usuário. Para abrir uma aba com os mesmos cookies, use
+[`context.newScreen()`](#newscreen).
+
+```ts
+test('two users', { sessions: ['reviewer'] }, async ({ context: author, launch }) => {
+  const reviewer = await launch({ name: 'reviewer', session: 'reviewer' });
+  await author.screen.navigate('/drafts');
+  await reviewer.screen.navigate('/inbox');
+});
+```
+
+Passe o nome de um alvo configurado para controlar outro app no mesmo teste.
+Com [`createTest(config)`](/reference/test#createtest), o TypeScript infere do
+alvo nomeado os métodos do contexto e os `overrides` permitidos.
+
+```ts
+test('approve login', { targets: ['web'] }, async ({ screen, launch }) => {
+  const phone = await launch({ name: 'buyer', target: 'ios' });
+  await screen.navigate('/login');
+  await phone.app.open();
+  await phone.screen.getByRole('button', 'Approve').tap();
+  await expect(screen.getByText('Welcome')).toBeVisible();
+});
+```
+
+| Opção | Tipo | Padrão |
+| --- | --- | --- |
+| `name` | `string` | Obrigatório |
+| `target` | `string` | O alvo do teste |
+| `overrides` | Objeto específico da engine | Padrões da engine |
+| `signal` | `AbortSignal` | - |
+| `session` | `string` | - |
+| `storage` | `Blob` | - |
+
+- Use de 1 a 64 letras ASCII, dígitos, `_`, `.` ou `-` em `name`. Nomes
+  formados só por pontos, `default` e `video` são reservados. Os nomes não
+  diferenciam maiúsculas de minúsculas e são únicos entre todos os alvos em
+  uma tentativa do teste, mesmo depois de [`dispose()`](#dispose). Você só pode
+  tentar novamente com o mesmo nome se a engine falhou antes de abrir a sessão.
+  Uma sessão aberta pode deixar uma gravação mesmo que a preparação do cliente
+  falhe.
+  Mantenha segredos fora dos nomes. O runner recusa um nome que contém um
+  segredo conhecido.
+- No mesmo alvo, os clientes compartilham o runtime da engine. Por padrão, os
+  clientes web locais compartilham um navegador, com cookies e armazenamento
+  separados. Um provedor com `scope: 'attempt'` reserva um navegador por
+  cliente. Um provedor como o [smol](/integrations/smol) com `app` também roda
+  uma cópia do app por navegador. O Electron inicia outro processo do app. O
+  mobile usa outro dispositivo livre e mantém os dados do app nele.
+- Um alvo diferente recebe o próprio runtime. Inclua o tempo de
+  inicialização no tempo limite do teste. A abertura pula os testes de
+  preparação desse alvo e recusa um alvo com `app.command`. Inicie o servidor
+  separadamente para esse alvo.
+- Passe um objeto JSON simples em `overrides` só para este cliente. A
+  [web](/reference/web#per-context-options) aceita `viewport`, `locale`,
+  `timezoneId` e, para um navegador local, `dedicatedProcess`. Em um
+  [alvo mobile local](/reference/mobile#device-option), passe `device` para
+  escolher um dispositivo livre.
+- Use `signal` para cancelar a abertura e as operações seguintes neste cliente.
+- No próprio alvo do teste, `session` restaura uma sessão salva listada na
+  opção [`sessions`](/reference/test#sessions) ou `session` do teste. Como
+  alternativa, passe um [Blob de armazenamento](/reference/core#storage) da
+  mesma engine e do mesmo app como `storage`. Sem nenhuma das duas opções, um
+  contexto de navegador novo começa sem login.
+
+Cada cliente tem `app`, `screen`, `agent`, `storage` e membros da engine
+próprios. Abra o app ou navegue antes de interagir. No `e2e run`, o teste fecha
+todos os clientes dele, mesmo quando atinge o tempo limite. Se o runner se
+desconectar, o worker espera até `cleanupTimeout` pela limpeza dos clientes
+antes de sair. No [MCP](/reference/mcp#running-a-test), `open_session {test}`
+roda o teste com `launch`, e `close_session` fecha os clientes que restarem. O
+`run_code` interativo não tem a fixture `launch`. O [`launch` avulso
+importado](/reference/core#launch) tem o próprio ciclo de vida e não contribui
+para o relatório do teste.
+
+O relatório da CLI identifica os passos de cada cliente com o nome dele.
+Capturas de tela, downloads e gravações manuais ficam em `contexts/<name>/` no
+diretório da tentativa.
+A política de vídeo do teste também vale para o vídeo de cada cliente, salvo
+como `video/<name>.webm`, com as partes seguintes nomeadas
+`video/<name>~part<n>.webm`.
+Quando o nome de um cliente é formado por três ou mais dígitos, o runner insere
+`~` antes do nome do cliente no nome do arquivo. Por exemplo, `001` normalmente
+grava em `video/~001.webm`. Os testes seriais mantêm o prefixo com o ID da
+tentativa.
+Leia os caminhos no relatório, porque o runner escapa nomes como `CON` e pontos
+finais no disco. O replay usa o nome, os dois alvos e as configurações de
+replay da engine, então pular uma abertura mantém as gravações dos outros
+clientes no lugar.
+
+| Lança | Quando |
+| --- | --- |
+| `INVALID_ARGUMENT` | Um nome ausente, inválido ou reutilizado, uma opção desconhecida, `signal`, `storage`, `session` ou `overrides` inválido, ou `session` e `storage` juntos. |
+| `UNKNOWN_TARGET` | Nenhum alvo configurado tem esse nome. |
+| `INVALID_CONFIG` | O teste não listou essa sessão. |
+| `UNSUPPORTED_CAPABILITY` | A engine não consegue abrir outro cliente, o recurso já está reservado, ou um alvo diferente declara `app.command` ou recebe o pedido de restaurar uma sessão salva. |
+| `ENGINE_FAILURE` | Outro cliente ocupa temporariamente o último slot de runtime, ou uma reserva cancelada ainda está sendo liberada. O teste pode tentar novamente, se configurado. |
+| `POLICY_DENIED` | `overrides` contém um `Secret`. |
+| `CANCELLED` | O sinal abortou ou a fase do teste terminou durante a abertura. |
+| `SESSION_MISMATCH`, `SESSION_EXPIRED`, `SESSION_INVALID` | O [Blob de armazenamento](/reference/core#storage) pertence a outro app ou outra engine, expirou ou contém dados inválidos. |
 
 ### Telas
 
@@ -343,6 +390,7 @@ janelas, também estes membros, cada um nas engines
 | [`isActive`](#screen-isactive) | `Promise<boolean>` |
 | [`activate`](#screen-activate) | `Promise<void>` |
 | [`close`](#screen-close) | `Promise<void>` |
+| [`logs`, `errors`](#screen-logs-and-screen-errors) | `LogStream<LogEntry>`, `LogStream<AppError>` |
 | [`url`](#screen-url) | `Promise<string>` |
 | [`waitForURL`](#screen-waitforurl) | `Promise<void>` |
 | [`locator`](#screen-locator) | `Locator` |
@@ -363,9 +411,10 @@ await popup.close();
 
 #### `screen.title`
 
-O título do documento ou da janela. Se o app não está aberto, `title()` falha
-com `APP_NOT_OPEN`. Se o app está aberto mas esta tela fechou, falha com
-`ACTION_FAILED`.
+O título do documento ou da janela. Na web e no Electron, a leitura é feita
+só nesta tela. Um renderer que não responde dentro do tempo limite de ação causa
+`ACTION_FAILED`. Se o app não está aberto, `title()` falha com `APP_NOT_OPEN`.
+Se o app está aberto mas esta tela fechou, falha com `ACTION_FAILED`.
 
 #### `screen.isClosed`
 
@@ -379,7 +428,7 @@ fechou.
 #### `screen.activate`
 
 Torna esta a [tela ativa](#which-screen-a-call-goes-to). O Electron
-também a traz para a frente. Um navegador headed no `@e2e-dev/web` continua
+também traz a janela para a frente. Um navegador headed no `@e2e-dev/web` continua
 mostrando a aba que mostrava, e o desktop deixa a janela onde está. É um passo
 registrado com o nome `screen.activate`.
 
@@ -387,6 +436,31 @@ registrado com o nome `screen.activate`.
 
 Fecha a tela. Fechar uma que já fechou não faz nada. É um passo registrado com
 o nome `screen.close`.
+
+#### `screen.logs` e `screen.errors`
+
+Mensagens do console e erros não capturados desta aba ou janela durante a
+tentativa do teste, da mais antiga para a mais recente. Os dois fluxos têm os
+mesmos métodos `snapshot()`, `watch()` e `subscribe()`, os mesmos limites de
+entradas e a mesma ocultação de segredos que
+[`app.logs`](/reference/app#logs) e [`app.errors`](/reference/app#errors), que
+coletam entradas de todas as telas.
+
+```ts
+const popup = await context.waitForScreen(() => screen.getByRole('link', 'Receipt').tap());
+await expect(popup.getByText('Paid')).toBeVisible();
+expect(await popup.errors.snapshot()).toEqual([]);
+```
+
+- Lê em segundo plano, sem trocar a tela ativa.
+- Mantém as entradas registradas depois que a aba ou janela fecha.
+- Inclui entradas dos iframes e dos workers dedicados da aba. Um service
+  worker roda fora de qualquer aba, então as mensagens de console dele aparecem
+  só em `app.logs`.
+- No Electron, a saída de console do processo principal aparece só em
+  `app.logs`. Workers e frames de outro site não informam logs nem erros.
+- Lança `UNSUPPORTED_CAPABILITY` em engines que não suportam logs ou erros,
+  como a desktop.
 
 #### `screen.url`
 
@@ -460,8 +534,8 @@ await screen.keyboard.up('Shift');
   sobre si mesma, seja qual for a tela ativa.
 - A [gravação de vídeo](/reference/screen#screen-startrecording) segue a tela
   ativa, mesmo quando você a inicia de uma aba em segundo plano.
-- O agente age na tela ativa. Na web, os matchers obsoletos de
-  `expect(browser)` também verificam a aba ativa.
+- O agente age na tela ativa. As asserções verificam a tela que você passa a
+  `expect()`.
 - Quando a primeira tela fecha enquanto outra está aberta, as chamadas de
   `screen` falham com `ACTION_FAILED`. Elas nunca leem outra tela no lugar
   dela. Na web, `app.open()` ou `screen.navigate(url)` abre uma nova
@@ -469,11 +543,13 @@ await screen.keyboard.up('Shift');
 - Um localizador pertence à tela que o criou. Passá-lo a um método de outra
   tela é `INVALID_LOCATOR`. O mesmo vale ao combinar localizadores de telas
   diferentes com `filter({ has })` ou `or()`.
+  Crie os dois localizadores a partir do mesmo objeto de tela. Mesmo quando
+  `context.screen` e a primeira tela listada apontam para a mesma aba, só
+  `context.screen` segue o app entre reinicializações.
 
-Os métodos de aba da web estão obsoletos e serão removidos não antes de 7 de
-junho de 2027.
+Use uma tela para cada aba.
 
-| Obsoleto | Use |
+| Removido | Use |
 | --- | --- |
 | `browser.tabs()` | `context.screens()` |
 | `browser.waitForPopup()` | `context.waitForScreen(trigger)`, depois `activate()` para trocar de aba |
@@ -502,10 +578,11 @@ await agent.act('Pay with the saved card');
 | `reload`, `keyboard.down`, `keyboard.up`, `mouse` em uma tela | sim | sim | - | - |
 | `keyboard.insertText` em uma tela | web | sim | - | - |
 | `forward` em uma tela | sim | - | - | - |
+| `logs`, `errors` em uma tela | sim | sim | - | - |
 | [`keyboard.dismiss`, `keyboard.isShown`](/reference/mobile#screen) em uma tela | - | - | - | sim |
 | `context.storage.get`, `context.storage.set` | sim | - | - | - |
-| `context.create` | sim | sim | - | sim |
-| `context.create({ session })` | sim | - | - | - |
+| [`launch({ name })`](#launch) no mesmo alvo | sim | sim | - | sim |
+| `launch({ name, session })` | sim | - | - | - |
 
 Um traço em geral indica um erro de tipo com o `test` da engine ou com
 [`createTest`](/reference/test#createtest). Algumas chamadas compilam e falham
@@ -513,18 +590,20 @@ em tempo de execução.
 
 - `screen.navigate()` lança `UNSUPPORTED_CAPABILITY` no Electron e no desktop. No desktop, `screen.back()` também.
 - `context.storage.get()` e `context.storage.set()` lançam `UNSUPPORTED_CAPABILITY` no Electron, no desktop e no mobile.
-- `context.create({ session })` falha no Electron e no mobile, onde testes de preparação não conseguem salvar sessões.
-- `context.create()` falha em um alvo web sem um contexto de navegador novo.
-- `close()` falha no próprio contexto do teste.
+- `launch({ name, session })` falha no Electron e no mobile, onde testes de preparação não conseguem salvar sessões.
+- `launch({ name })` falha em um alvo web sem um contexto de navegador novo.
+- `dispose()` falha no próprio contexto do teste.
+- `logs` e `errors` em uma tela lançam `UNSUPPORTED_CAPABILITY` no desktop.
 
 Um alvo mobile tem só uma tela. O Electron e a engine desktop não salvam
 sessões.
 
 ## Tipos
 
-Importe `Context` do `e2e` para a fixture do teste. O runner também o exporta
-como `TestContext`. Para um contexto retornado por
-[`launch()`](/reference/core#context), importe `Context` do `@e2e-dev/core`.
+Importe `Context`, `LaunchFixture` e `TestLaunchOptions` do `e2e` para testes.
+Para um contexto retornado pelo
+[`launch()` avulso](/reference/core#context), importe `Context` do
+`@e2e-dev/core`.
 
 ```ts
 export interface Context<Platform extends string = string, Metadata = object> {
@@ -536,8 +615,7 @@ export interface Context<Platform extends string = string, Metadata = object> {
   readonly agent: Agent;
   readonly screen: Screen;
   readonly storage: ContextStorage;
-  create(options?: ContextOptions): Promise<this>;
-  close(): Promise<void>;
+  dispose(): Promise<void>;
   [Symbol.asyncDispose](): Promise<void>;
 }
 
@@ -547,12 +625,12 @@ export interface ContextStorage {
   clear(): Promise<void>;
 }
 
-export interface ContextOptions {
-  readonly name?: string;
-  readonly storage?: Blob;
-  readonly signal?: AbortSignal;
-  session?: string;
-}
+export type TestLaunchOptions<Overrides extends object = object> = {
+  readonly name: string;
+  readonly target?: string;
+  readonly overrides?: Overrides | undefined;
+  readonly signal?: AbortSignal | undefined;
+} & ({ readonly session?: string; readonly storage?: never } | { readonly storage?: Blob; readonly session?: never });
 
 export interface WindowContext<
   S extends WindowScreen = WindowScreen,
@@ -571,6 +649,8 @@ export interface WindowScreen extends Screen {
   isActive(): Promise<boolean>;
   activate(): Promise<void>;
   close(): Promise<void>;
+  readonly logs: LogStream<LogEntry>;
+  readonly errors: LogStream<AppError>;
 }
 
 export interface ScreenMatcher {
@@ -582,9 +662,11 @@ export interface ScreenMatcher {
 O `@e2e-dev/web` exporta `WebContext` e `WebScreen`, e o `@e2e-dev/electron`
 exporta `ElectronContext` e `ElectronScreen`. O `@e2e-dev/desktop` exporta
 `DesktopContext`. O `@e2e-dev/mobile` exporta `MobileContext`, `MobileScreen` e
-`MobileKeyboard`. Cada tipo de contexto estende `Context` com o rótulo de
-plataforma, o `metadata` e os membros da engine. Por exemplo, `WebContext`
-adiciona `WebContextMembers`.
+`MobileKeyboard`. Esses tipos estendem `ContextBase` com a plataforma, os
+metadados e os membros da engine. O runner adiciona `name` e `target` a cada
+contexto. Para o tipo da fixture do teste, use `WebFixtures['context']` do
+`@e2e-dev/web` ou o tipo de fixture correspondente da entrada principal do
+pacote da sua engine.
 
 ## Relacionados
 

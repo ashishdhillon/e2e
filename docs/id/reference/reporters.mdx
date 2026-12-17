@@ -1,0 +1,1102 @@
+---
+title: Reporter
+description: "Referensi reporter e2e, termasuk reporter bawaan, peristiwa run yang diterima reporter khusus, dan cara menerbitkan hasil tes."
+"og:image": "https://e2e.com/docs/images/og/reference/reporters.png?v=6f74d2a2a5"
+"twitter:image": "https://e2e.com/docs/images/og/reference/reporters.png?v=6f74d2a2a5"
+---
+
+Reporter menerima peristiwa run saat terjadi dan hasil akhir run setelah
+laporannya ditulis. `reporters` di `e2e.config.ts` mencantumkan reporter
+bawaan berdasarkan ID beserta objek reporter.
+
+```ts title="e2e.config.ts"
+import type { E2EConfig } from 'e2e';
+import { web } from '@e2e-dev/web';
+import { github } from '@e2e-dev/github';
+
+export default {
+  targets: [{ engine: web(), app: { url: 'http://localhost:3000' } }],
+  reporters: ['list', 'junit', github()],
+} satisfies E2EConfig;
+```
+
+Untuk memberikan opsi kepada reporter bawaan, panggil factory-nya dari
+`e2e/reporters` sebagai pengganti ID: `junit({ outputFile: 'reports/junit.xml' })`.
+ID adalah factory yang dipanggil tanpa opsi.
+
+Reporter bawaan hanya menggunakan kontrak [`Reporter`](#custom-reporters),
+sehingga reporter buatan Anda dapat melakukan semua hal yang sama.
+
+## Referensi
+
+### Reporter bawaan
+
+| Reporter | Deskripsi |
+| --- | --- |
+| [`list`](#list) | Progres terminal dan ringkasan run |
+| [`dot`](#dot) | Progres ringkas dan ringkasan run |
+| [`line`](#line) | Satu baris progres dan ringkasan run |
+| [`json`](#json) | Dokumen laporan ke stdout |
+| [`junit`](#junit) | Menulis `<output>/junit.xml` |
+| [`markdown`](#markdown) | Menulis `<output>/summary.md` |
+| [`ctrf`](#ctrf) | Menulis `<output>/ctrf.json` |
+| [`github()`](#github) | Komentar pull request dan ringkasan job |
+| [`htmlReporter()`](#htmlreporter) | Menulis `<output>/report.html` |
+
+| Error | Kondisi |
+| --- | --- |
+| `INVALID_CONFIG` | `reporters` bukan array. |
+| `INVALID_CONFIG` | ID selain `list`, `dot`, `line`, `json`, `junit`, `markdown`, atau `ctrf`. |
+| `INVALID_CONFIG` | Factory belum dipanggil, misalnya `junit` alih-alih `junit()`. |
+| `INVALID_CONFIG` | Entri bukan ID maupun objek yang memiliki `name` dan minimal satu hook. |
+| `INVALID_CONFIG` | Lebih dari satu reporter [interaktif](#interactive), misalnya `list` dan `dot`. |
+| `INVALID_CONFIG` | `list`, `dot`, atau `line` diberi `stream: 'stdout'` bersama `json`. |
+
+#### `list`
+
+Menampilkan progres terminal, kegagalan, dan ringkasan run.
+
+```ts
+reporters: ['list'], // default
+```
+
+- `list({ stream })` menentukan stream terminal yang digunakan untuk
+  mencetak, yaitu `'stdout'` atau `'stderr'`. Jika tidak ditentukan, `list`
+  mencetak ke stdout, atau ke stderr jika digunakan bersama `json`.
+- Reporter ini [interaktif](#interactive). Reporter menampilkan peristiwa yang
+  sama dengan yang diterima [`onEvent`](#onevent), beserta keluaran kode Anda
+  ([keluaran](#output)) dan tes yang menunggu di [pause](#pauses).
+- Pada TTY, tampilan langsung menunjukkan tes yang sedang berjalan. Jika
+  stdout bukan terminal (dialihkan, di-pipe, atau kebanyakan CI), setiap tes
+  dicetak setelah selesai.
+- [`onSummary`](#onsummary)-nya mencetak baris ringkasan dari semua reporter di
+  bawah ringkasan `list`.
+- Bagian `Failed Tests` menampilkan error setiap kegagalan, baris yang gagal,
+  kecocokan di sekitar locator yang gagal, log aplikasi, dan halaman trace.
+  Bagian ini mengutip 3 error pertama aplikasi (error console, pengecualian
+  yang tidak ditangani, permintaan gagal, respons 5xx), yang disamarkan seperti
+  [halaman trace](/reference/config#what-a-trace-page-holds).
+- Keluaran diakhiri baris `Failed` untuk setiap tes gagal: file dan barisnya,
+  baris pertama pesan error, serta halaman trace jika ditulis.
+
+#### `dot`
+
+Mencetak satu karakter setiap kali tes terpilih selesai.
+
+```ts
+reporters: ['dot'],
+```
+
+| Passed | Flaky | Failed | Timed out | Interrupted | Skipped |
+| --- | --- | --- | --- | --- | --- |
+| `.` | `~` | `F` | `T` | `I` | `-` |
+
+Baris membungkus setelah 80 tanda. Warna mengikuti pengaturan terminal;
+`NO_COLOR` menonaktifkannya. Header run, detail dan lokasi kegagalan,
+ringkasan, serta prompt langkah menggunakan format yang sama dengan `list`.
+
+Reporter ini mencetak ke stdout, atau ke stderr jika digunakan bersama `json`;
+`dot({ stream: 'stderr' })` memindahkannya. Setiap tes mendapat satu tanda
+untuk hasil akhirnya setelah percobaan ulang.
+
+#### `line`
+
+Menampilkan progres pada satu baris dan mencetak setiap kegagalan saat terjadi.
+
+```ts
+reporters: ['line'],
+```
+
+```text
+[3/12] |web| tests/cart.e2e.ts > adds an item (running)
+```
+
+- Pada TTY, baris tersebut menyebutkan tes yang terakhir dimulai atau selesai.
+  Jika stdout bukan terminal (dialirkan melalui pipe, dialihkan, atau pada
+  sebagian besar CI), setiap tes mencetak barisnya saat selesai.
+- `[3/12]` menghitung tes terpilih yang sudah memiliki hasil akhir setelah
+  percobaan ulang. Jumlah totalnya adalah `?` jika run berhenti sebelum jumlah
+  tes diketahui. Baris tersebut tidak menyebutkan langkah.
+- Tes yang gagal atau kehabisan waktu langsung mencetak detail kegagalannya,
+  bukan di bagian `Failed Tests` pada akhir run. Baris ini tidak menyebutkan
+  halaman trace, yang baru ditulis saat run berakhir; baris `Failed` penutup
+  akan menyebutkannya.
+- Header run, ringkasan, dan prompt langkah menggunakan format yang sama
+  dengan `list`, begitu pula keluaran yang dicetak oleh kode Anda.
+
+Reporter ini mencetak ke stdout, atau ke stderr jika digunakan bersama `json`;
+`line({ stream: 'stderr' })` memindahkannya.
+
+#### `json`
+
+Mencetak dokumen laporan ke stdout.
+
+```ts
+reporters: ['json'],
+```
+
+Reporter ini tidak [interaktif](#interactive). Jika tidak digunakan bersama
+`list`, `dot`, atau `line`, keluaran kode Anda dicetak ke stderr.
+[`report.json`](#report-json) mencantumkan kolom yang dibaca oleh skrip.
+
+#### `junit`
+
+Menulis `junit.xml` di samping laporan.
+
+```ts
+reporters: ['list', 'junit'],
+```
+
+- `junit({ outputFile: 'reports/junit.xml' })` dari `e2e/reporters` menulis
+  file di lokasi lain, menggunakan path dari root proyek. Nilai default:
+  `junit.xml` di [direktori output](/reference/config#output).
+- [`reportFiles`](#reportfiles)-nya merender `run.report` sebagai satu file
+  dengan baris `JUnit`. Tidak ada file yang ditulis jika laporan tidak ditulis.
+- Jika tes yang gagal, kehabisan waktu, hanya lulus setelah percobaan ulang,
+  atau gagal sesuai harapan dengan [`test.fail`](/reference/test#fail)
+  merekam screenshot kegagalan, `<testcase>`-nya menautkan screenshot itu
+  sebagai `<system-out>[[ATTACHMENT|<path>]]</system-out>`. GitLab CI
+  menampilkannya di laporan tes pipeline. Path relatif terhadap
+  `$CI_PROJECT_DIR`, atau terhadap root proyek jika variabel itu tidak diatur;
+  screenshot di luarnya tidak mendapat tautan.
+
+#### `markdown`
+
+Menulis `summary.md` di samping laporan.
+
+```ts
+reporters: ['list', 'markdown'],
+```
+
+Reporter ini melakukan hal yang sama seperti `junit` untuk `summary.md` melalui
+[`renderMarkdownReport`](#rendermarkdownreport), dan menggunakan `outputFile`
+yang sama: `markdown({ outputFile: 'reports/summary.md' })`. Untuk setiap
+kegagalan, reporter ini menyertakan 3 error pertama aplikasi seperti
+[`list`](#list).
+
+<a id="rendermarkdownreport" />
+
+##### `renderMarkdownReport`
+
+Merender laporan sebagai halaman Markdown yang ditulis reporter `markdown`,
+sehingga reporter Anda dapat memublikasikan halaman yang sama di tempat lain.
+
+```ts
+import { renderMarkdownReport, type Reporter } from 'e2e';
+
+const reporter: Reporter = {
+  name: 'wiki',
+  async onRunFinished(run) {
+    const page = renderMarkdownReport(run.report, { traces: run.traces });
+    await fetch('https://wiki.example.test/runs', { method: 'POST', body: page });
+  },
+};
+```
+
+- `traces` menautkan setiap blok ke halaman trace berdasarkan ID hasil.
+- [`@e2e-dev/github`](/github) adalah reporter tersebut untuk GitHub Actions.
+
+#### `ctrf`
+
+Menulis `ctrf.json` di samping laporan, dalam
+[Common Test Report Format](https://ctrf.io) 0.3.0.
+
+```ts
+reporters: ['list', 'ctrf'],
+```
+
+- Reporter ini menggunakan `outputFile` yang sama dengan `junit`:
+  `ctrf({ outputFile: 'reports/ctrf.json' })`. Tidak ada file yang ditulis
+  jika laporan tidak ditulis. Jadi, run yang berhenti sebelum menjalankan
+  tes akan membiarkan `ctrf.json` sebelumnya tetap ada, seperti halnya
+  `junit.xml`.
+- Satu tes CTRF untuk setiap `<testcase>` di `junit.xml`, tanpa suite `run`.
+  `name`-nya diawali nama file tes, sedangkan `testId` adalah ID hasil yang
+  sama di setiap run. `name` menggabungkan file dan judul dengan ` > `,
+  sehingga judul yang berisi ` > ` dapat terbaca sama dengan judul tes lain;
+  `testId` selalu membedakannya.
+- `filePath` dan `line` menunjuk lokasi deklarasi tes, termasuk di modul yang
+  diimpor oleh file tes jika tes dideklarasikan di sana. `suite` diawali nama
+  file tes, sedangkan `summary.suites` menghitung jumlah file tes.
+- Satu tes mewakili satu percobaan: percobaan terakhir yang mencapai putusan.
+  Percobaan sebelumnya dicantumkan di `retryAttempts`, sedangkan percobaan
+  ulang yang dihentikan oleh run setelahnya hanya dihitung di `extra`. Tes
+  yang gagal lalu lulus memiliki `flaky: true`.
+- Dalam [grup serial](/reference/test#serial), tes dijalankan lagi saat grup
+  diulang, sehingga `retries` tetap terisi meskipun tes selalu lulus. Tool
+  yang mengartikan `retries` sebagai flakiness akan menghitungnya sebagai
+  flaky, sementara `flaky` tetap tidak diatur. Tes yang dilewati saat
+  percobaan ulang mewakili percobaan yang dilewati itu: tanpa waktu atau
+  lampiran, dan percobaan yang dijalankan tercantum di `retryAttempts`-nya.
+  Tool yang menghitung `retries + 1` jumlah run juga menghitung percobaan
+  yang dilewati.
+- `status` memakai nilai CTRF: `passed`, `failed`, `skipped`, atau `other`.
+  `rawStatus` mempertahankan nilai e2e: `timed-out` menjadi `failed`, dan
+  `interrupted` menjadi `other`.
+- Error run, misalnya kegagalan `afterAll`, masuk ke `results.errors` dan
+  tidak pernah dihitung sebagai tes. Tool yang hanya menghitung tes gagal
+  akan menganggap run tersebut berhasil, jadi
+  [jadikan exit code sebagai syarat job](/ci#gate-pull-requests).
+- Lampiran menautkan screenshot, video, dan log, seperti layar saat terjadi
+  kegagalan, menggunakan URL yang di-host, lalu referensi `http(s)` dari
+  penyimpanan artefak, lalu path dari root proyek (`$CI_PROJECT_DIR` jika
+  diatur). File di luar root dan semua unduhan tidak disertakan. Tes dalam
+  grup serial hanya mencantumkan filenya sendiri beserta file milik grup yang
+  tidak dimiliki satu tes tertentu, misalnya videonya. Video context yang
+  dibuat tes dengan `launch({ name })` dihitung sebagai milik grup. File dari
+  percobaan ulang yang dihentikan, atau dari percobaan grup yang tidak
+  menjalankan tes, hanya ada di `report.json`.
+- Setiap teks yang disalin dari laporan kembali melewati penyamaran secret
+  milik run. Tautan yang akan berubah akibat penyamaran tidak disertakan.
+- Data yang tidak memiliki kolom di CTRF, seperti status e2e setiap langkah
+  serta token model dan biaya run, disimpan di bawah kunci `e2e-inc.e2e`
+  pada setiap `extra`.
+
+#### `github()`
+
+`@e2e-dev/github` mengirimkan run sebagai satu komentar pull request dari
+GitHub Actions, memperbaruinya saat percobaan ulang, dan menulis teks yang
+sama ke ringkasan job.
+
+```ts
+import { github } from '@e2e-dev/github';
+
+const reporter = github({ key: 'chromium' });
+```
+
+- `key` membedakan komentar satu job dari job lain saat workflow, job, dan
+  proyeknya sama, seperti dalam matriks. Tanpa nilai ini, salinan job dalam
+  matriks berbagi komentar dan komentar dari job yang selesai terakhir akan
+  digunakan. Jangan gunakan ID run: percobaan ulang harus menemukan komentar
+  lama. Kunci ini juga menjadi nama di judul komentar, misalnya
+  `e2e chromium: 77 passed`.
+- Token, event, dan repositori dibaca saat run selesai, bukan saat konfigurasi
+  dimuat.
+- Dengan `--last-failed`, percobaan ulang digabungkan ke [`lastRun`](#onrunfinished)
+  agar semua run ditampilkan dalam satu komentar.
+- Pengaturan dan izin tersedia di [Pull request comments](/github).
+
+#### `htmlReporter()`
+
+`@e2e-dev/html-reporter` menulis run sebagai satu halaman yang dibuka di
+browser: daftar tes per file dengan tab status dan kotak pencarian, serta
+percobaan, error, langkah, screenshot, dan video untuk setiap tes. Lihat
+[HTML report](/html-report) untuk pengaturan dan screenshot.
+
+```ts
+import { htmlReporter } from '@e2e-dev/html-reporter';
+
+const reporter = htmlReporter({ media: 'embed' });
+```
+
+- [`reportFiles`](#reportfiles)-nya menulis `report.html` di samping laporan,
+  dengan dokumen laporan disematkan. Halaman dapat dibuka langsung dari disk
+  tanpa server, atau dengan [`npx e2e report`](/reference/cli#e2e-report).
+- Run yang tidak menulis laporan juga tidak menulis halaman, sehingga halaman
+  dari run sebelumnya tetap ada, seperti `junit.xml`. Lihat
+  [Output](/reference/cli#output).
+- `media` menentukan cara menangani screenshot, video, dan unduhan:
+
+  | `media` | Halaman | Cara membagikannya |
+  |---|---|---|
+  | `'link'` (default) | menautkannya dari `<output>/results/` dengan path relatif | simpan seluruh direktori output sebagai satu artefak CI |
+  | `'embed'` | menyematkannya sehingga satu file memuat seluruh laporan | kirim file tersebut; video perangkat dapat berukuran puluhan megabita per menit |
+  | `'none'` | tidak menyertakannya dan hanya menampilkan teks | kirim file tersebut |
+
+  Tautan unduhan menyimpan file alih-alih membukanya. Unduhan yang tidak dapat
+  diperiksa runner untuk mencari secret, seperti PDF atau file zip, tidak
+  disertakan dalam halaman sematan. Video yang disimpan layanan browser atau
+  perangkat ter-host tetap berupa tautan.
+- `outputFile` menempatkan halaman di lokasi lain, menggunakan path dari root
+  proyek. Saat dijalankan dari root proyek, berikan path tersebut ke
+  `e2e report <path>`.
+- Halaman hanya menampilkan run yang menulisnya: setelah `--last-failed`, tes
+  dari percobaan ulang tanpa kegagalan yang dibawa dari run sebelumnya; dan
+  pada `e2e explore`, hasil eksplorasi tanpa temuannya.
+- Run yang memilih lebih dari satu target menampilkan tab target. URL
+  menyimpan pilihan tersebut sehingga tampilan yang difilter tetap berfungsi
+  saat dibagikan sebagai tautan.
+- Jika file tes berada di dalam proyek, halaman menyertakan beberapa baris
+  kode di sekitar setiap langkah agar ikut terlihat dalam laporan yang
+  dibagikan.
+- **copy prompt** pada error percobaan yang gagal menyalin detail kegagalan
+  untuk coding agent: error, langkah-langkah, tindakan langkah yang gagal,
+  serta path dari halaman trace, pohon layar, screenshot, dan video yang ada,
+  relatif terhadap root proyek.
+
+### Reporter khusus
+
+Objek reporter memiliki `name` dan minimal satu hook. Setiap hook dijalankan
+pada semua reporter yang memilikinya. Gunakan `onEvent` untuk progres
+langsung, `reportFiles` untuk file di samping laporan, dan `onRunFinished`
+untuk mengirim laporan akhir ke suatu tempat.
+
+```ts title="e2e.config.ts"
+import type { E2EConfig, Reporter } from 'e2e';
+import { web } from '@e2e-dev/web';
+
+const upload: Reporter = {
+  name: 'upload',
+  async onRunFinished(run) {
+    const response = await fetch('https://example.test/runs', {
+      method: 'POST',
+      body: JSON.stringify(run.report),
+    });
+    const { url } = (await response.json()) as { url: string };
+    return [{ label: 'Results', text: url }];
+  },
+};
+
+export default {
+  targets: [{ engine: web(), app: { url: 'localhost:3000' } }],
+  reporters: ['list', upload],
+} satisfies E2EConfig;
+```
+
+| Anggota | Tipe |
+| --- | --- |
+| [`name`](#name) | `string` |
+| [`interactive`](#interactive) | `boolean` |
+| [`onEvent`](#onevent) | `(event: RunEvent) => void` |
+| [`reportFiles`](#reportfiles) | `(run, signal) => ReportFile[]` |
+| [`onRunFinished`](#onrunfinished) | `(run, signal) => Promise<…>` |
+| [`onSummary`](#onsummary) | `(rows, run) => void` |
+
+```ts
+interface Reporter {
+  readonly name: string;
+  readonly interactive?: boolean;
+  onEvent?(event: RunEvent): void;
+  reportFiles?(run: FinishedRun, signal: AbortSignal): readonly ReportFile[] | Promise<readonly ReportFile[]>;
+  onRunFinished?(run: FinishedRun, signal: AbortSignal): Promise<ReporterSummary | void>;
+  onSummary?(rows: ReporterSummary, run: FinishedRun): void;
+}
+```
+
+Langkah yang di-cache menampilkan `cache.recordedBy: { provider, model }` di
+`report.json` dan halaman trace jika rekamannya memiliki informasi itu.
+Rekaman lama tidak menyertakannya. Konsol mencetak
+`replayed · recorded with provider/model` hanya jika identitas tersebut
+berbeda dari model yang dikonfigurasi. Pesan ini tidak ditampilkan pada run
+multi-agent dan pada agent yang modelnya dipatok tetapi tidak tercantum di
+header run.
+
+#### `name`
+
+Label reporter dalam diagnostik. Wajib diisi dan tidak boleh kosong. Namanya
+boleh sama dengan reporter bawaan: reporter bernama `json` tetap merupakan
+reporter Anda dan tidak akan digantikan oleh `--reporter`.
+
+```ts
+name: 'upload',
+```
+
+#### `interactive`
+
+Atur nilai ini jika reporter menampilkan run kepada pengguna di terminal,
+seperti yang dilakukan [`list`](#list), [`dot`](#dot), dan [`line`](#line).
+Runner tidak akan
+mencetak [output](#output), error run, atau [pause](#pauses) sendiri.
+
+```ts
+interactive: true, // default: false
+```
+
+- Tangani [event](#events) `output`, `run-error`, `paused`, dan `resumed`.
+  Run yang berhenti lebih awal, misalnya karena `NO_TESTS`, hanya mencetak
+  keluaran reporter.
+- Hook reporter menulis langsung ke `process.stdout` atau `process.stderr`.
+  Runner tidak menyamarkan keluaran itu, jadi cetak hanya informasi yang ada
+  pada event dan laporan karena keduanya sudah disamarkan.
+- Jika digunakan bersama `json`, keluaran yang ditulis ke stdout akan dicetak
+  ke stderr.
+- Tanpa reporter interaktif, runner mencetak output, error run, dan jeda ke
+  stderr. Runner tidak pernah menulis ke stdout, sehingga stdout hanya berisi
+  keluaran reporter yang diarahkan ke sana, seperti laporan `json`.
+- Keluaran reporter lain di luar [`onSummary`](#onsummary) dihitung sebagai
+  keluaran kode Anda: disamarkan dan ditampilkan seperti keluaran lainnya.
+- Jika `onEvent` reporter interaktif melempar error atau menolak promise,
+  runner akan mencetak error itu untuk sisa run.
+- Ctrl-C kedua tidak menghentikan `onRunFinished`-nya: keluarannya bersifat
+  lokal.
+- Maksimal satu reporter boleh bersifat interaktif.
+- Run yang disematkan melalui [`e2e/runner`](/reference/runner) melewati
+  semua reporter interaktif, dan keluaran kode Anda tetap di stream-nya
+  sendiri.
+
+#### `onEvent`
+
+Menerima setiap event run dalam bentuk JSON biasa saat event tersebut terjadi.
+
+```ts
+onEvent(event) {
+  switch (event.type) {
+    case 'test-finished':
+      console.log(event.result.test.title, event.result.status);
+      break;
+    default:
+  }
+},
+```
+
+Daftarnya tersedia di bagian [Events](#events).
+
+<Note>
+`onEvent` adalah satu-satunya hook langsung. Hook ini tidak boleh memblokir
+atau melempar error. Lakukan pekerjaan lambat di `onRunFinished`. Jika hook
+melempar error, reporter dinonaktifkan untuk sisa run dan satu baris di stderr
+menyebutkan nama reporter, jenis event, serta error yang terjadi. Hasil run tidak berubah.
+</Note>
+
+#### `reportFiles`
+
+Mengembalikan file yang akan ditulis untuk run yang selesai. Runner menulis
+setiap file secara atomik dan membuat direktori yang diperlukan.
+
+```ts
+reportFiles: (run) => [{ path: 'reports/status.txt', content: run.report.run.status, label: 'Status' }],
+```
+
+```ts
+interface ReportFile {
+  readonly path: string;    // absolute, or from the project root
+  readonly content: string;
+  readonly label?: string;  // the summary row's label; its text is the path
+  readonly note?: string;   // printed after the path, such as `(one file, 2.1 MB)`
+}
+```
+
+- Hook ini memiliki batas waktu satu menit dan `signal` yang sama dengan
+  `onRunFinished`. Setelah Ctrl-C kedua, waktunya tersisa 5 detik.
+- File yang menggunakan path `report.json`, file yang tidak dapat ditulis,
+  atau nilai balik yang bukan daftar file akan menghasilkan satu baris pesan
+  di stderr.
+
+#### `onRunFinished`
+
+Dijalankan sekali setelah laporan dan semua file laporan ditulis serta
+ringkasan terminal dicetak. Hook ini menerima run yang sudah selesai dan
+`AbortSignal`.
+
+```ts
+async onRunFinished(run, signal) {
+  await fetch('https://example.test/runs', { method: 'POST', body: JSON.stringify(run.report), signal });
+  return [{ label: 'Results', text: 'https://example.test/runs/0192c' }];
+},
+```
+
+```ts
+interface FinishedRun {
+  readonly report: Report;                 // the report-1 document, as written
+  readonly status: RunStatus;              // report.run.status
+  readonly exitCode: RunExitCode;
+  readonly projectRoot: string;            // what the terminal shows paths relative to
+  readonly reportPath: string | undefined; // absent when the run stopped before its tests or the write failed
+  readonly outputDir: string;              // the output directory, .e2e by default
+  readonly artifactsRoot: string;          // what the report's artifact paths are relative to
+  readonly aiTracePath: string | undefined;
+  readonly traces: ReadonlyMap<string, string>;      // result id -> its trace page, from the project root
+  readonly lastRun?: Report;               // with --last-failed, the runs before this one, folded into one
+  redact(text: string): string;            // masks the config's fixed secret values (not provider-resolved ones) in text from outside the report
+}
+
+type ReporterSummary = readonly { label: string; text: string }[];
+```
+
+- Semua reporter berjalan bersamaan dengan batas waktu masing-masing satu
+  menit.
+- Timeout, pengecualian, atau nilai balik yang tidak valid dilaporkan di
+  stderr. Status, exit code, dan laporan run tidak berubah.
+- Satu kali Ctrl-C tetap memberi waktu kepada reporter untuk selesai. Ctrl-C
+  kedua menyisakan 5 detik, cukup untuk melaporkan bagaimana run berakhir.
+  Reporter [interaktif](#interactive) tidak dipotong.
+- `signal` dibatalkan saat batas waktu habis, atau 5 detik setelah run
+  dihentikan secara paksa.
+- Runner menulis halaman trace, `results/<test>/trace.md`, sebelum memanggil
+  `onRunFinished`.
+
+<Note>
+Teruskan `signal` ke setiap request dan timer. CLI keluar tanpa menunggu
+reporter yang ditinggalkannya, sehingga pekerjaannya terputus. Jika memakai
+[`e2e/runner`](/reference/runner), pekerjaan tersebut membuat proses Anda
+tetap berjalan.
+</Note>
+
+##### Baris ringkasan
+
+Baris yang dikembalikan reporter dan baris dari file laporan berlabelnya
+diteruskan ke setiap [`onSummary`](#onsummary). `list`, `dot`, dan `line`
+mencetaknya di bawah ringkasan dengan tata letak yang sama seperti barisnya
+sendiri. Reporter `json` tidak menyertakannya.
+
+```
+   Test Files  2 passed (2)
+        Tests  6 passed (6)
+     Start at  14:02:11
+     Duration  8.41s
+
+        JUnit  .e2e/junit.xml
+      Results  https://example.test/runs/0192c…
+```
+
+##### Artefak
+
+- Path artefak dalam laporan menggunakan format POSIX dan relatif terhadap
+  `artifactsRoot`.
+- `path`, `size`, dan `sha256` bersifat opsional. Artefak yang filenya tidak
+  pernah muncul atau ditahan oleh penyamaran dicatat tanpa kolom tersebut dan
+  memiliki `redaction: 'incomplete'`. Periksa `path` sebelum membaca file.
+- Video yang disimpan layanan ter-host memiliki `url` `http(s)` sebagai
+  pengganti `path`.
+
+##### Percobaan ulang dengan `--last-failed`
+
+- Laporan percobaan ulang mencatat tes yang tidak dijalankannya sebagai tidak
+  terpilih. Reporter yang memperbarui satu lokasi, seperti `@e2e-dev/github`
+  memperbarui komentar pull request, menggabungkan percobaan ulang ke
+  `lastRun` dengan `foldLastRun(run.report, run.lastRun)` agar semua run
+  ditampilkan sebagai satu laporan.
+- `lastRun` berisi run-run sebelumnya yang sudah digabungkan. Dengan begitu,
+  percobaan ulang kedua tetap melihat tes yang lulus pada run pertama. Runner
+  menulis gabungan yang sama, termasuk run ini, ke `report-with-reruns.json`
+  di samping laporan.
+- Tes yang seharusnya dijalankan ulang tetapi dilewati filter lain tercantum
+  di `run.carried` pada percobaan ulang. Isinya adalah hasil terakhir tes,
+  grup serial tempat percobaan-percobaannya berada, dan kegagalan
+  `beforeAll` atau `afterAll` yang cakupannya mencakup tes itu, dari run
+  sebelumnya yang melaporkannya.
+- Laporan gabungan menampilkan hasil yang dibawa tersebut sebagai pengganti
+  hasil tidak terpilih dan menghitung kegagalan atau error hook yang dibawa
+  sebagai bagian dari hasil akhir.
+- Artefak yang dirujuk kedua laporan tersedia di disk di bawah `artifactsRoot`.
+
+<a id="merged-shard-reports" />
+##### Laporan gabungan shard
+
+- Laporan dari [`e2e merge-reports`](/reference/cli#e2e-merge-reports) tidak
+  memiliki `run.shard`. `run.merge`-nya memuat `shardDurationMs`, jumlah
+  durasi shard sumber, dan `shards` dalam urutan indeks menaik. Setiap entri
+  berisi `index`, `id`, `status`, `exitCode`, dan `configDigest` shard sumber,
+  serta `ci`, `changes`, `filters`, dan [`systemLoad`](#system-load) jika shard
+  tersebut memilikinya.
+  `run.ci` milik laporan gabungan adalah run CI dari job yang menjalankan
+  `e2e merge-reports`, dan tidak ada jika job itu berjalan di luar CI.
+- Percobaan mencantumkan indeks sumber `shard`-nya. Hasil tes mencantumkan
+  `shard` jika dimiliki satu shard. Untuk setup bersama, baca indeks pada
+  setiap percobaan. Percobaan ulang `--last-failed` yang digabung ke laporan
+  hasil merge tetap menyertakan `run.merge`.
+
+<a id="test-filters" />
+##### Filter tes
+
+- Tes yang dilewati oleh [filter tes](/filters) menjadi hasil tidak terpilih
+  dengan `skip.cause` bernilai `filtered` dan `skip.filter` berisi nama filter.
+- `run.filters` berisi satu catatan untuk setiap filter yang dipanggil,
+  sesuai urutan: `name`, `candidates`, `excluded` (tes yang dikeluarkan
+  setelah grup serial mengambil kembali anggotanya), `note` (dipotong hingga
+  1024 karakter; untuk filter yang gagal atau timeout, berisi peringatan
+  penyebabnya), dan `outcome` jika tidak ada tes yang dikeluarkan: `failed`
+  jika filter melempar error atau mengembalikan hasil tidak valid, dan
+  `timed-out` jika berjalan lebih dari 5 menit. Filter tanpa tes tidak
+  dipanggil dan tidak memiliki catatan.
+- Setelah filter membuat keputusan, `run.changes` berisi perubahan yang
+  dinilai dalam bentuk jumlah: `base` (merge base), `files`, dan `skipped`
+  (alasan tidak ada filter yang berjalan, misalnya `no files changed since
+  abc1234`). Data ini tersedia jika filter dikonfigurasi dan run menggunakan
+  `--changed-since`, kecuali pada `e2e explore`, percobaan ulang `--watch`,
+  dan saat run berakhir sebelum filter mengambil keputusan. Pada
+  `--last-failed` atau jika tidak ada tes untuk dinilai, hanya `skipped` yang
+  dicantumkan.
+- Kegagalan saat filter mengambil keputusan, misalnya `INVALID_CHANGED_SINCE`
+  untuk referensi yang tidak menunjuk commit, tercantum di `run.errors`
+  dengan `phase` bernilai `filter`. Nilai `changedSince` yang salah format
+  memiliki `phase` bernilai `config`.
+
+#### `onSummary`
+
+Menerima baris ringkasan dari semua reporter: reporter bawaan terlebih dahulu,
+lalu reporter lain sesuai urutan di `reporters`, berupa baris setiap file
+laporan berlabel, lalu nilai yang dikembalikan `onRunFinished`-nya. Argumen
+kedua adalah [run yang sudah selesai](#onrunfinished).
+
+```ts
+onSummary(rows) {
+  for (const row of rows) console.log(`${row.label}: ${row.text}`);
+},
+```
+
+Hook ini berjalan terakhir, setelah semua `onRunFinished` selesai atau
+menyerah, termasuk setelah Ctrl-C kedua.
+
+Cetak keluaran di sini. Kecuali reporter tersebut
+[interaktif](#interactive), keluaran `onSummary` disamarkan. Keluaran
+dikirim ke stream tempat ia ditulis, termasuk stdout, sehingga reporter dapat
+mencetak dokumennya sendiri di sana. Jika digunakan bersama `json`, stdout
+hanya berisi laporan JSON; keluaran reporter lain yang ditulis ke stdout
+dicetak ke stderr.
+
+## Peristiwa
+
+`onEvent` menerima salah satu informasi berikut. Setiap event juga memiliki
+nomor urut `seq` dan stempel waktu ISO `at`.
+
+```ts
+type RunEventFact =
+  | { type: 'run-started'; runId; projectId; projectRoot; artifactsRoot; runner; environment; git?; ci?; shard?; targets; agents?; model?; judge?; stepping? }
+  | { type: 'plan'; total; files: { file; target; tests }[] } // deprecated
+  | { type: 'collected'; total; files: { file; target; tests }[]; repeatEach; tests: CollectedTestInfo[] }
+  | { type: 'notice'; target; message }
+  | { type: 'output'; target?; pair?; stream: 'stdout' | 'stderr'; text }
+  | { type: 'setup'; step: SetupStep; state: 'started' }
+  | { type: 'setup'; step: SetupStep; state: 'finished'; durationMs; outcome?: 'reused' | 'failed' | 'timed-out' }
+  | { type: 'run-hold'; heldMs: number; heldSince: number | null }
+  | { type: 'test-started'; testId; agent; repeat; title; file; serialId; target }
+  | { type: 'step'; testId; agent; repeat; target; progress: StepProgress }
+  | { type: 'paused'; testId; agent; repeat; target; titlePath; reason: 'step' | 'pause'; attachId; steps: PausedStep[]; keys: { key; does }[] }
+  | { type: 'resumed'; testId; agent; repeat; target }
+  | { type: 'attempt-started'; testId; agent; repeat; target; index }
+  | { type: 'attempt-finished'; testId; agent; repeat; target; attempt: { id; index; status; startedAt; durationMs; error? } }
+  | { type: 'test-finished'; result: RunEventResult }
+  | { type: 'serial-group'; group: SerialGroupRecord }
+  | { type: 'explore'; progress: ExploreProgress }
+  | { type: 'run-error'; error: SerializedError }
+  | { type: 'run-interrupted'; mode: 'graceful' | 'forced' }
+  | { type: 'run-stopped'; failures; limit }
+  | { type: 'run-finished'; status; exitCode; durationMs?; reportPath?; aiTracePath?; traces?; systemLoad? };
+```
+
+- `run-started` muncul pertama. Setelah `run-finished`, hanya dua event yang
+  dapat menyusul: `output`, yaitu keluaran reporter saat menangani event, dan
+  `run-interrupted`, jika Ctrl-C ditekan saat reporter menyelesaikan tugasnya.
+- `targets` pada `run-started` menyebutkan target yang dipilih run dengan
+  `--target` sesuai urutan konfigurasi, atau semua target yang dikonfigurasi
+  jika opsi itu tidak diberikan. Jika `--target` menyebut target yang tidak
+  dikenal, run gagal dengan `UNKNOWN_TARGET`. `run.targets` dalam laporan
+  tetap mencantumkan semua target yang dikonfigurasi.
+- `judge` pada `run-started` adalah model judge milik agent run, dan hanya
+  tersedia jika penilaian menggunakan model selain `model`. `stepping`
+  bernilai `true` jika run menahan setiap langkah untuk `--step`.
+- `runner`, `environment` (`os`, `arch`, `runtime`), `git`, `ci`, dan `shard`
+  pada `run-started` berisi hal yang dicatat laporan dengan nama yang sama di
+  `run`, sehingga reporter dapat menggambarkan run sebelum tes pertamanya.
+  `runner.version` adalah versi e2e, yang menunjukkan event apa yang dapat
+  diharapkan.
+- `git` adalah `commit` checkout, beserta `branch` dan `dirty` jika git
+  menyebutkannya. Bagian ini tidak ada di luar git, kecuali pada GitHub
+  Actions, yang menyebutkan commit dan branch sendiri.
+- `ci` ada jika [`CI`](/reference/environment#ci) mengaktifkan mode CI, atau
+  jika salah satu penyedia di bawah menyebutkan run-nya. Pada penyedia
+  tersebut, `ci` berisi `provider` (`github-actions`, `gitlab`, `circleci`,
+  atau `buildkite`) dan `runId` run, serta `attempt`, `job`, `url` (halaman
+  run), dan `pullRequest` jika penyedia menyetelnya. Dalam mode CI tanpa ID
+  run dari salah satunya, nilainya `{}`. `provider` adalah string biasa, dan
+  versi berikutnya dapat menambah nama, jadi jangan anggap daftarnya
+  tertutup.
+- Kunci provider atau secret dengan nilai tetap dalam konfigurasi yang
+  dikutip dalam `git.branch`, `ci.job`, atau `ci.url` diganti dengan
+  penandanya.
+- Shard dari satu run CI berbagi `runId`. Menjalankan ulang job yang gagal di
+  GitHub menaikkan `attempt` hanya pada job tersebut, jadi kelompokkan shard
+  berdasarkan `runId` dan pertahankan attempt terbaru masing-masing.
+  Menjalankan ulang di CircleCI memulai `runId` baru.
+- `pullRequest` pada GitHub Actions berasal dari event run `pull_request`
+  atau `pull_request_target`, atau dari ref `refs/pull/N/*`, seperti pada run
+  `pull_request_review`. Run `issue_comment` memeriksa default branch,
+  sehingga tidak memiliki pull request.
+- `setup` mengapit pekerjaan sebelum tes dimulai. `step.kind`-nya adalah
+  `collect`, `filter` (salah satu [filter tes](/filters), berdasarkan
+  `name`-nya), `prepare`, `service`, atau `app`. `url` pada langkah `app`
+  adalah URL yang diperiksa probe kesiapan, dengan port bebas yang sudah
+  diisi dan tanpa userinfo atau query. `outcome` bernilai `reused` jika
+  perintah service atau app terhubung ke proses yang sudah melayani URL-nya,
+  `failed` jika filter melempar error atau mengembalikan hasil yang tidak
+  valid, dan `timed-out` jika filter berjalan lebih dari 5 menit.
+- `notice` menyebutkan tujuan barisnya pada `target`: target, `app`,
+  `collect`, `filter` untuk progres dan ringkasan filter tes, atau `run`.
+- `collected` muncul setelah tes dikumpulkan dan dipilih, sebelum run apa pun
+  dimulai. Lihat bagian [Tes yang dikumpulkan](#collected-tests).
+- `plan` sudah usang. Gunakan `collected`, yang mengikutinya dengan nilai
+  `total` dan `files` yang sama. `plan` tidak akan dihapus sebelum 1 April
+  2027.
+- Bagian [Output](#output) menjelaskan `output`; bagian [Jeda](#pauses)
+  menjelaskan `paused` dan `resumed`.
+- `run-hold` dikirim pada awal dan akhir setiap interval ketika semua worker
+  yang berjalan ditahan. `heldMs` adalah total waktu dalam milidetik dari
+  interval yang selesai saat semua worker berjalan ditahan. `heldSince`
+  adalah waktu mulai interval saat ini dalam milidetik Unix, atau `null`
+  jika tidak ada interval terbuka.
+- `durationMs` dan [`systemLoad`](#system-load) pada `run-finished` sama dengan
+  `run.durationMs` dan `run.systemLoad` dalam laporan.
+- `test-finished` membawa catatan hasil lengkap, termasuk artefak dari setiap
+  percobaan.
+- `explore` hanya muncul dalam run `e2e explore`, dengan jenis event
+  `started`, `planning`, `step-started`, `step-finished`, `finding`, dan
+  `finished`. Catatan lengkapnya adalah `run.explore` dalam laporan.
+- Semua reporter menerima objek event yang sama. Field milik objek itu tidak
+  dapat diubah, dan catatan yang dibawanya digunakan bersama; salin catatan
+  yang ingin Anda ubah.
+- Jenis event baru dapat ditambahkan. Tangani jenis yang diketahui dan
+  abaikan sisanya; biarkan cabang `default` pada `switch` kosong.
+
+### Tes yang dikumpulkan
+
+`collected` mencantumkan semua tes dalam run sebelum tes pertama dimulai,
+sehingga reporter dapat menampilkan gambaran seluruh run sejak awal.
+
+```ts
+interface CollectedTestInfo {
+  readonly testId: string;  // the `testId` of the test's events and results
+  readonly target: string;
+  readonly agent: string;
+  readonly file: string;    // from the project root, POSIX separators
+  readonly kind: 'test' | 'setup'; // `setup` saves a session for other tests
+  readonly title: string;
+  readonly titlePath: readonly string[]; // the describe titles, then the title
+  readonly tags: readonly string[];
+  readonly source?: { file: string; line: number; column: number }; // where it is declared
+  readonly serialId?: string; // its serial group
+  readonly disposition: 'run' | 'skip' | 'filtered';
+  readonly reason?: string; // why it is skipped or filtered
+}
+```
+
+- `tests` memiliki satu entri untuk setiap kombinasi tes, target, dan agent
+  sesuai urutan pemilihan. Tes yang dikeluarkan oleh filter, `--grep`, atau
+  shard berstatus `filtered`.
+- Tes `test` berjalan sebanyak `repeatEach` kali: 1 kali jika
+  `--repeat-each` tidak diberikan. Tes `setup` berjalan satu kali.
+- `total` menghitung semua tes yang dikumpulkan run. `files` menghitung tes
+  berstatus `run` dan `skip` untuk setiap file dan target agar reporter tahu
+  kapan hasil sebuah file lengkap. Tes `setup` yang dilewati tidak memiliki
+  hasil, jadi tidak disertakan di `files`. Keduanya menghitung tes berulang
+  satu kali per pengulangan, sedangkan `tests` hanya mencantumkannya sekali.
+- `at` pada event adalah waktu mulai run, sama dengan `startedAt` di laporan.
+
+### Tes dan percobaan
+
+- Tes yang dipatok ke beberapa agent dimulai dan selesai sekali untuk setiap
+  agent. Karena itu, gunakan gabungan ID tes, target, dan agent sebagai kunci
+  status yang sedang berjalan.
+- Tes biasa mengirim `test-started` sekali untuk setiap kombinasi tersebut.
+  Anggota serial mengirimkannya pada setiap percobaan grup yang dijalankan.
+- Setiap percobaan tes biasa atau tes setup mengirim
+  `attempt-started`, lalu `attempt-finished` beserta hasilnya, sebelum percobaan
+  ulang berikutnya dan sebelum `test-finished`. `index` dimulai dari 0. Percobaan
+  tidak memiliki `attempt-finished` jika worker-nya mati, hook `beforeAll` atau
+  `beforeEach` gagal, atau tes sudah tidak ada saat diimpor ulang:
+  `test-finished` menjelaskan sebabnya. Anggota serial melaporkan lewat
+  `serial-group`.
+- Gunakan [identitas](#step-progress) progres langkah untuk membedakan
+  percobaan ulang.
+- Percobaan yang gagal sebelum menjalankan langkah apa pun tidak mengirim
+  progres langkah dan muncul dalam hasil akhir.
+
+<Note>
+Secret disamarkan sebelum event dibuat. Pesan error dan alasan tes dilewati
+hanya dibersihkan dari escape ANSI dan karakter kontrol selain tab, baris
+baru, serta `\r` pada pemisah baris `\r\n`; perlakukan teks tersebut sebagai
+data yang tidak tepercaya.
+</Note>
+
+### Progres langkah
+
+Field `phase` menjelaskan progres langkah:
+
+- `start` dan `end` menandai batas langkah.
+- `event` melaporkan giliran model, pemanggilan tool, atau observasi yang
+  selesai.
+- `activity` melaporkan awal pekerjaan: `observe`, `action`, atau `model`.
+- `replay` melaporkan saat pemutaran ulang dari cache dimulai atau kendali
+  dikembalikan kepada agent.
+
+```ts
+type StepProgress = (
+  | { phase: 'start'; kind: StepKind; api: string; label: string; source?: { file: string; line: number; column: number } }
+  | {
+      phase: 'end';
+      kind: StepKind;
+      api: string;
+      label: string;
+      status: 'passed' | 'failed' | 'blocked' | 'timed-out' | 'cancelled';
+      durationMs: number;
+      modelCalls: number;
+      cache?: Pick<StepCacheInfo, 'mode' | 'reason'>;
+      error?: SerializedError;
+      explanation?: string;
+    }
+  | { phase: 'event'; api: string; event: StepEvent }
+  | { phase: 'activity'; api: string; activity: 'observe' | 'model' | 'action' }
+  | { phase: 'replay'; api: string; active: boolean }
+) & { identity?: StepProgressIdentity };
+```
+
+`source` pada fase `start` adalah baris file tes yang memanggil langkah:
+path dari root proyek dengan pemisah POSIX serta nomor baris dan kolom yang
+dimulai dari satu. Field ini tidak ada jika lokasi pemanggilan berada di luar
+proyek.
+
+`error` dan `explanation` pada fase `end` sudah disamarkan. Gunakan nilai
+`status` apa adanya, termasuk `blocked` dan `cancelled`. Jangan menganggap
+setiap langkah yang tidak lulus sebagai kegagalan produk.
+
+`cache` pada fase `end` berisi `mode` dan `reason` dari
+[`StepCacheInfo`](/reference/agent#types) langkah: bagian [cache pemutaran
+ulang](/cache#why-a-step-was-not-replayed) dalam langkah `agent.act`. Field
+ini tidak ada jika cache tidak diperiksa.
+
+Setiap fase langkah yang dikirim runner menyertakan `progress.identity`:
+
+```ts
+{ attemptId: string; attemptIndex: number; stepId: string; stepIndex: number; actor?: string; parentStepId?: string }
+```
+
+- ID-nya sama dengan yang ada di laporan akhir. Kedua indeks dimulai dari
+  nol.
+- Percobaan ulang memiliki ID percobaan baru dan indeks percobaan lebih
+  tinggi; indeks langkahnya kembali dimulai dari nol.
+- Anggota grup serial menggunakan ID dan indeks percobaan grup yang sama.
+  ID langkah setiap anggota tetap berbeda.
+- Gunakan `stepId` untuk mencocokkan fase start, activity, event, replay, dan
+  end, termasuk langkah bertingkat.
+- `actor` menyebutkan sesi tempat langkah berjalan jika bukan sesi milik tes
+  itu sendiri, yaitu context yang dibuat tes dengan
+  [`launch({ name })`](/reference/context#launch).
+- `parentStepId` adalah `stepId` dari [`test.step`](/reference/test#test-step)
+  tempat langkah ini berjalan. `test.step` sendiri merupakan langkah jenis
+  `step` dengan API `test.step` dan judulnya sebagai label.
+- `identity` bersifat opsional dalam tipe agar reporter juga dapat menerima
+  stream versi lama.
+
+### Keluaran
+
+`output` adalah satu penulisan yang sudah disamarkan ke stdout atau stderr,
+seperti `console.log` dan fungsi sejenis. Penulisan dapat berakhir di tengah
+baris.
+
+```ts
+onEvent(event) {
+  if (event.type !== 'output') return;
+  socket.send(JSON.stringify({ source: event.target === undefined ? 'runner' : event.pair?.testId, stream: event.stream, text: event.text }));
+},
+```
+
+- Keluaran tes memiliki `target`. `pair` menyebutkan tes yang sedang berjalan
+  saat itu dan tidak ditentukan di antara tes.
+- Keluaran tanpa `target` berasal dari proses runner saat run berlangsung,
+  misalnya dari file tes saat dimuat, filter tes, atau reporter lain.
+- Kecuali ada reporter [interaktif](#interactive), runner juga mencetak
+  keluaran ke stderr. Reporter yang hanya merekam keluaran tidak akan
+  membisukan terminal.
+- Keluaran yang dicetak reporter saat menangani event `output`, atau dari
+  pekerjaan yang dimulai saat itu, tidak dikirim kembali sebagai event.
+  Runner menyamarkannya dan mencetaknya sendiri.
+
+### Jeda
+
+`paused` menunjukkan bahwa tes sedang menunggu pengguna: sebelum langkah
+[`--step`](/debugging#step-through-a-test) (`reason: 'step'`), atau saat
+[`screen.pause()`](/debugging#pause-a-test) (`reason: 'pause'`).
+`resumed` menunjukkan bahwa tes berjalan kembali.
+
+```ts
+onEvent(event) {
+  if (event.type === 'paused') overlay.show(`Paused at ${event.steps[0].source?.file}:${event.steps[0].source?.line}`);
+  if (event.type === 'resumed') overlay.hide();
+},
+```
+
+```ts
+interface PausedStep {
+  readonly number: number; // its position in the trace; 0 for a pause
+  readonly api: string;
+  readonly label: string;
+  readonly source?: { file: string; line: number; column: number };
+}
+```
+
+- Reporter hanya menampilkan jeda. Runner membaca tombol dan perintah
+  `e2e run --step` yang menjawabnya.
+- `steps` berisi satu pemanggilan atau semua langkah yang ditahan bersama,
+  misalnya dalam satu `Promise.all`.
+- `keys` mencantumkan fungsi tombol keyboard saat itu sesuai urutan pada
+  prompt, misalnya `{ key: 'enter', does: 'run this step' }`. Daftar ini
+  kosong jika input keyboard tidak dibaca, seperti pada run yang
+  [dikontrol dengan perintah](/reference/cli#step-commands).
+- Tes yang menunggu ditampilkan satu per satu. Event `paused` kedua untuk tes
+  yang sama menggantikan event pertama jika langkah baru ikut tertahan atau
+  tombolnya berubah.
+- Setiap event `paused` diikuti `resumed`, termasuk jika tes atau run lebih
+  dulu berakhir.
+- `titlePath` berisi judul describe, lalu judul tes, seperti pada
+  [`collected`](#collected-tests).
+- Gunakan `attachId` untuk [melampirkan sesi melalui MCP](/reference/mcp#attaching-to-a-held-test).
+  Nilainya tetap sama pada setiap jeda dalam percobaan tersebut.
+- Kecuali ada reporter [interaktif](#interactive), jeda yang dijawab dengan
+  keyboard juga dicetak sebagai satu baris di stderr.
+
+## Keluaran konsol
+
+`console.log` dan `console.error` dalam tes dicetak saat tes berjalan, di
+bawah judul yang menyebutkan stream, target, file, dan tes:
+
+```text
+stdout | |web| tests/todos.e2e.ts > adds a todo
+hello from the test
+```
+
+- Keluaran dari luar tes, seperti tingkat teratas file atau reporter,
+  dicetak di bawah `stdout | runner` atau `stderr | runner`.
+- Kedua stream dicetak di tempat yang sama dengan `list`: stdout, atau stderr
+  jika digunakan bersama `json`. Tanpa reporter [interaktif](#interactive),
+  keluaran dicetak ke stderr sebagaimana adanya.
+- Keluaran saat konfigurasi dimuat dicetak ke stderr sebelum header run. Jika
+  pemuatan gagal, pesan peringatan akan menggantikannya.
+- Runner [menyamarkan](/reference/security#redaction) nilai secret.
+- Laporan tidak menyertakan keluaran konsol. Gunakan `expect` atau artefak
+  untuk informasi yang perlu dibaca orang lain nanti.
+
+Reporter menerima penulisan yang sama sebagai event [`output`](#output).
+
+## `report.json`
+
+Setiap run yang mencapai tahap tes menulis `report.json` ke
+[direktori output](/reference/config#output), yaitu `.e2e` secara default.
+File ini memuat semua hasil run dalam skema berversi. `--reporter json`
+mencetaknya ke stdout.
+
+```bash
+jq '.run | {status, exitCode, errors}' .e2e/report.json
+jq '.run.results[] | select(.status != "passed") | .attempts[-1] | select(. != null)
+    | {status, error, failure, steps: [.steps[] | select(.status != "passed") | {api, label, source, status, error}], artifacts}' .e2e/report.json
+```
+
+`run.errors` memuat kegagalan pada tingkat run. Percobaan terakhir dari setiap
+hasil yang gagal memuat:
+
+| Kolom | Isi |
+| --- | --- |
+| `error` | Kode, pesan, baris sumber, dan detail assertion |
+| `failure` | Artefak layar dan screenshot, serta kandidat locator jika ada |
+| `steps` | Pemanggilan yang menyebabkan kegagalan. `events` setiap langkah memuat tindakan (`engine`), hal yang diperiksa berulang (`poll`), dan perpindahan app (`navigation`). Langkah agent juga memuat `cache` dan giliran model terbaru. `observationTruncated: true` berarti minimal satu observasi semantik tidak lengkap. |
+| `appLog` | Log app. `step` pada setiap baris adalah `index` langkahnya, dan tidak ada sebelum langkah pertama. |
+| `artifacts` | File yang diambil |
+
+Pada `web()`, `appLog` mencatat exception yang tidak tertangkap, request yang
+gagal, dan respons HTTP 5xx sebagai error. Respons HTTP 4xx muncul sebagai
+peringatan. Log melewati respons 404 untuk `/favicon.ico` dan request yang
+dilaporkan browser sebagai dibatalkan (`net::ERR_ABORTED`,
+`NS_BINDING_ABORTED`, atau error yang memuat `cancelled`).
+
+Untuk keluaran console, `web()` menangkap pemanggilan `log`, `info`, `warn`,
+`error`, dan `assert` yang gagal. Method lain seperti `debug` dan setiap pesan
+console yang diawali `Failed to load resource:` dilewati.
+
+Pada `electron()`, string yang lebih dari 100 karakter di dalam objek atau array
+yang dicatat ditulis sebagai `…`, bukan 50 karakter pertama dan 49 karakter
+terakhirnya.
+
+Tes dalam grup serial tidak memiliki `attempts` sendiri. Hasilnya ada di
+`run.serialGroups`, dengan satu anggota untuk setiap tes pada setiap
+percobaan. Percobaan ulang yang dihentikan oleh run atau tidak pernah mencapai
+anggotanya memiliki `cutRetry: true` dan tidak memuat putusan, jadi abaikan:
+
+```bash
+jq '.run.serialGroups[] | (.attempts | map(select(.cutRetry != true)) | last).members[]? | select(.status != "passed")
+    | {testId, status, error, failure}' .e2e/report.json
+```
+
+- [`FinishedRun`](#onrunfinished) memberikan dokumen yang sama seperti
+  `run.report` kepada reporter.
+- [Yang diambil oleh run](/reference/config#what-a-run-captures)
+  mencantumkan file yang dirujuk oleh `artifacts`.
+
+### Beban sistem
+
+Saat tes berjalan, e2e mengambil sampel beban
+mesin. `run.systemLoad` menyimpan hasilnya dan tidak ada jika tidak ada sampel.
+Jika beban cukup tinggi untuk berisiko menyebabkan timeout dan tes flaky,
+`warning` menjelaskan risikonya; ringkasan terminal serta laporan Markdown
+dan HTML menampilkan peringatan yang sama. Kurangi
+[`workers`](/reference/config#workers), [bagi run ke beberapa shard](/ci#sharding),
+atau gunakan mesin yang lebih besar.
+
+```bash
+jq '.run.systemLoad' .e2e/report.json
+```
+
+| Kolom | Isi |
+| --- | --- |
+| `workers` | Jumlah maksimum worker yang berjalan bersamaan |
+| `cpus` | Jumlah CPU yang tersedia untuk run |
+| `samples` | Jumlah sampel saat tes berjalan |
+| `saturatedPercent` | Persentase sampel saat mesin jenuh, 0 sampai 100 |
+| `peakCpuPercent` | Penggunaan CPU tertinggi, 0 sampai 100 |
+| `peakEventLoopDelayMs` | Keterlambatan p99 event loop tertinggi per sampel, dalam milidetik |
+| `peakMemoryPercent` | Penggunaan memori tertinggi, 0 sampai 100, jika diketahui |
+| `peakCgroupThrottledPercent` | Persentase periode kuota CPU yang terkena throttling, dalam kontainer dengan kuota CPU |
+| `warning` | Alasan beban berisiko menyebabkan kegagalan, maksimal 1024 karakter. Tidak ada jika tidak berisiko. |
+
+[Laporan gabungan](#merged-shard-reports) mempertahankan `systemLoad` setiap
+shard pada `run.merge.shards`. Penggabungan hasil run ulang `--last-failed`
+mempertahankan `systemLoad` dari hasil lulus sebelumnya jika memberi
+peringatan dan run ulang tidak.
+
+
+## Dampak `--reporter` pada objek reporter
+
+`--reporter` hanya menggantikan reporter bawaan; reporter buatan Anda dan
+reporter dari paket tetap berjalan. Reporter bawaan yang disebut oleh opsi
+ini tetap menggunakan opsi dari konfigurasi.
+
+<CodeGroup>
+```bash npm
+npx e2e run --reporter list,junit
+```
+
+```bash pnpm
+pnpm exec e2e run --reporter list,junit
+```
+
+```bash bun
+bunx e2e run --reporter list,junit
+```
+</CodeGroup>
+
+- Dengan `reporters: ['list', junit({ outputFile: 'reports/junit.xml' })]`,
+  `--reporter junit` hanya menjalankan `junit`, dan tetap menulis
+  `reports/junit.xml`.
+- Konfigurasi tanpa reporter [interaktif](#interactive) tidak menampilkan
+  tampilan run. Error run tetap dicetak di stderr, masing-masing dengan format
+  `CODE: message`.
+- Konfigurasi yang memiliki reporter interaktif sendiri menolak
+  `--reporter list`, `--reporter dot`, dan `--reporter line`: hanya satu
+  reporter yang boleh interaktif.
+
+## Tempat reporter berjalan
+
+Hook berjalan dalam proses runner. Worker juga memuat konfigurasi, jadi
+pembuatan reporter tidak boleh menimbulkan efek samping. `--watch`
+menggunakan reporter yang sama untuk setiap run, yang masing-masing dimulai
+dari event pertamanya.
+
+- Baca token dan mulai request di dalam handler.
+- Penambahan reporter tidak membatalkan [trace yang di-cache](/cache#what-must-match).
+
+## Tipe
+
+`Reporter`, `FinishedRun`, `ReportFile`, `ReporterSummary`, `Report`,
+`RunEvent`, `RunEventOf`, `CollectedTestInfo`, `PausedStep`, dan `PausedKey`
+diekspor dari entrypoint utama, begitu pula `renderMarkdownReport(report,
+options)`. `e2e/reporters` mengekspor `list`, `dot`, `line`, `json`, `junit`,
+`markdown`, dan `ctrf`, beserta `ListReporterOptions`, `DotReporterOptions`,
+`LineReporterOptions`, `JunitReporterOptions`, `MarkdownReporterOptions`, dan
+`CtrfReporterOptions`.
+
+`foldLastRun(report, lastRun)`, yang juga diekspor dari entrypoint utama,
+menggabungkan percobaan ulang `--last-failed` dengan run sebelumnya, seperti
+yang dilakukan `@e2e-dev/github`.
+
+## Terkait
+
+[Komentar pull request](/github) menjelaskan pengaturan `@e2e-dev/github`.
+[Referensi CLI](/reference/cli#output) mencantumkan keluaran reporter bawaan.

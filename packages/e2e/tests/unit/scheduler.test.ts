@@ -36,6 +36,7 @@ const defaultOptions: ResolvedTestOptions = {
   serial: false,
   trace: undefined,
   video: undefined,
+  failOnAppError: undefined,
 };
 
 const EMPTY_APP: ResolvedTarget['app'] = {
@@ -72,6 +73,7 @@ function makeTarget(name: string, index: number, engine: Engine = stubEngine('we
     trace: { mode: 'off', source: 'default' },
     video: { mode: 'off', source: 'default' },
     fullyParallel: false,
+    failOnAppError: false,
   };
 }
 

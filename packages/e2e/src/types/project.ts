@@ -4,6 +4,7 @@ import type {
   ScreenshotOptions, SecretsConfig, AppConfig,
 } from '@e2e-dev/core/lib/types';
 import type { ArtifactsConfig } from './artifacts.ts';
+import type { ServiceNeeds } from './services.ts';
 
 /**
  * The function form of `CommandConfig.env`.
@@ -131,11 +132,13 @@ export interface Target<Services = Readonly<Record<string, unknown>>> {
   /** The app under test: what it is, where it is served, and the command that starts it. */
   app?: TargetApp<Services>;
   /**
-   * Names of configured services the target requires. A service with
-   * `autoStart: false` starts only when a target that runs tests lists it
-   * here, and only the targets that list it see its value.
+   * Configured services the target requires, keyed by the names they have
+   * in `services`, like `needs: { payments }`. A service with
+   * `autoStart: false` starts when a target that runs tests needs it, or a
+   * service that starts needs it. Only the targets that list it here see
+   * its value.
    */
-  needs?: readonly string[];
+  needs?: ServiceNeeds;
   /**
    * Which attempts on this target keep a trace, in place of the config's
    * `trace`; `--trace` and a test's own `trace` win over it.
@@ -150,6 +153,13 @@ export interface Target<Services = Readonly<Record<string, unknown>>> {
   video?: RecordingMode;
   /** Whether this target runs the tests of one file in parallel, in place of the config's `fullyParallel`; `--fully-parallel` wins over it. */
   fullyParallel?: boolean;
+  /**
+   * Whether a test on this target fails when the app threw an error nothing
+   * caught, in place of the config's `failOnAppError`; a test's own wins
+   * over it. On a session that reports no errors, a test it applies to
+   * fails with `UNSUPPORTED_CAPABILITY`.
+   */
+  failOnAppError?: boolean;
 }
 
 /**
@@ -187,6 +197,15 @@ export interface ProjectConfig<Services = Readonly<Record<string, unknown>>> {
   retries?: number;
   /** Fail the run when a test skips a retry after an earlier failed attempt; default false. */
   failOnSkippedFailure?: boolean;
+  /**
+   * Fails a test with `APP_ERROR` when the app threw an error nothing caught
+   * during it, in the test's own context or a client it launched, and the
+   * test passed otherwise; default false. A target's `failOnAppError` wins
+   * over it, and a test's or a group's own over both. On a session that
+   * reports no errors, a test it applies to fails with
+   * `UNSUPPORTED_CAPABILITY`.
+   */
+  failOnAppError?: boolean;
   /**
    * Wall-clock budget for running the tests, in milliseconds; default none.
    * Once spent, the running tests end as `interrupted`, the rest are skipped,

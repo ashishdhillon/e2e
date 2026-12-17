@@ -3,6 +3,8 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import net from 'node:net';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -16,6 +18,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import type { Report1Document } from '../../src/report/build.ts';
 import { AttachHello, AttachRequest, type AttachReply } from '../../src/run/step-attachment-wire.ts';
 import { parseLine, readSocketLines, stepAddress } from '../../src/run/step-socket.ts';
+import { startFixtureApp } from '../helpers/fixture-app.ts';
 import { printedPauseId } from '../helpers/pause-id.ts';
 import { contentsUnder, createProject, type FixtureProject } from '../helpers/run-project.ts';
 
@@ -282,6 +285,34 @@ describe('MCP attachments to held tests', { timeout: 60_000 }, () => {
     expect(drafted.text).not.toMatch(/split these lines into tests/i);
     expect(await sendStep(stepAddress(dir), 'next')).toBe(0);
     expect(await held.exited).toBe(0);
+  });
+
+  it('records and replays an observed iframe tap on the held test screen', async () => {
+    const app = await startFixtureApp();
+    try {
+      const dir = project("await screen.navigate('/frame'); await screen.pause();", `
+        import { web } from '@e2e-dev/web';
+        export default { targets: [{ name: 'web', engine: web(), app: { url: '${app.url}' } }] };
+      `);
+      const held = await pause(dir);
+      const { client } = await mcp(dir);
+      await openSession(client, { attach: held.id });
+      const observed = await invoke(client, 'call', { tool: 'observe' });
+      const target = /#(n\d+) button "Frame button"/.exec(observed.text)?.[1];
+      expect(target, observed.text).toBeDefined();
+      const tapped = await invoke(client, 'call', { tool: 'tap', args: { target } });
+      expect(tapped.text).toContain('Frame clicked');
+      const draft = await invoke(client, 'call', { tool: 'test_lines' });
+      const line = draft.text.split('\n').find((entry) => entry.startsWith('await screen.frameLocator('));
+      expect(line, draft.text).toContain('.getByRole("button", "Frame button").tap();');
+      const replayed = await invoke(client, 'call', { tool: 'run_code', args: { code: `await screen.navigate('/frame');\n${line}` } });
+      expect(replayed.isError, replayed.text).toBe(false);
+      expect((await invoke(client, 'call', { tool: 'observe' })).text).toContain('button "Frame clicked"');
+      expect(await sendStep(stepAddress(dir), 'next')).toBe(0);
+      expect(await held.exited).toBe(0);
+    } finally {
+      await app.close();
+    }
   });
 
   it('redacts a displayed secret from the screen, tool results, and errors', async () => {
@@ -679,6 +710,32 @@ ${CONFIG.replace('  video: true,', `  video: true,
     expect(report).not.toContain('Missing');
   });
 
+  it("gives attached run_code the held test's toPass and assertion timeout", async () => {
+    const dir = project(`await screen.pause(); ${STEP}`, CONFIG.replace('  workers: 1,', '  workers: 1,\n  expect: { timeout: 300 },'));
+    const held = await pause(dir);
+    const { client } = await mcp(dir);
+    await openSession(client, { attach: held.id });
+
+    // toPass() without a timeout waits on the test's deadline, and a poll without one takes the config's 300 ms, not 5 s.
+    const ran = await invoke(client, 'call', {
+      tool: 'run_code',
+      args: {
+        code: [
+          'let tries = 0;',
+          "await expect(() => { tries += 1; if (tries < 3) throw new Error('not yet'); }).toPass();",
+          'const started = Date.now();',
+          'const polled = await expect.poll(() => false).toBe(true).then(() => "passed", (error) => error.code);',
+          'return { tries, polled, quick: Date.now() - started < 2_000 };',
+        ].join('\n'),
+      },
+    });
+    expect(ran.isError, ran.text).toBe(false);
+    expect(ran.text).toContain('Returned: {"tries":3,"polled":"ASSERTION_FAILED","quick":true}');
+
+    expect(await sendStep(stepAddress(dir), 'next')).toBe(0);
+    expect(await held.exited).toBe(0);
+  });
+
   it("opens the app from attached run_code on the first screen, as its screen reads, while a popup has focus", async () => {
     const config = CONFIG.replace('const { engine } = createFakeEngine({', 'const fake = createFakeEngine({\n  screens: {},')
       .replace('});\n\nexport default {', '});\nconst { engine } = fake;\n\nexport default {')
@@ -749,6 +806,36 @@ ${CONFIG.replace('  video: true,', `  video: true,
 
     expect(await sendStep(stepAddress(dir), 'next')).toBe(0);
     expect(await held.exited).toBe(0);
+  });
+
+  it("gives attached run_code the request fixture, whose calls are the session's and not the held test's steps", async () => {
+    const api = createServer((incoming, response) => {
+      response.setHeader('content-type', 'application/json');
+      response.end(JSON.stringify({ asked: incoming.url }));
+    });
+    await new Promise<void>((resolve) => api.listen(0, '127.0.0.1', resolve));
+    const url = `http://127.0.0.1:${String((api.address() as AddressInfo).port)}`;
+    try {
+      const dir = project(`await screen.pause(); ${STEP}`);
+      const held = await pause(dir);
+      const { client } = await mcp(dir);
+      await openSession(client, { attach: held.id });
+
+      const ran = await invoke(client, 'call', {
+        tool: 'run_code',
+        args: { code: `const found = await request.get('${url}/api/orders', { params: { id: 7 } });\nreturn { ok: found.ok, body: await found.json() };` },
+      });
+      expect(ran.isError, ran.text).toBe(false);
+      expect(ran.text).toContain('Returned: {"ok":true,"body":{"asked":"/api/orders?id=7"}}');
+      expect((await invoke(client, 'call', { tool: 'test_lines' })).text).toMatch(new RegExp(`const get\\d+ = await request\\.get\\('${url}/api/orders', \\{ params: \\{ id: 7 \\} \\}\\);`));
+
+      expect(e2e(dir, 'run', '--step', 'next').status).toBe(0);
+      expect(await held.exited).toBe(0);
+      expect(readFileSync(path.join(dir, '.e2e/report.json'), 'utf8')).not.toContain('request.get');
+    } finally {
+      api.closeAllConnections();
+      await new Promise((resolve) => api.close(resolve));
+    }
   });
 
   it("shares the held test's app.logs with attached run_code, both ways", async () => {

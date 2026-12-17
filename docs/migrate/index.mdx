@@ -1,7 +1,7 @@
 ---
 title: Migrating to e2e
 sidebarTitle: Overview
-description: "Migrate a Playwright, Cypress, Selenium, Appium, Detox, Espresso, Maestro, XCUITest, or TesterArmy test suite to e2e one test at a time, by hand or with a coding agent."
+description: "Migrate a Playwright, Cypress, Selenium, Appium, Detox, Espresso, Maestro, XCUITest, or TesterArmy test suite to e2e one test at a time. Choose an existing subscription, another provider, or locators only before setup."
 ---
 
 A migration guide maps one test runner's config, API, and commands to e2e.
@@ -9,6 +9,15 @@ It also lists what e2e doesn't have yet: what is planned, what has no date,
 and what e2e leaves out on purpose, with a workaround where there is one. A
 test with no workaround stays in the old runner. Keep the old
 suite installed while you move one test at a time, so both suites stay green.
+
+For agent steps, you can use an existing [subscription](/subscriptions)
+such as Claude Code, Codex or GitHub Copilot without a separate API key.
+A local model or API key works too.
+
+If you're migrating with a coding agent, have it keep your chosen or
+configured provider. If you haven't picked one, the agent should ask
+which login to use and wait for your answer before writing config or
+tests. Ask explicitly for locators only to skip agent setup.
 
 ## Pick your runner
 

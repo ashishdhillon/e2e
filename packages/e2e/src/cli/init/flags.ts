@@ -32,7 +32,7 @@ export function addInitOptions(command: Command): Command {
     )
     .option('--engine <ids>', `engines for a new config, comma-separated: ${ENGINE_IDS.join(', ')}`, parseNames('engine'))
     .addOption(
-      new Option('--gateway <id>', 'model gateway for agent steps in a new config; none for deterministic tests only').choices([
+      new Option('--gateway <id>', 'provider for a new config. If undecided, ask about existing logins (Claude Code, Codex or GitHub Copilot) and wait for a choice. Use none for explicit locator-only requests').choices([
         ...GATEWAYS.map((gateway) => gateway.id),
         'none',
       ]),

@@ -10,19 +10,17 @@
  */
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { web, surfaceOf, type WebEngine } from '../../src/index.ts';
-import type { PlaywrightSurface } from '../../src/surface.ts';
+import { web, type WebEngine } from '../../src/index.ts';
 import { PROTECTED_CREDENTIAL, startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
-import { appAt, call, openHandle, startWorker } from '../helpers/harness.ts';
-import type { WebWorker } from '../../src/worker.ts';
+import { driverOf, testPage, appAt, call, openHandle, startWorker, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
 
 const operation = () => call({ timeoutMs: 30_000 });
 
 /** One open context, the worker that opened it, and the engine that drives it. */
 interface Booted {
   readonly engine: WebEngine;
-  readonly worker: WebWorker;
-  readonly handle: PlaywrightSurface;
+  readonly worker: AnyWorker;
+  readonly handle: AnySurface;
 }
 
 type Credential = { readonly username: string; readonly password: string };
@@ -111,7 +109,7 @@ describe('web({ headers }) and app.basicAuth', () => {
     await withContext(web({ headers: { 'x-fixture-header': 'through-the-route' } }), app, async (context) => {
       let routed = 0;
       // Registered after the header route, so it runs first, as a `context.route` handler does.
-      await surfaceOf(context.handle)!.context().route('**/headers', async (route) => {
+      await driverOf(context.handle).route('**/headers', async (route) => {
         routed += 1;
         await route.fallback();
       });
@@ -130,11 +128,11 @@ describe('web({ headers }) and app.basicAuth', () => {
     await withContext(web(), app, async (plain) => {
       await headingAt(plain, `${app.url}/`);
       // The fixture itself can register one: 127.0.0.1 is a secure context.
-      expect(await surfaceOf(plain.handle)!.page().evaluate(registrations)).toBe(1);
+      expect(await (await testPage(plain.handle)).evaluate(registrations)).toBe(1);
     });
     await withContext(web({ headers: { 'x-fixture-header': 'no-workers' } }), app, async (context) => {
       await headingAt(context, `${app.url}/`);
-      expect(await surfaceOf(context.handle)!.page().evaluate(registrations)).toBe(0);
+      expect(await (await testPage(context.handle)).evaluate(registrations)).toBe(0);
     });
   });
 
@@ -170,18 +168,18 @@ describe('web({ headers }) and app.basicAuth', () => {
   it('reports the configured user agent to the page, after a context reset too', async () => {
     await withContext(web({ userAgent: 'Mozilla/5.0 e2e-probe playwright' }), app, async (context) => {
       await context.handle.navigate({ url: app.url }, operation());
-      const page = () => surfaceOf(context.handle)!.page();
-      expect(await page().evaluate(() => navigator.userAgent)).toBe('Mozilla/5.0 e2e-probe playwright');
+      const userAgent = async () => (await testPage(context.handle)).evaluate(() => navigator.userAgent);
+      expect(await userAgent()).toBe('Mozilla/5.0 e2e-probe playwright');
       await context.handle.reset(operation());
       await context.handle.navigate({ url: app.url }, operation());
-      expect(await page().evaluate(() => navigator.userAgent)).toBe('Mozilla/5.0 e2e-probe playwright');
+      expect(await userAgent()).toBe('Mozilla/5.0 e2e-probe playwright');
     });
   });
 
   it('runs the page in the configured locale and time zone, after a context reset too', async () => {
     await withContext(web({ locale: 'de-DE', timezoneId: 'Asia/Tokyo' }), app, async (context) => {
-      const read = () =>
-        surfaceOf(context.handle)!.page().evaluate(() => ({
+      const read = async () =>
+        (await testPage(context.handle)).evaluate(() => ({
           language: navigator.language,
           timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
           offset: new Date('2026-01-01T00:00:00Z').getTimezoneOffset(),

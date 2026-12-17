@@ -1300,7 +1300,15 @@ export const { describe, beforeEach, afterEach, beforeAll, afterAll } = test;
     expect(clack.select).not.toHaveBeenCalled();
     expect(clack.confirm).not.toHaveBeenCalled();
     expect(output()).toContain('needs an interactive terminal');
-    expect(output()).toContain('pass --yes to accept the defaults (the web engine, the Vercel AI Gateway, no installation) or --yes with flags such as --engine for other answers');
+    expect(output()).toContain('--yes --gateway <id>');
+    expect(output()).toContain('--yes alone defaults to web and Vercel AI Gateway');
+  });
+
+  it('asks for a provider choice before suggesting defaults when no terminal is available', async () => {
+    expect(await init(dir, { interactive: false })).toMatchObject({ exitCode: 2, result: 'not-interactive' });
+    expect(readdirSync(dir)).toEqual([]);
+    expect(output()).toMatch(/Claude Code, Codex or GitHub Copilot.*wait for an answer.*--yes --gateway <id>/su);
+    expect(output()).toContain('none only for an explicit locator-only request');
   });
 
   it('creates a named directory and starts the next steps with cd into it', async () => {

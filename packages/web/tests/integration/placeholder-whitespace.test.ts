@@ -9,10 +9,8 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { EngineCall, LocatorExpression, TextPattern } from '@e2e-dev/core/engine';
 import type { WebEngine } from '../../src/index.ts';
-import type { PlaywrightSurface } from '../../src/surface.ts';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
-import { appAt, call, openHandle, startWorker, type OpenedHandle } from '../helpers/harness.ts';
-import type { WebWorker } from '../../src/worker.ts';
+import { appAt, call, openHandle, startWorker, type OpenedHandle, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
 
 function operation(): EngineCall {
   return call({ timeoutMs: 30_000 });
@@ -28,7 +26,7 @@ const substring = (value: string): TextPattern => ({ kind: 'string', value, exac
 
 interface Booted {
   readonly engine: WebEngine;
-  readonly worker: WebWorker;
+  readonly worker: AnyWorker;
   readonly opened: OpenedHandle;
 }
 
@@ -45,7 +43,7 @@ async function shutdown(booted: Booted | undefined): Promise<void> {
 describe('a string placeholder query', () => {
   let app: FixtureApp;
   let booted: Booted | undefined;
-  let handle: PlaywrightSurface;
+  let handle: AnySurface;
   const op = operation();
   const testIds = (value: TextPattern) => handle.locate(byPlaceholder(value), op).then((nodes) => nodes.map((node) => node.testId));
 

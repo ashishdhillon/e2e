@@ -145,19 +145,12 @@ export function expoSimulators(options: ExpoSimulatorsOptions = {}): DeviceProvi
     }
     return resolved;
   };
-  const clients = new Map<string, EasSessions>();
   /** The client each lease was created with, so `release` stops it as the same account even if the eas-cli login changed during the run. */
   const leaseClients = new Map<string, EasSessions>();
   const clientFor = async (env: DeviceRequest['env']): Promise<EasSessions> => {
     const credentials = await expoCredentials(env);
     if (credentials === undefined) throw new Error(`${EXPO_TOKEN} is not set and eas-cli is not logged in; run \`eas login\` or set ${EXPO_TOKEN}`);
-    const key = 'accessToken' in credentials ? `token:${credentials.accessToken}` : `session:${credentials.sessionSecret}`;
-    let client = clients.get(key);
-    if (client === undefined) {
-      client = easSessions(credentials);
-      clients.set(key, client);
-    }
-    return client;
+    return easSessions(credentials);
   };
   return {
     name: 'expo-simulators',

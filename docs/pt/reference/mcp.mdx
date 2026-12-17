@@ -287,7 +287,7 @@ call {tool: "run_code", args: {code: "const rows = screen.getByRole('listitem');
 
 | Entrada | Faz |
 | --- | --- |
-| `code` | O corpo de uma função assíncrona. `screen`, `app`, `expect`, `credentials`, `secrets`, `services`, `console` e `context`, com os membros da engine direto nele (`context.cookies()`, `context.setLocale()`), estão no escopo, inclusive em uma sessão conectada a um teste pausado. Só a web e o mobile mantêm os nomes obsoletos `browser` e `device`. |
+| `code` | O corpo de uma função assíncrona. `screen`, `app`, `expect`, `credentials`, `secrets`, `services`, `console` e `context`, com os membros da engine direto nele (`context.cookies()`, `context.setLocale()`), estão no escopo, inclusive em uma sessão conectada a um teste pausado. |
 | `timeout` | Opcional. Quanto tempo cada ação, matcher, `screen.navigate()` e `screen.back()` espera por padrão, em ms, de 1 a 120000. |
 
 ```txt
@@ -306,10 +306,13 @@ Test lines: 2, 1 failed.
    LOCATOR_NOT_FOUND: locator matched no nodes within getByRole("button", name: "Save")
 ```
 
-- O código roda no processo Node do servidor com os objetos que o corpo de um
-  teste recebe. Uma chamada espera, corresponde e falha como em um teste, e
-  uma função que você passa, como um handler de `context.route`, é chamada
-  como a de um teste.
+- O código roda no processo Node do servidor. A
+  [fixture `launch`](/reference/context#launch) só está disponível para
+  [um teste rodado pelo MCP](#running-a-test). O `run_code` interativo não tem
+  `launch`.
+- Uma chamada espera, corresponde e falha como em um teste, e uma função que
+  você passa, como um handler de `context.route`, é chamada como a de um
+  teste.
 - Use `return` com um valor JSON para recebê-lo de volta. As linhas de
   `console.log` também voltam.
 - Uma linha que falha lança o erro que um teste recebe, com o `code` dele. Sem
@@ -330,13 +333,17 @@ Test lines: 2, 1 failed.
   use `return` com o valor.
 - As linhas que passam, exceto as leituras, entram no rascunho de
   [`test_lines`](#test_lines) na ordem em que rodaram. Uma leitura é uma
-  chamada em `screen` ou em um localizador que resolve com um valor. Uma
-  chamada em `app` ou em um membro da engine em `context` entra no rascunho
-  seja qual for o retorno. Um objeto com que uma chamada resolve, como uma nova aba, ganha uma
-  linha `const` que o nomeia. Uma linha que passa uma função que o servidor
-  chama, como um handler de rota, entra no rascunho com o texto da função e um
-  comentário: declare no teste as variáveis que a função usa. Um
-  `expect(value)` que passa não deixa linha.
+  chamada em `screen` ou em um localizador que resolve com um valor, ou
+  `snapshot()` em `app.logs`, em `app.errors`, em `logs` ou `errors` de uma
+  tela, ou em um fluxo de `watch()`. Qualquer outra chamada em `app` ou em um
+  membro da engine em `context` entra no rascunho seja qual for o retorno. Uma
+  chamada que retorna sem uma promise, como `app.logs.subscribe()`, não deixa
+  linha, então adicione essa chamada ao teste você mesmo. Uma inscrição
+  que o código faz termina quando a chamada da ferramenta retorna. Um objeto
+  com que uma chamada resolve, como uma nova aba, ganha uma linha `const` que o nomeia. Uma linha
+  que passa uma função que o servidor chama, como um handler de rota, entra no
+  rascunho com o texto da função e um comentário: declare no teste as variáveis
+  que a função usa. Um `expect(value)` que passa não deixa linha.
 - Cada ação ou matcher em `screen`, `screen.navigate()` e `screen.back()`
   espera `timeout` por padrão. Um `timeout` nas opções da própria linha o
   substitui. Sem `timeout`, cada um espera 5000 ms, ou o
@@ -345,8 +352,9 @@ Test lines: 2, 1 failed.
   navegação) o [`timeout`](/reference/config#timeout) da configuração quando
   esse valor é menor. Os membros da engine com orçamento `action`,
   `assertion` ou `navigation` seguem a mesma regra. Os membros com orçamento
-  `lifecycle` ou `test` mantêm os tempos limite de teste, assim como
-  `app.open()`, `app.close()` e `context.storage`.
+  `lifecycle` mantêm os tempos limite de teste, assim como `app.open()`,
+  `app.close()` e `context.storage`. Os membros com orçamento `test`
+  compartilham o limite de 5 minutos da chamada.
 - `await import()` aceita um módulo nativo do Node ou o caminho absoluto de um
   arquivo. Um caminho relativo é resolvido a partir da instalação do próprio
   e2e, não do projeto.
@@ -372,9 +380,7 @@ em que foi lançado.
 #### `test_lines`
 
 Retorna, em ordem, as linhas de teste das ações da sessão e das instruções de
-[`run_code`](#run_code) que passaram. Não recebe argumentos. As variáveis
-locais de um callback não escondem as fixtures usadas fora dele no corpo do
-teste em rascunho.
+[`run_code`](#run_code) que passaram. Não recebe argumentos.
 
 Depois de `open_session {test}`, as linhas continuam esse teste de onde ele
 parou. Depois de `open_session {attach}`, elas entram no ponto de pausa do
@@ -434,7 +440,7 @@ O viewport mascarado como imagem.
 
 | Argumento | Tipo | Descrição |
 | --- | --- | --- |
-| `path` | `string` | Opcional. Também salva a captura de tela como um arquivo PNG, resolvido em relação à raiz do projeto, e retorna o caminho absoluto desse arquivo como o sistema de arquivos o escreve. Um caminho fora do projeto, um arquivo oculto ou um arquivo dentro de um diretório oculto é `POLICY_DENIED`, verificado nessa grafia; um caminho que o sistema de arquivos não consegue resolver (um loop de links simbólicos, um diretório ilegível) é `INVALID_ARGUMENT`. |
+| `path` | `string` | Opcional. Também salva a captura de tela como um arquivo PNG, resolvido em relação à raiz do projeto, e retorna o caminho absoluto desse arquivo. Um caminho fora do projeto, um arquivo oculto ou um arquivo dentro de um diretório oculto é `POLICY_DENIED`. |
 
 ```json
 { "tool": "screenshot", "args": { "path": "screenshots/checkout.png" } }
@@ -594,9 +600,10 @@ Yarn 1) ou `bunx e2e mcp`. Manualmente:
   falha em um terminal com `EBADDEVENGINES`, o `devEngines` do projeto fixa
   outro gerenciador de pacotes. Registre o comando desse gerenciador, como
   `pnpm exec e2e mcp`.
-- **Serviços.** A primeira sessão em um arquivo de configuração inicia os
-  [serviços](/services) desse arquivo, e a última a fechar encerra esses
-  serviços.
+- **Serviços.** A primeira sessão em um arquivo de configuração que vê um
+  [serviço](/services) inicia esse serviço, e o serviço é encerrado quando a
+  última dessas sessões fecha. Um comando de app que leu um serviço o mantém
+  rodando até o comando ser encerrado.
 
 O servidor também está listado no
 [MCP Registry](https://registry.modelcontextprotocol.io) como
@@ -778,7 +785,10 @@ MCP registra o mesmo resultado se ainda estiver conectado.
 
 [`run_code`](#run_code) recebe os membros da engine sobre o app do teste
 pausado, como o código de uma sessão normal, então o `activate()` de uma janela
-do desktop ali muda a janela que o teste lê depois de ser retomado.
+do desktop ali muda a janela que o teste lê depois de ser retomado. Essa
+ferramenta compartilha `app.logs` e `app.errors` com o teste pausado, então o seu código
+vê as entradas registradas antes da pausa, e o teste, depois de ser retomado,
+vê as entradas registradas durante a sua chamada.
 
 O relatório e o trace registram os passos do próprio teste. Logs do app e
 atualizações de tela de uma chamada da sessão conectada podem aparecer no trace se
@@ -813,6 +823,10 @@ On screen, closest to what the locator asked for:
   fixtures, localizadores, `expect`, `timeout`, `actionTimeout` e
   `expect.timeout` de uma execução. A sessão não abre a URL do app nem
   inicia o app fixado antes; o próprio teste abre o app.
+- **Vários usuários.** O teste pode
+  [abrir usuários adicionais](/reference/context#launch). O MCP permanece na
+  tela do usuário padrão. `close_session` fecha todos os clientes restantes.
+  Rode com `e2e run` os testes que precisam de sessões salvas.
 - **Onde ele fica parado.** Na primeira falha ou no fim do corpo. Nada é
   desmontado. O texto de abertura começa com o resultado, como acima, com os
   últimos 15 passos de um teste que falhou. Em seguida vêm o resumo da sessão,
@@ -850,7 +864,7 @@ On screen, closest to what the locator asked for:
 | --- | --- |
 | `NO_TESTS` | `test` não seleciona nenhum teste que possa rodar. A mensagem indica a causa, como no `e2e run`. |
 | `TEST_AMBIGUOUS` | `test` seleciona vários testes. A mensagem os lista como `file:line`. |
-| `SESSION_TEST_UNSUPPORTED` | O teste está em um grupo serial, começa a partir da `session` de um teste de preparação ou roda como vários agentes. |
+| `SESSION_TEST_UNSUPPORTED` | O teste está em um grupo serial, precisa de um teste de preparação por `session` ou `sessions`, ou roda como vários agentes. |
 | `COLLECTION_ERROR` | Um arquivo de teste falha na coleta, como no `e2e run`. |
 
 ## Rodar testes ao lado de uma sessão

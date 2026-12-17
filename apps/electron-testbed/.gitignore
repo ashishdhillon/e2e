@@ -1,1 +1,2 @@
 .e2e/
+tests/full-page.e2e.ts-snapshots/

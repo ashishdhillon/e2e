@@ -140,15 +140,18 @@ nele:
 | `buildId`               | nenhum      | Veja [Instale o app](#install-the-app). |
 | `applicationArchiveUrl` | nenhum      | Veja [Instale o app](#install-the-app). |
 | `device`                | escolha do Expo | Nome ou UDID do dispositivo iOS (`'iPhone 17 Pro'`), ou um perfil de hardware de AVD do Android (`'pixel_9'`). |
+| `systemImage`           | escolha do Expo | Só no Android. O pacote da imagem de sistema com que o emulador faz o boot, com o nome que o `sdkmanager` usa (`'system-images;android-36;google_apis;x86_64'`). Combine-o com `device` ou use-o sozinho. |
 | `maxIdleTimeMinutes`    | `10`        | Minutos sem um comando do agent-device antes de o Expo encerrar a sessão, o que também encerra as sessões de uma execução que caiu. Um `maxDurationMinutes` menor baixa o padrão para um minuto a menos que ele. |
 | `maxDurationMinutes`    | limite da conta | Minutos que uma sessão pode rodar depois de ficar pronta. O Expo limita esse valor a 40, ou a 115 em um plano de alta prioridade. |
 | `agentDeviceVersion`    | a da engine | A versão do agent-device do daemon da sessão. O padrão é a versão que o `@e2e-dev/mobile` informa para o cliente dele. |
 | `tags`                  | `[]`        | Tags em toda sessão, além das tags da própria execução. |
 
-Uma opção desconhecida, `buildId` junto com `applicationArchiveUrl`, ou um
-`maxIdleTimeMinutes` que não seja menor que um `maxDurationMinutes` passado
-com ele faz o carregamento da configuração falhar com `INVALID_CONFIG`. Os
-dois limites em minutos precisam ser inteiros não negativos.
+Uma opção desconhecida, `buildId` junto com `applicationArchiveUrl`, um
+`systemImage` em branco ou um `maxIdleTimeMinutes` que não seja menor que um
+`maxDurationMinutes` passado com ele faz o carregamento da configuração falhar
+com `INVALID_CONFIG`. Os dois limites em minutos precisam ser inteiros não
+negativos. Um `systemImage` em um alvo iOS faz a reserva falhar com
+`INVALID_CONFIG` antes de qualquer sessão começar.
 
 ## Sessões
 

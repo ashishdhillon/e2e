@@ -16,7 +16,8 @@ de uma comparação estrutural.
 ```ts title="tests/checkout.e2e.ts"
 import { expect, test } from 'e2e';
 
-test('checkout summary', async ({ screen }) => {
+test('checkout summary', async ({ app, screen }) => {
+  await app.open();
   await expect(screen.getByRole('heading', 'Checkout')).toBeVisible();
   await expect(screen.getByTestId('line-item')).toHaveCount(2);
   const total = await screen.getByTestId('total').textContent();
@@ -29,8 +30,7 @@ test('checkout summary', async ({ screen }) => {
 | Chamada | Retorna |
 | --- | --- |
 | [`expect(locator, message?)`](#locator-matchers) | `AsyncExpectation` |
-| [`expect(screen, message?)`](#screenshot-matchers) | `ScreenExpectation` |
-| [`expect(context)`](#browser-matchers) | O conjunto de matchers da engine |
+| [`expect(screen, message?)`](#screenshot-matchers) | `ScreenExpectation`, mais os [matchers de janela e de navegador](#browser-matchers) |
 | [`expect(value, message?)`](#value-matchers) | `ValueExpectation<T>` |
 | [`expect.poll(read, options?)`](#polling-a-value) | `PollExpectation<T>` |
 | [`expect(fn).toPass(options?)`](#retrying-a-block) | `Promise<void>` |
@@ -39,10 +39,10 @@ test('checkout summary', async ({ screen }) => {
 
 `expect` distingue o argumento pelo que ele é:
 
-- `context` recebe os matchers que a sua engine anexa, como
-  `expect(context).toHaveURL()` em um navegador, por meio de
-  [`expectable`](/reference/engine#expectations). As fixtures obsoletas
-  `browser` e `electron` recebem os mesmos matchers.
+- `screen` recebe os matchers de captura de tela. As telas com janela
+  (desktop, Electron e navegadores) também recebem `toHaveTitle`, e as telas
+  com uma URL (web e Electron) também recebem `toHaveURL`
+  ([matchers de janela e de navegador](#browser-matchers)).
 - Qualquer outro argumento recebe os matchers de valor, inclusive uma promise.
   Aguarde a promise antes de passar o resultado dela para `expect`, ou
   verifique o resultado dela, valor ou rejeição, por meio de
@@ -90,6 +90,7 @@ await expect(screen.getByTestId('cart-empty'), 'the cart is empty').toBeVisible(
 | [`toContainText`](#tohavetext-and-tocontaintext) | Espera até conter o texto normalizado |
 | [`toHaveValue`](#tohavevalue) | Espera o valor de um controle |
 | [`toHaveAttribute`](#tohaveattribute) | Espera um atributo |
+| [`toHaveClass`](#tohaveclass) | Espera o atributo `class` de um nó |
 | [`toHaveCount`](#tohavecount) | Espera uma contagem exata de correspondências |
 | [`toHaveAccessibleName`](#tohaveaccessiblename) | Espera um nome acessível |
 | [`toHaveRole`](#tohaverole) | Espera um papel |
@@ -310,6 +311,31 @@ await expect(screen.getByRole('link', 'Help')).toHaveAttribute('target');
 await expect(screen.getByRole('link', 'Help')).toHaveAttribute('href', '/help');
 ```
 
+O nome corresponde sem diferenciar maiúsculas de minúsculas, como
+[`getAttribute`](/reference/screen#getattribute) o lê.
+
+#### `toHaveClass`
+
+Espera que o atributo `class` do nó correspondente tenha o valor esperado: uma
+string é a lista de classes normalizada inteira, e uma `RegExp` é testada
+contra essa lista.
+
+```ts
+await expect(screen.locator('.card')).toHaveClass('card active');
+await expect(screen.locator('.card')).toHaveClass(/active/);
+```
+
+- Alvos sem suporte a classes do DOM rejeitam na hora, com `UNSUPPORTED_CAPABILITY`, tanto as verificações positivas quanto as negadas.
+- O matcher faz polling pelo nó: um localizador que ainda não corresponde a
+  nada continua o polling, negado ou não, até o tempo limite da asserção
+  acabar.
+- Um localizador ambíguo falha na hora com `LOCATOR_AMBIGUOUS`.
+- A leitura de um campo seguro é negada com `POLICY_DENIED`, com o matcher
+  negado ou não.
+- O matcher lê o atributo `class`, então `''` corresponde a `class=""` e não a
+  um elemento sem nenhum atributo `class`. O `toHaveClass('')` do Playwright
+  aceita os dois.
+
 #### `toHaveCount`
 
 Espera por uma contagem exata de correspondências.
@@ -363,8 +389,10 @@ ao lado do arquivo de teste, em toda engine que captura pixels. O guia
 
 Espera que a tela, ou a única correspondência de um localizador, fique igual
 à sua captura de tela armazenada: `name`, ou uma nomeada a partir do teste.
-Em um contexto criado por [`context.create()`](/reference/context), o nome padrão
-traz o título do teste e o nome do contexto.
+Em um contexto de [`launch({ name })`](/reference/context#launch), o nome padrão
+traz o título do teste e o nome do contexto. Para verificar o conteúdo dentro
+de um frame, passe um localizador desse frame para `expect()`. Um frame em si
+não tem matcher de captura de tela.
 
 ```ts
 await expect(screen).toHaveScreenshot('home.png');
@@ -391,7 +419,7 @@ caixa da correspondência dele.
 
 | Lança | Quando |
 | --- | --- |
-| `INVALID_ARGUMENT` | Antes de a tela ser lida: um nome com separador de caminho, uma opção que o matcher não aceita (`animations`, `caret`, `scale` do Playwright), `fullPage` ou `clip` em um localizador, um valor fora da faixa, ou `expect` em uma tela restrita a um frame. Nesse caso, compare um localizador dentro do frame. Depois da primeira leitura: um `clip` sem nenhuma parte do viewport dentro dele |
+| `INVALID_ARGUMENT` | Antes de a tela ser lida: um nome com separador de caminho, uma opção que o matcher não aceita (`animations`, `caret` do Playwright), `fullPage` ou `clip` em um localizador, ou um valor fora da faixa. Depois da primeira leitura: um `clip` sem nenhuma parte do viewport dentro dele |
 | `UNSUPPORTED_CAPABILITY` | `fullPage` em uma engine que não consegue capturar além do viewport, como a mobile e a desktop |
 | `ASSERTION_FAILED` | Uma captura de tela armazenada ausente, diferente ou da mesma execução, como na tabela acima |
 | `POLICY_DENIED` | A engine não consegue provar que todo campo seguro na tela está mascarado |
@@ -403,6 +431,7 @@ caixa da correspondência dele.
 | `threshold` | `number` | `0.2` |
 | `maxDiffPixels` | `number` | `0` |
 | `maxDiffPixelRatio` | `number` | `0` |
+| `scale` | `'css' \| 'device'` | `'css'` |
 | `mask` | `readonly Locator[]` | - |
 | `maskColor` | `string` | `#ff00ff` |
 | `timeout` | `number` | `config.expect.timeout` |
@@ -413,8 +442,14 @@ caixa da correspondência dele.
   mesma, de 0 (exata) a 1.
 - `maxDiffPixels` é quantos pixels podem diferir.
 - `maxDiffPixelRatio` é a fração dos pixels que pode diferir, de 0 a 1.
+- `scale` escolhe a densidade de pixels da captura. `'css'` (o padrão) captura
+  um pixel de imagem por pixel CSS ou ponto lógico e reduz a escala das
+  capturas de alta densidade (pontos 1x no iOS; o Android captura em pixels do
+  dispositivo enquanto usa coordenadas em pixels). `'device'` mantém os pixels
+  nativos do dispositivo, sem reduzir a escala, em toda plataforma cujas
+  observações capturam na escala do dispositivo.
 - [`config.expect.toHaveScreenshot`](/reference/config#expect-tohavescreenshot) define o
-  `threshold` padrão, e os valores padrão de `maxDiffPixels` e de
+  `threshold` e a `scale` padrão, e os valores padrão de `maxDiffPixels` e de
   `maxDiffPixelRatio` de uma chamada que não define nenhum dos dois.
 - `mask` lista localizadores pintados por cima antes da comparação, para
   conteúdo que muda de uma execução para outra.
@@ -432,17 +467,18 @@ O tipo é [`ScreenshotOptions`](#screenexpectation-and-screenshotoptions).
   dele é `INVALID_ARGUMENT` na hora; um que passa do fim da página é tentado
   novamente até o tempo limite, já que a página ainda pode crescer.
 
-### Matchers de browser
+### Matchers de navegador
 
-`expect(context)` em um alvo web. Fornecidos por `@e2e-dev/web`; o tipo
-`BrowserExpectation` é exportado por esse pacote. Toda chamada de matcher é um
-passo de asserção `expect.<matcher>` registrado.
+Em telas com janela (web, Electron e desktop), `expect(screen)` verifica a aba
+ou janela selecionada. `toHaveTitle` está disponível em toda tela com janela, e
+`toHaveURL` está disponível em telas com uma URL (web e Electron). Cada matcher
+registra um único passo de asserção, que inclui todos os ciclos de polling
+dele.
 
 | Matcher | Descrição |
 | --- | --- |
 | [`toHaveURL`](#tohaveurl) | Espera pela URL atual |
 | [`toHaveTitle`](#tohavetitle) | Espera pelo título atual |
-| [`toHaveClass`](#tohaveclass) | Espera pelo `class` de um alvo |
 
 Qualquer outra chave de opção é `INVALID_ARGUMENT`, como `ignoreCase` em
 `toHaveTitle`, que o Playwright também não aceita.
@@ -452,14 +488,14 @@ Qualquer outra chave de opção é `INVALID_ARGUMENT`, como `ignoreCase` em
 Espera que a URL atual corresponda.
 
 ```ts
-await expect(context).toHaveURL('/dashboard');
-await expect(context).toHaveURL(/\/orders\/\d+$/);
+await expect(screen).toHaveURL('/dashboard');
+await expect(screen).toHaveURL(/\/orders\/\d+$/);
 ```
 
 - Uma string relativa é resolvida em relação à URL base e corresponde
   exatamente depois da normalização. Como no Playwright, `*` e `{` são
   literais aqui; para usar um glob, use
-  [`context.waitForURL`](/reference/web#waitforurl).
+  [`screen.waitForURL`](/reference/web#waitforurl).
 - Uma `RegExp` testa a URL completa.
 - Qualquer outra coisa, como uma função predicado, é `INVALID_ARGUMENT`.
 - O matcher aceita o `ignoreCase` do Playwright, como os matchers de
@@ -467,28 +503,12 @@ await expect(context).toHaveURL(/\/orders\/\d+$/);
 
 #### `toHaveTitle`
 
-Espera que o título atual corresponda.
+Espera que o título atual corresponda, em abas do navegador, janelas do
+Electron e janelas de desktop.
 
 ```ts
-await expect(context).toHaveTitle(/Dashboard/);
+await expect(screen).toHaveTitle(/Dashboard/);
 ```
-
-#### `toHaveClass`
-
-Espera que o atributo `class` do alvo corresponda: uma string é a lista de
-classes normalizada inteira, e uma `RegExp` é testada contra essa lista.
-
-```ts
-await expect(context).toHaveClass(screen.locator('.card'), 'card active');
-```
-
-- O matcher também faz polling pelo nó: um alvo que ainda não corresponde a
-  nada é mais um ciclo de polling, não uma falha, até o tempo limite da
-  asserção acabar.
-- Um alvo ambíguo mesmo assim falha na hora com `LOCATOR_AMBIGUOUS`.
-- O matcher lê o atributo `class`, então `''` corresponde a `class=""` e não a
-  um elemento sem nenhum atributo `class`. O `toHaveClass('')` do Playwright
-  aceita os dois.
 
 ### Matchers de valor
 
@@ -831,8 +851,7 @@ expect(created, 'the company exists through the API').toBeTruthy();
 ```
 
 Uma expectativa de [localizador](#locator-matchers) ou de `screen` aceita uma
-mensagem da mesma forma. Uma expectativa `expect(context)` não aceita nenhuma; a
-falha dessa expectativa informa o matcher.
+mensagem da mesma forma, inclusive com os matchers de navegador.
 
 #### Não incluídos
 
@@ -870,9 +889,6 @@ expect(rows).toContain(expect.objectContaining({ status: 'paid' }));
 expect(response).toHaveProperty('body.total', expect.any(Number));
 ```
 
-- Você pode reutilizar `expect.stringMatching(/paid/g)` em vários campos e
-  leituras com polling. Cada comparação começa no índice 0, mesmo com `g` ou
-  `y`.
 - Em uma mensagem de falha, um matcher aparece como a descrição dele:
   `Any<Number>`, `ObjectContaining {"name":"Ada"}`, `CloseTo 59.99 (2 digits)`.
 - `expect.closeTo` com um `number` que não é um número, ou com `digits` que
@@ -889,7 +905,8 @@ e retorna os mesmos matchers. Um matcher suave que falha não lança erro: a
 falha fica guardada na tentativa em andamento e o corpo continua.
 
 ```ts
-test('checkout summary', async ({ agent, screen }) => {
+test('checkout summary', async ({ app, agent, screen }) => {
+  await app.open();
   await agent.act('add the "Pro" plan to the cart and open the summary');
   expect.soft(await screen.getByTestId('subtotal').textContent()).toBe('$40.00');
   expect.soft(await screen.getByTestId('tax').textContent()).toBe('$8.00');
@@ -910,7 +927,7 @@ ASSERTION_FAILED: 2 soft assertions failed
 - Depois que o corpo termina, e antes de `afterEach`, a tentativa falha com
   um único `ASSERTION_FAILED` que lista todas as falhas guardadas, em ordem. A
   linha de origem do erro é a do primeiro matcher suave que falhou.
-- Um matcher suave de localizador ou de `expect(context)` continua sendo um passo
+- Um matcher suave de localizador ou de navegador continua sendo um passo
   `expect.<matcher>` registrado, marcado como falho, então o relatório mostra
   em que ponto do fluxo ele aconteceu.
 - Assim como um matcher de valor comum, um matcher de valor suave não é um
@@ -1112,7 +1129,7 @@ limite.
 | Propriedade | Valor |
 | --- | --- |
 | Tempo limite padrão | [`config.expect.timeout`](/reference/config#expect-timeout) |
-| Substituição | `{ timeout }` em milissegundos, em todo matcher de localizador e de `expect(context)` |
+| Substituição | `{ timeout }` em milissegundos, em todo matcher de localizador e de navegador |
 | Opção desconhecida | `INVALID_ARGUMENT`; veja [Validação de opções](#option-validation) |
 | Código de falha | `ASSERTION_FAILED`, código de saída 1 |
 
@@ -1190,16 +1207,18 @@ type NotAny<T> = 0 extends 1 & T ? never : T;
 
 export interface ExpectCall {
   <L extends Locator>(actual: NotAny<L>, message?: string): AsyncExpectation;
+  <S extends WindowScreen & { url(): Promise<string> }>(actual: NotAny<S>, message?: string): BrowserScreenExpectation;
+  <S extends WindowScreen>(actual: NotAny<S>, message?: string): WindowScreenExpectation;
   <S extends Screen>(actual: NotAny<S>, message?: string): ScreenExpectation;
-  <E extends object>(actual: Expectable<E>): E;
   <F extends () => unknown>(actual: NotAny<F>, message?: string): PassExpectation<F>;
   <T>(actual: T, message?: string): ValueExpectation<T>;
 }
 
 export interface SoftExpectCall {
   <L extends Locator>(actual: NotAny<L>, message?: string): AsyncExpectation;
+  <S extends WindowScreen & { url(): Promise<string> }>(actual: NotAny<S>, message?: string): BrowserScreenExpectation;
+  <S extends WindowScreen>(actual: NotAny<S>, message?: string): WindowScreenExpectation;
   <S extends Screen>(actual: NotAny<S>, message?: string): ScreenExpectation;
-  <E extends object>(actual: Expectable<E>): E;
   <F extends () => unknown>(actual: NotAny<F>, message?: string): PassExpectation<F, SoftValueExpectation<F>>;
   <T>(actual: T, message?: string): SoftValueExpectation<T>;
 }
@@ -1241,6 +1260,7 @@ export interface AsyncExpectation {
   toHaveValue(expected: TextMatch, options?: { timeout?: number }): Promise<void>;
   toHaveAttribute(name: string, options?: { timeout?: number }): Promise<void>;
   toHaveAttribute(name: string, value: TextMatch, options?: TextMatcherOptions): Promise<void>;
+  toHaveClass(expected: TextMatch, options?: { timeout?: number }): Promise<void>;
   toHaveCount(expected: number, options?: { timeout?: number }): Promise<void>;
   toHaveAccessibleName(expected: TextMatch, options?: TextMatcherOptions): Promise<void>;
   toHaveRole(role: Role | RoleAlias, options?: { timeout?: number }): Promise<void>;
@@ -1259,30 +1279,36 @@ export interface TextMatcherOptions {
 ```ts
 export interface ScreenExpectation {
   readonly not: ScreenExpectation;
-  toHaveScreenshot(name: string, options?: ScreenScreenshotOptions): Promise<void>;
-  toHaveScreenshot(options?: ScreenScreenshotOptions): Promise<void>;
+  toHaveScreenshot(name: string, options?: ScreenshotAssertionOptions): Promise<void>;
+  toHaveScreenshot(options?: ScreenshotAssertionOptions): Promise<void>;
 }
 
-export interface ScreenScreenshotOptions extends ScreenshotOptions, AppScreenshotOptions {}
+export interface ScreenshotAssertionOptions extends ScreenshotOptions, ScreenScreenshotOptions {}
+
+export type ScreenshotScale = 'css' | 'device';
 
 export interface ScreenshotOptions {
   threshold?: number;
   maxDiffPixels?: number;
   maxDiffPixelRatio?: number;
+  scale?: ScreenshotScale;
   mask?: readonly Locator[];
   maskColor?: string;
   timeout?: number;
 }
 ```
 
-### `BrowserExpectation`
+### `WindowScreenExpectation` e `BrowserScreenExpectation`
 
 ```ts
-export interface BrowserExpectation {
-  readonly not: BrowserExpectation;
-  toHaveURL(expected: string | RegExp, options?: { ignoreCase?: boolean; timeout?: number }): Promise<void>;
+export interface WindowScreenExpectation extends ScreenExpectation {
+  readonly not: WindowScreenExpectation;
   toHaveTitle(expected: TextMatch, options?: { timeout?: number }): Promise<void>;
-  toHaveClass(target: Locator, expected: TextMatch, options?: { timeout?: number }): Promise<void>;
+}
+
+export interface BrowserScreenExpectation extends WindowScreenExpectation {
+  readonly not: BrowserScreenExpectation;
+  toHaveURL(expected: string | RegExp, options?: { ignoreCase?: boolean; timeout?: number }): Promise<void>;
 }
 ```
 

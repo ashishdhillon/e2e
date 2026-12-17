@@ -31,14 +31,38 @@ import {
 } from './invocation.ts';
 import type { PromptInput } from './prompts.ts';
 import {
+  EXPLORE_PLAN,
   EXTRACT_SCHEMA_NAME,
   extractSchema,
   JUDGMENT_SCHEMA,
+  planResponse,
   validateExtractResponse,
   validateJudgmentResponse,
 } from './protocol.ts';
-import { EXTRACT_REPAIR_OUTLET, EXTRACT_REQUEST, JUDGMENT_REQUEST } from './prompts.ts';
+import { EXTRACT_REPAIR_OUTLET, EXTRACT_REQUEST, JUDGMENT_REQUEST, PLAN_REQUEST } from './prompts.ts';
 import { deriveJsonSchema } from './model/schema.ts';
+
+const EXTRACTION = {
+  task: 'extract structured data from the observation',
+  request: EXTRACT_REQUEST,
+  schemaName: EXTRACT_SCHEMA_NAME,
+  validate: validateExtractResponse,
+  wrapSchema: extractSchema,
+  rejected: (value: unknown) => safeJson({ found: true, value, missing: null }),
+  outlet: EXTRACT_REPAIR_OUTLET,
+  subject: 'extracted data',
+};
+
+const PLANNING = {
+  task: 'plan an exploratory test run',
+  request: PLAN_REQUEST,
+  schemaName: 'explore-plan-1',
+  validate: planResponse,
+  wrapSchema: undefined,
+  rejected: safeJson,
+  outlet: undefined,
+  subject: 'plan',
+};
 
 const DEFAULT_WAIT_INTERVAL_MS = 3_000;
 
@@ -203,13 +227,14 @@ export function createAgentFixture(runtime: AgentContext): Agent {
       rejectUnknownOptions('agent.extract', options, EXTRACT_KEYS);
       requireStandardSchema(options?.schema, 'schema');
       const schema = options.schema;
+      const protocol = EXPLORE_PLAN in options ? PLANNING : EXTRACTION;
       const { config } = runtime.select(options.agent);
       const vision = resolveVision(options.vision);
       return step(
         {
           api: 'agent.extract',
           agent: options.agent,
-          task: 'extract structured data from the observation',
+          task: protocol.task,
           timeoutMs: resolveTimeout(options.timeout, config.judgmentTimeout),
           maxModelCalls: EXTRACT_MODEL_CALLS,
           vision,
@@ -220,14 +245,15 @@ export function createAgentFixture(runtime: AgentContext): Agent {
           // without one the repair loop is the only shape signal.
           const shape = await deriveJsonSchema(schema);
           const observation = await invocation.observe();
+          const responseSchema = shape === undefined || protocol.wrapSchema === undefined ? shape : protocol.wrapSchema(shape);
           let repair: PromptInput['repair'];
           for (;;) {
             const answer = await invocation.ask({
-              schemaName: EXTRACT_SCHEMA_NAME,
-              schema: shape === undefined ? undefined : extractSchema(shape),
-              validate: validateExtractResponse,
+              schemaName: protocol.schemaName,
+              schema: responseSchema,
+              validate: protocol.validate,
               prompt: {
-                request: EXTRACT_REQUEST,
+                request: protocol.request,
                 instruction,
                 observation,
                 ...(repair === undefined ? {} : { repair }),
@@ -244,18 +270,18 @@ export function createAgentFixture(runtime: AgentContext): Agent {
             const validation = await schema['~standard'].validate(answer.value);
             if (validation.issues === undefined) return validation.value;
             const issue = validation.issues.map(describeIssue).join('; ');
-            invocation.recordSchemaRejection(EXTRACT_SCHEMA_NAME);
+            invocation.recordSchemaRejection(protocol.schemaName);
             if (!invocation.canAsk()) {
               throw new AgentError(
                 'MODEL_OUTPUT_INVALID',
-                `extracted data failed schema validation: ${issue}`,
+                `${protocol.subject} failed schema validation: ${issue}`,
               );
             }
             repair = {
               issue,
-              rawText: safeJson({ found: true, value: answer.value, missing: null }),
+              rawText: protocol.rejected(answer.value),
               requiredFields: requiredFields(validation.issues),
-              outlet: EXTRACT_REPAIR_OUTLET,
+              outlet: protocol.outlet,
             };
           }
         },

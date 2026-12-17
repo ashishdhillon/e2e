@@ -21,13 +21,18 @@ test.describe('context screens', { platforms: ['web'] }, () => {
     const viewport = { width: width === 390 ? 420 : 390, height: 844 };
     await using other = await launch({ name: 'narrow', overrides: { viewport } });
     await other.screen.navigate(CHECKOUT);
-    const primary = surfaceOf(context)!;
-    const sibling = surfaceOf(other)!;
-    expect(primary.context() === sibling.context()).toBe(false);
-    expect(await sibling.page().evaluate(() => innerWidth)).toBe(viewport.width);
+    const primary = surfaceOf(context);
+    const sibling = surfaceOf(other);
+    if (primary && sibling) expect(primary.context() === sibling.context()).toBe(false);
+    expect(await other.screen.evaluate(() => innerWidth)).toBe(viewport.width);
+    await other.screen.evaluate(() => {
+      localStorage.setItem('context-owner', 'narrow');
+      return null;
+    });
+    expect(await screen.evaluate(() => localStorage.getItem('context-owner'))).toBeNull();
     await other.dispose();
-    expect(() => sibling.page()).toThrow();
-    expect(await primary.page().title()).toBe('Checkout');
+    if (sibling) expect(() => sibling.page()).toThrow();
+    expect(await screen.title()).toBe('Checkout');
     expect(await screen.evaluate(() => innerWidth)).toBe(width);
   });
 

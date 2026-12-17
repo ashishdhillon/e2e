@@ -150,12 +150,13 @@ Cada teste verifica um comportamento: prepare o estado inicial, aja rumo a um
 objetivo e, no fim, verifique o resultado.
 
 ```ts title="tests/shop.e2e.ts"
-import { test, expect } from 'e2e';
+import { test } from '@e2e-dev/web';
+import { expect } from 'e2e';
 
-test('filters the shop to items under $20', { session: 'customer' }, async ({ app, agent, screen }) => {
+test('filters the shop to items under $20', { session: 'customer' }, async ({ agent, screen }) => {
   const results = screen.getByRole('status', 'Results');
   const products = screen.getByRole('list', 'Products').getByRole('listitem');
-  await app.open('/shop');
+  await screen.navigate('/shop');
   await results.waitFor();
   await products.filter({ hasText: 'Leather Backpack, $90' }).waitFor();
 
@@ -176,9 +177,10 @@ test('filters the shop to items under $20', { session: 'customer' }, async ({ ap
   elemento-alvo e o `expect` tenta novamente até o seu tempo limite.
 - **Uma sessão separada para cada usuário, e nenhum segredo no teste.** Um
   [teste de preparação](/authentication) faz login com `credentials.user(name)`
-  e salva a sessão desse usuário. Um fluxo como um chat adiciona o segundo
-  usuário com [`context.create()`](/reference/context#create), partindo da
-  sessão salva desse usuário.
+  e salva a sessão desse usuário. Um teste de chat lista
+  `sessions: ['reviewer']` nas opções dele e restaura a sessão do segundo
+  usuário com
+  [`launch({ name: 'reviewer', session: 'reviewer' })`](/reference/context#launch).
 
 Enquanto itera, o agente roda só o teste que está editando, pelo número da
 linha, como em `npx e2e run tests/checkout.e2e.ts:3 --action-timeout 5000`,

@@ -1,6 +1,8 @@
-/** The clock's argument grammar, Playwright's own, and the step labels, which run on raw arguments before any check. */
+/** The clock's argument grammar, Playwright's own, the step labels, and in-page replay under advancing real time. */
+import vm from 'node:vm';
 import { describe, expect, it } from 'vitest';
 import { clockInstallLabel, clockTicks, clockTicksLabel, clockTime, clockTimeLabel, translateClockError } from '../../src/clock.ts';
+import { clockScript } from '../../src/chromium/page.ts';
 
 describe('clock arguments', () => {
   it('reads ticks as Playwright does: milliseconds, or ss, mm:ss, hh:mm:ss with fields under 60', () => {
@@ -70,5 +72,63 @@ describe('clock errors', () => {
       expect(translateClockError(failed(`clock.runFor: ${thrown}\n    at ClockController._callFirstTimer`), 'context.clock.runFor', 'runFor'))
         .toMatchObject({ code: 'EVALUATE_FAILED', message: `context.clock.runFor: a page timer threw: ${thrown}` });
     }
+  });
+});
+
+describe('clock replay script', () => {
+  /** Runs `clockScript` calls inside a sandbox whose native `performance.now()` advances on every read. */
+  function replayInAdvancingClock(steps: readonly { readonly call: Parameters<typeof clockScript>[0][number]; readonly at: number }[]): {
+    readonly readNow: () => number;
+    readonly runFor: (ms: number) => Promise<void>;
+  } {
+    let perfMs = 100;
+    const context: Record<string, unknown> = {
+      performance: {
+        now() {
+          perfMs += 5;
+          return perfMs;
+        },
+      },
+      setTimeout: globalThis.setTimeout,
+      clearTimeout: globalThis.clearTimeout,
+      requestAnimationFrame: () => 0,
+      cancelAnimationFrame: () => undefined,
+      MessageChannel: globalThis.MessageChannel,
+    };
+    context['window'] = context;
+    vm.createContext(context);
+    for (const step of steps) {
+      vm.runInContext(clockScript([step.call], step.at), context);
+    }
+    return {
+      readNow: () => vm.runInContext('Date.now()', context) as number,
+      runFor: (ms: number) => vm.runInContext(`globalThis.__pwClock.controller.runFor(${ms})`, context) as Promise<void>,
+    };
+  }
+
+  it('keeps pauseAt paused at the exact target time even when performance.now() ticks between calls', async () => {
+    const T0 = Date.parse('2024-02-02T08:00:00Z');
+    const HOUR = 3_600_000;
+    const { readNow, runFor } = replayInAdvancingClock([
+      { call: { method: 'install', ms: T0 }, at: 1_000 },
+      { call: { method: 'pauseAt', ms: T0 + HOUR }, at: 1_010 },
+    ]);
+    // Repeated reads must stay frozen at T0 + HOUR even though native performance.now() keeps advancing.
+    expect(readNow()).toBe(T0 + HOUR);
+    expect(readNow()).toBe(T0 + HOUR);
+    await runFor(500);
+    expect(readNow()).toBe(T0 + HOUR + 500);
+  });
+
+  it('clears a prior fixed time when pauseAt pauses at a later time', async () => {
+    const T0 = Date.parse('2024-02-02T08:00:00Z');
+    const HOUR = 3_600_000;
+    const { readNow, runFor } = replayInAdvancingClock([
+      { call: { method: 'setFixedTime', ms: T0 }, at: 1_000 },
+      { call: { method: 'pauseAt', ms: T0 + HOUR }, at: 1_010 },
+    ]);
+    expect(readNow()).toBe(T0 + HOUR);
+    await runFor(250);
+    expect(readNow()).toBe(T0 + HOUR + 250);
   });
 });

@@ -27,7 +27,7 @@ export interface PageReadOptions {
 
 /** The nodes one projection of a document listed. */
 export interface PageNodes {
-  readonly nodes: RawObservedNode[];
+  readonly nodes: (RawObservedNode & { readonly ariaRead?: { readonly role: string | null; readonly name: string | null; readonly level: number | null } })[];
   /** The id the reader stamped on each node's element, aligned with `nodes`. */
   readonly ids: string[];
   readonly truncated: boolean;

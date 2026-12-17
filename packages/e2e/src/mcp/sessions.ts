@@ -157,15 +157,18 @@ export class SessionRegistry<S extends NamedSession> {
   /**
    * Closes every session once the opens still running have settled, and
    * admits nothing from then on, so no session starts an app or a browser
-   * while the server goes away. Returns what each close it ran reported.
+   * while the server goes away. Returns what each close it ran reported, or
+   * rejects with the first close that failed once every close has settled.
    */
   async closeAll(reason: string, teardown: (session: S) => Promise<string>): Promise<string[]> {
     this.draining = true;
     await Promise.allSettled([...this.entries.values()].map((entry) => entry.opened));
     const closing = [...this.entries.values()].map((entry) => entry.phase).filter((phase) => phase.phase === 'closing');
-    const summaries = await Promise.all(this.live().map((session) => this.close(session.id, reason, teardown)));
+    const closes = await Promise.allSettled(this.live().map((session) => this.close(session.id, reason, teardown)));
     await Promise.allSettled(closing.map((phase) => phase.closed));
-    return summaries;
+    const failed = closes.find((close) => close.status === 'rejected');
+    if (failed !== undefined) throw failed.reason;
+    return closes.flatMap((close) => (close.status === 'fulfilled' ? [close.value] : []));
   }
 
   /** Every admitted session but `id`, with its entry. */

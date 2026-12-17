@@ -35,7 +35,7 @@ nenhuma mudança visível na UI.
 
 Sempre termine um teste com uma asserção. No modo `read-write`, o e2e só salva
 as gravações de `agent.act` no fim de um teste se uma verificação posterior
-passou. Uma verificação no fim confirma todo `agent.act` anterior a ela.
+passou. Uma verificação no fim confirma todo `agent.act` concluído antes dela.
 
 ```ts title="tests/cart.e2e.ts"
 import { expect, test } from 'e2e';

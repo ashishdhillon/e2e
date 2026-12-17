@@ -16,7 +16,7 @@
 
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
-import { graphql, setMarkerComment } from '../review-label/github.ts';
+import { graphql, setMarkerComment } from '../github/client.ts';
 import { COMMENT_MARKER, renderComment } from './comment.ts';
 import type { Result } from './markdown.ts';
 

@@ -1,5 +1,8 @@
+import path from 'node:path';
+import { inspect } from 'node:util';
 import { runInNewContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
+import { isE2EError, launch, type WindowContext as LaunchedWindowContext } from '@e2e-dev/core';
 import { defineEngine, FIRST_SCREEN, type EngineExtension, type EngineStepFactory } from '@e2e-dev/core/lib/engine/index';
 import type { TestWindowContext as WindowContext } from '../../src/types/context.ts';
 import type { Locator, WindowScreen } from '@e2e-dev/core/lib/types';
@@ -189,6 +192,36 @@ describe('context.screens', () => {
     expect(await context.screens({ title: 'Main', url: /receipt/ })).toEqual([]);
     expect(await failure(() => context.screens({ url: 5 } as never))).toMatchObject({ code: 'INVALID_ARGUMENT' });
   });
+});
+
+it.each(['screens', 'isActive', 'isClosed', 'title'] as const)('redacts failures from a launched context\'s %s() read', async (method) => {
+  const TOKEN = 'private-window-token';
+  const fake = createFakeEngine({ screens: {} });
+  await using context = await launch(fake.engine, { secrets: { TOKEN } }) as LaunchedWindowContext;
+  fake.screens!.relist(() => {
+    throw Object.assign(engineFailure('ENGINE_FAILURE', `cannot list ${TOKEN}`), { cause: { TOKEN } });
+  });
+  const error = await failure(() => method === 'screens' ? context.screens() : context.screen[method]());
+  expect(isE2EError(error)).toBe(true);
+  expect(error).toMatchObject({ code: 'ENGINE_FAILURE', message: 'cannot list <secret:TOKEN>' });
+  expect(error).not.toHaveProperty('cause');
+  expect((error as Error).stack).not.toContain(TOKEN);
+});
+
+it('keeps a stackless window read failure stackless, so no unredacted workspace path reaches the caller', async () => {
+  // Every frame a stack captured here could name sits under the repository.
+  const WORKSPACE = path.resolve(import.meta.dirname, '../../../..');
+  const fake = createFakeEngine({ screens: {} });
+  await using context = await launch(fake.engine, { secrets: { WORKSPACE } }) as LaunchedWindowContext;
+  fake.screens!.relist(() => {
+    const stackless = new TestError('ERROR', 'cannot list the windows');
+    delete stackless.stack;
+    throw stackless;
+  });
+  const error = await failure(() => context.screens());
+  expect(error).toMatchObject({ code: 'ERROR', message: 'cannot list the windows' });
+  expect((error as Error).stack).toBeUndefined();
+  expect(inspect(error, { showHidden: true })).not.toContain(WORKSPACE);
 });
 
 describe('a listing the engine says to retry', () => {

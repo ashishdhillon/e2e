@@ -9,16 +9,19 @@ import { SetupPrompt } from '../../snippets/setup-prompt-card.jsx';
 
 export const migrationPrompt = `Migre os testes do Selenium deste projeto para o e2e, um fluxo por vez. Documentação: \`https://e2e.com/docs/migrate/selenium.md\`
 
-1. Leia o guia de migração acima. Ele mapeia a configuração do Selenium e as chamadas do WebDriver para o e2e, e lista o que o e2e ainda não tem.
+1. Leia o guia de migração.
 2. Os testes do e2e são em TypeScript. Se a suíte do Selenium for em Java, Python ou outra linguagem, me pergunte onde o novo projeto de testes deve ficar, por exemplo uma pasta \`e2e/\` com o próprio \`package.json\`.
-3. Se esse projeto não tiver uma configuração do e2e (\`e2e.config.ts\`, \`.mts\`, \`.js\` ou \`.mjs\`), rode \`npx e2e init --yes\` (ou o equivalente em pnpm ou bun) nele. Ele escreve uma configuração e um teste de exemplo, e ainda não instala nada.
-4. Leia a skill do e2e (\`.agents/skills/e2e/SKILL.md\`, \`.claude/skills/e2e/SKILL.md\` ou \`node_modules/e2e/skills/e2e/SKILL.md\`; se nenhum existir ainda, rode \`npx skills add e2e-inc/e2e\` ou instale as dependências primeiro) e siga-a em todos os passos abaixo.
-5. Se você rodou o init, me pergunte qual modelo usar nos passos do agente: uma assinatura do ChatGPT, GitHub Copilot, OpenCode Console ou SuperGrok, uma chave de API ou um modelo local. Configure o modelo com o pacote do provedor dele. Se o modelo exigir login, me passe o comando \`npx e2e login\` e espere até eu confirmar.
+3. Se eu escolhi só localizadores, pule a configuração do agente. Caso contrário, mantenha meu provedor ou pergunte sobre Claude Code, Codex, GitHub Copilot ou outra assinatura antes de oferecer um modelo local, acesso por API ou só localizadores.
+4. Para uma configuração nova, rode \`npx e2e init --yes\` no projeto de testes
+   (ou o equivalente em pnpm ou bun). Escolha um \`--gateway <id>\` entre os
+   listados em \`e2e init --help\`, ou \`--gateway none\` para usar só
+   localizadores.
+5. Siga a skill do e2e (\`.agents/skills/e2e/SKILL.md\`, \`.claude/skills/e2e/SKILL.md\` ou \`node_modules/e2e/skills/e2e/SKILL.md\`). Para um provedor novo, configure-o e mostre o comando de login, se algum for necessário. Espere eu fazer login se isso for pedido.
 6. Defina no \`app\` do alvo a URL que todo \`driver.get\` usava e, se a suíte inicia o app, o comando que o inicia. Mova senhas e tokens para \`credentials\` ou \`secrets\`.
 7. Instale as dependências.
 8. Liste os page objects e os fluxos que os usam, e me pergunte qual mover primeiro. Sugira um page object e os fluxos dele.
 9. Reescreva esses fluxos como arquivos \`.e2e.ts\` em \`tests/\` (o e2e roda \`tests/**/*.e2e.ts\` por padrão) com as tabelas do guia. Confira “O que o e2e ainda não tem” antes de portar um fluxo. Se essa seção listar uma chamada de que o fluxo precisa, use a alternativa de “Use hoje” ou deixe o fluxo no Selenium e diga por quê. Prefira consultas por papel, rótulo e test id a CSS e XPath. Substitua toda espera e todo \`Thread.sleep\` por uma asserção de localizador. Restrinja consultas que correspondem a vários nós. Transforme o código de preparação do page object em uma fixture.
-10. Mantenha a navegação e as asserções finais determinísticas, com \`screen.navigate()\` e asserções de localizador. Onde uma sequência de interações roteirizadas quebra com frequência, proponha um objetivo \`agent.act\` no lugar dela.
+10. Comece com \`screen.navigate()\`. Ao usar passos do agente, prefira \`agent.act\` para fluxos de usuário. Termine com asserções de localizador.
 11. Rode os novos arquivos com \`npx e2e run <file>\` e corrija-os até eles passarem. Mantenha os testes do Selenium até eu confirmar que eles podem ser removidos.
 12. Resuma quais fluxos foram movidos, quais ficaram no Selenium e por quê.`;
 
@@ -33,7 +36,7 @@ precisa ser reescrita, então rode as duas suítes e mova um fluxo por vez.
 
 </SetupPrompt>
 
-Para uma migração que se estende por várias sessões, instale a [skill `e2e`](/migrate#let-an-agent-migrate-the-suite) para que seu agente continue portando uma fatia por vez enquanto a suíte antiga continua passando.
+Para uma migração que se estende por várias sessões, instale a [skill `e2e`](/migrate#let-an-agent-migrate-the-suite) para que seu agente continue portando uma fatia por vez enquanto a suíte antiga continua verde.
 
 ## Porte a configuração
 
@@ -96,10 +99,11 @@ test('signs in', async ({ screen, context }) => {
 | `wait.until(visibilityOf(...))`, `textToBe(...)`, `urlContains(...)` | `expect(locator).toBeVisible()`, `.toHaveText(...)`, `expect(screen).toHaveURL(/.../)` |
 | `switchTo().frame()`, `switchTo().alert().accept()` | `screen.frameLocator('#frame')`, `context.onDialog('accept')` antes da ação |
 | `switchTo().window(handle)`, `getWindowHandles()`, `switchTo().newWindow()` | Não há troca de aba: cada aba é uma tela que você controla diretamente. `context.screens()`, `context.newScreen()` e `context.waitForScreen(() => trigger)` para uma aba que o app abre, veja [Abas](/reference/web#tabs) |
-| Dois drivers em um teste, `multiremote` do WebdriverIO | `await context.create({ name: 'reviewer', session: 'reviewer' })` com `sessions: ['reviewer']` no teste, veja [Dois usuários em um teste](/authentication#two-users-in-one-test) |
+| Dois drivers em um teste, `multiremote` do WebdriverIO | `await launch({ name: 'reviewer', session: 'reviewer' })` com `sessions: ['reviewer']` no teste. Veja [Dois usuários em um teste](/authentication#two-users-in-one-test) |
 | `getCapabilities().getBrowserName()`, `getBrowserVersion()`, `browser.capabilities` do WebdriverIO | [`context.metadata.browser`](/reference/web#metadata), que é `chromium`, `firefox` ou `webkit` e nunca uma marca, e `context.metadata.version` |
 | `getCapabilities().getPlatformName()` | `process.platform` para um navegador na máquina do runner; para um navegador hospedado, `screen.evaluate(() => navigator.platform)` |
 | `executeScript(script, args)` | `screen.evaluate(fn, arg)`, só JSON na entrada e na saída |
+| `manage().logs().get('browser')` | Chame `snapshot()` em [`app.logs`](/reference/app#logs) para a saída do console e em [`app.errors`](/reference/app#errors) para os erros não capturados. Chamar `snapshot()` mantém as entradas armazenadas |
 | Page objects | Uma fixture de `test.extend`, ou um objetivo para `agent.act`, veja [Page objects](/page-object-model) |
 
 ## O que o e2e ainda não tem
@@ -115,7 +119,7 @@ que o e2e deixa de fora de propósito.
 | `ChromeOptions.addArguments`, `setBinary`, `Proxy`, `acceptInsecureCerts` | Inicie o Chrome ou o Edge com as flags e depois conecte-se com `web({ connect })` |
 | `@BeforeSuite`, `@AfterSuite`, fixtures do pytest com escopo de sessão, `onPrepare` do WebdriverIO | Uma vez por execução: o script que `app.command` inicia, ou um wrapper em volta de `e2e run`. Uma vez por arquivo: `beforeAll` e `afterAll`. Login: um `test.setup` de nível superior que salva uma sessão |
 | BrowserStack ou Sauce Labs para web | Seu próprio [provedor de navegadores](/reference/web#write-a-provider), se o fornecedor tiver um endpoint CDP |
-| `manage().logs()`, listeners de requisição, geolocalização | Modifique a página em `context.addInitScript`, registre as requisições em `context.route` |
+| Listeners de requisição, geolocalização | Registre as requisições em `context.route`, faça stub da geolocalização em `context.addInitScript` |
 | `setNetworkConditions` | Para offline, [`context.setNetwork('offline')`](/reference/web#setnetwork). Não há limitação de banda nem simulação de latência, então mantenha esses testes no Selenium |
 
 ### Ainda não

@@ -104,10 +104,10 @@ function windowMembers(context: ScreenContext, id: string): Omit<WindowScreen, k
   return {
     logs,
     errors,
-    title: () => read('title'),
+    title: () => steps.unrecorded(() => read('title')),
     ...(windows.hasUrl && { url: () => steps.run('resource', 'screen.url', '', () => read('url')) }),
-    isClosed: async (): Promise<boolean> => (await status()) === 'closed',
-    isActive: async (): Promise<boolean> => (await status()) === 'active',
+    isClosed: () => steps.unrecorded(async () => (await status()) === 'closed'),
+    isActive: () => steps.unrecorded(async () => (await status()) === 'active'),
     activate: (): Promise<void> => steps.run('screen', 'screen.activate', '', () => windows.focus(id, engine.operation())),
     close: (): Promise<void> =>
       steps.run('screen', 'screen.close', '', async () => {
@@ -279,10 +279,10 @@ function screensMembers(parts: ContextParts): Partial<WindowScreens<WindowScreen
   };
 
   return {
-    async screens(match?: ScreenMatcher): Promise<readonly WindowScreen[]> {
+    screens: (match?: ScreenMatcher) => steps.unrecorded(async () => {
       checkMatcher('context.screens', match);
       return (await windows.list(engine.operation())).screens.filter((each) => matches(each, match)).map(screenOf);
-    },
+    }),
     waitForScreen(what: (() => Promise<void>) | ScreenMatcher, options?: ActionOptions): Promise<WindowScreen> {
       const match = typeof what === 'function' ? undefined : what;
       if (typeof what !== 'function') {

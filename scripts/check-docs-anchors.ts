@@ -21,10 +21,10 @@ import { fileURLToPath } from 'node:url';
 import slugify, { slugifyWithCounter } from '@sindresorhus/slugify';
 import { DOCS_LANGUAGES } from './docs-languages.ts';
 import { pages } from './docs-pages.ts';
+import { split } from './docs-prose.ts';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const DOCS = join(ROOT, 'docs');
-const FENCE = /^ {0,3}(`{3,}|~{3,})/;
 const HEADING = /^ {0,3}(#{1,4})\s+(.+?)\s*#*\s*$/;
 const CUSTOM_ID = /\s*\{#([^}]+)\}$/;
 const COMPONENT = /<(Tab|Accordion|[a-z][\w-]*|ShowMore)\b([^>]*)>/g;
@@ -47,26 +47,9 @@ interface DocsJson {
   redirects?: { source: string; destination: string }[];
 }
 
-/**
- * The page's lines outside code fences, with their line numbers, so code
- * samples add no headings or links. A fence closes only on the same character
- * at least as long, as in CommonMark, so a four-backtick block can hold a
- * three-backtick one.
- */
+/** The page's lines with code blocks blanked, with their line numbers, so code samples add no headings or links. */
 function prose(source: string): [number, string][] {
-  const lines: [number, string][] = [];
-  let open: string | undefined;
-  source.split('\n').forEach((line, i) => {
-    const fence = FENCE.exec(line)?.[1];
-    if (open) {
-      if (fence && fence[0] === open[0] && fence.length >= open.length && line.trim() === fence) open = undefined;
-    } else if (fence) {
-      open = fence;
-    } else {
-      lines.push([i + 1, line]);
-    }
-  });
-  return lines;
+  return split(source).prose.map((line, i) => [i + 1, line]);
 }
 
 /** Decodes a percent-encoded anchor, keeping a malformed one as written. */

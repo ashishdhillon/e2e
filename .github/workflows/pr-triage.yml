@@ -40,6 +40,7 @@ jobs:
           ref: ${{ github.sha }}
           # Cone mode includes .github/team.txt and scripts/docs-languages.ts.
           sparse-checkout: |
+            scripts/github
             scripts/pr-policy
             scripts/pr-size
             scripts/workflow-run

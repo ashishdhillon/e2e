@@ -6,19 +6,18 @@
  */
 
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import type { BrowserContext } from 'playwright-core';
 import type { AppPermissionState } from '@e2e-dev/core/engine';
-import { surfaceOf, type WebEngine } from '../../src/index.ts';
+import { type WebEngine } from '../../src/index.ts';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
-import { appAt, call, openHandle, startWorker, type OpenedHandle } from '../helpers/harness.ts';
-import type { WebWorker } from '../../src/worker.ts';
+import { Connection } from '../../src/chromium/cdp/connection.ts';
+import { testPage, appAt, call, openHandle, startWorker, type OpenedHandle, type AnyWorker } from '../helpers/harness.ts';
 
 const operation = () => call({ timeoutMs: 30_000 });
 
 /** One worker for a target granting some permissions, and the handle it opened. */
 interface Booted {
   readonly engine: WebEngine;
-  readonly worker: WebWorker;
+  readonly worker: AnyWorker;
   opened: OpenedHandle;
 }
 
@@ -49,7 +48,7 @@ describe('app permissions', () => {
   async function copy(booted: Booted, text: string): Promise<string> {
     const { handle } = booted.opened;
     await handle.navigate({ url: app.url }, operation());
-    return surfaceOf(handle)!.page().evaluate(async (value) => {
+    return (await testPage(handle)).evaluate(async (value) => {
       try {
         await navigator.clipboard.writeText(value);
         return await navigator.clipboard.readText();
@@ -84,17 +83,21 @@ describe('app permissions', () => {
   it("opens a handle under 'all' on a browser that refuses one name as unknown, granting the rest", async () => {
     const booted = await boot('all');
     // Every context from here on answers like an older Chrome over CDP that does not know localNetworkAccess.
-    const prototype = Object.getPrototypeOf(surfaceOf(booted.opened.handle)!.context()) as BrowserContext;
-    const grant = prototype.grantPermissions;
-    const spy = vi.spyOn(prototype, 'grantPermissions').mockImplementation(async function (this: BrowserContext, names, options) {
-      if (names.includes('local-network-access')) throw new Error('browserContext.grantPermissions: Unknown permission type: localNetworkAccess');
-      return grant.call(this, names, options);
+    const send = Connection.prototype.send;
+    const attempts: string[][] = [];
+    const spy = vi.spyOn(Connection.prototype, 'send').mockImplementation(async function (this: Connection, method, params, session) {
+      if (method === 'Browser.grantPermissions') {
+        const { permissions } = params as { permissions: string[] };
+        attempts.push(permissions);
+        if (permissions.includes('localNetworkAccess')) throw new Error('Unknown permission type: localNetworkAccess');
+      }
+      return send.call(this, method, params, session);
     });
     try {
       await booted.opened.close();
       booted.opened = await openHandle(booted.worker);
       // Refused with the whole list, then granted without the unknown name.
-      expect(spy.mock.calls.map(([names]) => names.includes('local-network-access'))).toEqual([true, false]);
+      expect(attempts.map((names) => names.includes('localNetworkAccess'))).toEqual([true, false]);
       expect(await copy(booted, 'the rest')).toBe('the rest');
     } finally {
       spy.mockRestore();

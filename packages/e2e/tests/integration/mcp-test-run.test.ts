@@ -653,6 +653,20 @@ test('holds its turn', async ({ screen }) => {
   await shared.f1Gate;
 });
 `,
+        // Holds its turn in a beforeAll, outside any attempt, until the case releases it; the hook's deadline is 2 s away.
+        'tests/held-hook.e2e.ts': `import { beforeAll, test } from 'e2e';
+
+beforeAll(async () => {
+  test.setTimeout(2_000);
+  const shared = globalThis as unknown as { f1Held: () => void; f1Gate: Promise<void> };
+  shared.f1Held();
+  await shared.f1Gate;
+});
+
+test('runs after its hook', async ({ screen }) => {
+  await screen.navigate('/');
+});
+`,
         'tests/marked.e2e.ts': `import { writeFileSync } from 'node:fs';
 import { beforeAll, test } from 'e2e';
 
@@ -693,6 +707,111 @@ test('marks', async ({ screen }) => {
       expect(await holding).toMatch(/^Test "holds its turn" \(tests\/held\.e2e\.ts:\d+\) passed/);
       await sessions.closeAll('done');
       expect(existsSync(path.join(project.dir, 'marked.txt'))).toBe(false);
+    });
+
+    /** Arms the gate a held fixture test waits on: `held` settles once it has its turn, and `release` lets it go on. */
+    const gate = () => {
+      const shared = globalThis as unknown as { f1Held: () => void; f1Gate: Promise<void> };
+      let release = (): void => undefined;
+      const held = new Promise<void>((resolve) => {
+        shared.f1Held = resolve;
+      });
+      shared.f1Gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      return { held, release: () => release() };
+    };
+
+    /** The text of a tool result. */
+    const textOf = (result: { readonly content: readonly { readonly type: string; readonly text?: string }[] }): string =>
+      result.content.map((part) => (part.type === 'text' ? (part.text ?? '') : '')).join('\n');
+
+    it("keeps another session's run_code polls off the test that has its turn", async () => {
+      const sessions = inProcessHost(project);
+      const { held, release } = gate();
+      const holding = sessions.open({ test: 'tests/held.e2e.ts' });
+      await held;
+      const other = /^Session (\S+) open/.exec(await sessions.open({}))?.[1];
+      expect(other).toBeDefined();
+      // Polls past the end of the held test's body: on that test's budget it would stop there.
+      const code = "const started = Date.now(); await expect.poll(() => Date.now() - started > 1_500, { timeout: 10_000 }).toBe(true); return 'polled';";
+      const polled = sessions.call(other!, 'run_code', { code }, { signal: new AbortController().signal });
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      release();
+      const outcome = await holding;
+      expect(outcome).toMatch(/^Test "holds its turn" \(tests\/held\.e2e\.ts:\d+\) passed/);
+      expect(outcome).not.toContain('expect.poll');
+      const result = await polled;
+      const text = textOf(result);
+      expect(result.isError, text).not.toBe(true);
+      expect(text).toContain('Returned: "polled"');
+      await sessions.closeAll('done');
+    });
+
+    it("keeps another session's run_code polls off a suite hook that has its turn", async () => {
+      const sessions = inProcessHost(project);
+      // Opened first, so the hook holds its turn only while the code runs.
+      const other = /^Session (\S+) open/.exec(await sessions.open({}))?.[1];
+      expect(other).toBeDefined();
+      const { held, release } = gate();
+      const holding = sessions.open({ test: 'tests/held-hook.e2e.ts' });
+      await held;
+      // Polls past the hook's 2 s deadline: on that hook's budget it would stop there.
+      const code = "const started = Date.now(); await expect.poll(() => Date.now() - started > 3_000, { timeout: 10_000 }).toBe(true); return 'polled';";
+      const polled = sessions.call(other!, 'run_code', { code }, { signal: new AbortController().signal });
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      release();
+      expect(await holding).toMatch(/^Test "runs after its hook" \(tests\/held-hook\.e2e\.ts:\d+\) passed/);
+      const result = await polled;
+      const text = textOf(result);
+      expect(result.isError, text).not.toBe(true);
+      expect(text).toContain('Returned: "polled"');
+      await sessions.closeAll('done');
+    });
+
+    it("refuses e2e/runner from run_code while another session's test has its turn", async () => {
+      const sessions = inProcessHost(project);
+      const { held, release } = gate();
+      const holding = sessions.open({ test: 'tests/held.e2e.ts' });
+      await held;
+      const other = /^Session (\S+) open/.exec(await sessions.open({}))?.[1];
+      expect(other).toBeDefined();
+      const runner = new URL('../../dist/runner.js', import.meta.url).href;
+      const missing = path.join(project.dir, 'no-such-project');
+      const code = `const { run } = await import(${JSON.stringify(runner)}); return await run({ cwd: ${JSON.stringify(missing)} }).then(() => 'ran', (error) => error.code);`;
+      const result = await sessions.call(other!, 'run_code', { code }, { signal: new AbortController().signal });
+      release();
+      expect(await holding).toMatch(/^Test "holds its turn" \(tests\/held\.e2e\.ts:\d+\) passed/);
+      const text = textOf(result);
+      expect(result.isError, text).not.toBe(true);
+      expect(text).toContain('Returned: "RUNNER_BUSY"');
+      await sessions.closeAll('done');
+    });
+
+    it("refuses e2e/runner from run_code while another session's suite hook has its turn, and admits it once idle", async () => {
+      const sessions = inProcessHost(project);
+      // Opened first, so the hook holds its turn only while the code runs.
+      const other = /^Session (\S+) open/.exec(await sessions.open({}))?.[1];
+      expect(other).toBeDefined();
+      const { held, release } = gate();
+      const holding = sessions.open({ test: 'tests/held-hook.e2e.ts' });
+      await held;
+      const runner = new URL('../../dist/runner.js', import.meta.url).href;
+      const missing = path.join(project.dir, 'no-such-project');
+      // A run that is admitted gets as far as the missing project, and reports that instead.
+      const code = `const { run } = await import(${JSON.stringify(runner)}); return await run({ cwd: ${JSON.stringify(missing)} }).then((outcome) => 'ran ' + outcome.status, (error) => error.code);`;
+      // No attempt is published during a beforeAll, so only the hook says the process is busy.
+      const refused = await sessions.call(other!, 'run_code', { code }, { signal: new AbortController().signal });
+      release();
+      expect(await holding).toMatch(/^Test "runs after its hook" \(tests\/held-hook\.e2e\.ts:\d+\) passed/);
+      const refusedText = textOf(refused);
+      expect(refused.isError, refusedText).not.toBe(true);
+      expect(refusedText).toContain('Returned: "RUNNER_BUSY"');
+      const admitted = await sessions.call(other!, 'run_code', { code }, { signal: new AbortController().signal });
+      const admittedText = textOf(admitted);
+      expect(admitted.isError, admittedText).not.toBe(true);
+      expect(admittedText).toContain('Returned: "ran ');
+      await sessions.closeAll('done');
     });
 
     it('collect and run their tests one at a time, and both pass', async () => {

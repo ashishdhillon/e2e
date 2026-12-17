@@ -31,11 +31,11 @@
  * listing every problem.
  */
 
-import { existsSync, readFileSync } from 'node:fs';
-import { join, relative, sep } from 'node:path';
+import { existsSync } from 'node:fs';
+import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DOCS_LANGUAGES } from './docs-languages.ts';
-import { pages } from './docs-pages.ts';
+import { docsPath, pages, read } from './docs-pages.ts';
 import { FRONTMATTER, repeatedLines, split } from './docs-prose.ts';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
@@ -61,16 +61,6 @@ interface DocsJson {
 interface Navigation {
   tabs?: Record<string, string>;
   groups?: Record<string, string>;
-}
-
-/** A docs path relative to `docs/`, with `/` separators on every OS. */
-function docsPath(path: string): string {
-  return relative(DOCS, path).split(sep).join('/');
-}
-
-/** A page's source with LF line endings, so the patterns match a CRLF checkout too. */
-function read(path: string): string {
-  return readFileSync(path, 'utf8').replaceAll('\r\n', '\n');
 }
 
 /** What gives a page its anchors, in order (heading levels, tabs and accordions, explicit ids), and its code. */

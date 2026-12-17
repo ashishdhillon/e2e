@@ -225,8 +225,8 @@ export function screenLocation(app: string | undefined, title: string | undefine
   return parts.length === 0 ? undefined : parts.join(' / ');
 }
 
-/** The screenshot fields a viewport probe reads off agent-device's response. */
-export type RawScreenshotResult = Partial<Pick<CaptureScreenshotResult, 'path' | 'width' | 'height' | 'logicalWidth' | 'logicalHeight' | 'pixelDensity'>>;
+/** The screenshot fields a viewport probe and masking read off agent-device's response. */
+export type RawScreenshotResult = Partial<Pick<CaptureScreenshotResult, 'path' | 'width' | 'height' | 'logicalWidth' | 'logicalHeight' | 'pixelDensity' | 'coordinates'>>;
 
 /**
  * The device's logical screen size as its screenshot reports it, in points:

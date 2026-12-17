@@ -699,14 +699,14 @@ test('second', () => { console.log('test log'); });
 
 function exploreConfig(log: string, settings: string): string {
   return `import { json } from 'e2e/reporters';
-import { extracted, installFakeModel } from '../../helpers/fake-model.ts';
+import { installFakeModel } from '../../helpers/fake-model.ts';
 import { installFakeLoopModel } from '../../helpers/fake-loop-model.ts';
 ${log}
 let plans = 0;
 ` + fakeConfig('{}', `
   agents: { default: {
     model: installFakeLoopModel(() => [{ toolName: 'complete_step', input: { status: 'passed', summary: 'Checked the app.' } }]),
-    judge: installFakeModel(() => extracted(++plans === 1
+    judge: installFakeModel(() => (++plans === 1
       ? { decision: 'step', title: 'Home', instruction: 'Check the home screen', summary: '' }
       : { decision: 'finish', title: '', instruction: '', summary: 'The home screen passed its check.' })),
   } },

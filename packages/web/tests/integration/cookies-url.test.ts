@@ -11,8 +11,7 @@ import path from 'node:path';
 import { firefox, webkit } from 'playwright-core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { BrowserName } from '../../src/index.ts';
-import { appAt, driverOf, openHandle, startWorker, type OpenedHandle, type Driver } from '../helpers/harness.ts';
-import type { WebWorker } from '../../src/worker.ts';
+import { testPage, appAt, driverOf, openHandle, startWorker, type OpenedHandle, type Driver, type AnyWorker } from '../helpers/harness.ts';
 
 const BASE = 'http://app.example/';
 
@@ -24,7 +23,7 @@ const browsers: readonly { name: BrowserName; installed: boolean }[] = [
 
 describe.each(browsers)('context.cookies(urls) in $name', ({ name, installed }) => {
   const projectRoot = mkdtempSync(path.join(tmpdir(), 'e2e-cookies-url-'));
-  let worker: WebWorker;
+  let worker: AnyWorker;
   let opened: OpenedHandle;
   let browser: Driver;
 
@@ -32,7 +31,7 @@ describe.each(browsers)('context.cookies(urls) in $name', ({ name, installed }) 
     if (!installed) return;
     ({ worker } = await startWorker({ browser: name }, { projectRoot, app: appAt(BASE) }));
     opened = await openHandle(worker);
-    await opened.handle.ensurePage();
+    await testPage(opened.handle);
     browser = driverOf(opened.handle);
     await browser.setCookies([
       { name: 'host', value: '1', domain: 'app.example', path: '/' },

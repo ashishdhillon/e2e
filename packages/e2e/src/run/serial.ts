@@ -463,9 +463,14 @@ async function runSerialAttempt(
     const memberAttempt = await host.runAttempt(member, registered, realm, attemptIndex, {
       kind: 'serial',
       shared,
+      memberId,
     });
     // What a later member's agent reads as the steps before its own is the shared session's alone.
     shared.priorSteps.push(...memberAttempt.steps.filter(isOwnStep));
+    // A member's failed cleanup fails the group attempt's, and the run with it, as an ordinary test's does. Its errors stay on the member, whose page alone shows them.
+    if (memberAttempt.cleanup === 'failed') {
+      record.cleanup = 'failed';
+    }
     finishMember({
       id: memberId,
       index: memberIndex,

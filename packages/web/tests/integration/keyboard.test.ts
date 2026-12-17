@@ -1,9 +1,8 @@
 /** Held keyboard input through web screen hooks and native DOM events. */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { driverOf, openHandle, startWorker, type OpenedHandle, type Driver } from '../helpers/harness.ts';
-import type { WebWorker } from '../../src/worker.ts';
+import { driverOf, openHandle, startWorker, testPage, type OpenedHandle, type Driver, type AnyWorker } from '../helpers/harness.ts';
 describe('held keyboard input', () => {
-  let worker: WebWorker;
+  let worker: AnyWorker;
   let opened: OpenedHandle;
   let browser: Driver;
   beforeAll(async () => {
@@ -11,7 +10,7 @@ describe('held keyboard input', () => {
   });
   beforeEach(async () => {
     opened = await openHandle(worker);
-    const page = await opened.handle.ensurePage();
+    const page = await testPage(opened.handle);
     await page.setContent('<h1 id="events"></h1>');
     browser = driverOf(opened.handle);
     await browser.shown.evaluate(() => {

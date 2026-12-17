@@ -253,7 +253,8 @@ function serialMemberDetails(group: SerialGroupRecord, testId: string, passed: b
     screenshots: runs.flatMap((run) => requestedScreenshots(run.member?.steps ?? [], run.attempt.artifacts)),
     ...failureOf(own === undefined ? undefined : { failure: own.failure, artifacts: last?.attempt.artifacts ?? [] }),
     appLog: appLogSummary(own?.appLog ?? []),
-    cleanupErrors: cleanupErrorsOf(group.attempts),
+    // The member's own and the shared session's, never another member's.
+    cleanupErrors: cleanupErrorsOf(runs.map(({ attempt, member }) => ({ cleanup: attempt.cleanup, secondaryErrors: [...(member?.secondaryErrors ?? []), ...attempt.secondaryErrors] }))),
     skipReason: neverRan ? undefined : own.skip?.reason,
     replays: replayNotices(steps, configured),
   };

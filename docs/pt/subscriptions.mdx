@@ -226,9 +226,9 @@ Rode `npx e2e login` sem argumentos para ver quais contas estão conectadas,
 e `npx e2e logout` para remover uma. Tokens expirados são renovados
 automaticamente (inclusive entre workers em paralelo). Se um login salvo
 deixar de funcionar, o e2e diz qual comando `npx e2e login <provider>` rodar
-de novo. Quando o arquivo de credenciais não
-consegue salvar um login renovado (com o disco cheio, por exemplo), a chamada
-falha com o motivo, e esse processo continua usando o login. Veja a
+de novo. Quando o arquivo de credenciais não consegue salvar um login renovado
+(com o disco cheio, por exemplo), a chamada falha com o motivo, e esse processo
+continua usando o login. Veja a
 [referência da CLI](/reference/cli#e2e-login) para todas as flags.
 
 ## CI
@@ -406,10 +406,9 @@ acrescenta ao ambiente que entrega ao agente.
 
 O agente precisa aceitar o servidor MCP que o e2e fornece quando abre a
 sessão. O e2e usa HTTP em loopback se o agente anunciar MCP por HTTP, e stdio
-nos outros casos. O agente
-precisa informar as chamadas de ferramenta com identidades estruturadas de
-servidor e de ferramenta que o e2e consiga reconhecer. O e2e dá ao servidor
-MCP um nome único em cada sessão.
+nos outros casos. O agente precisa informar as chamadas de ferramenta com
+identidades estruturadas de servidor e de ferramenta que o e2e consiga
+reconhecer. O e2e dá ao servidor MCP um nome único em cada sessão.
 [Configuração da sessão ACP](https://agentclientprotocol.com/protocol/v1/session-setup#mcp-servers)
   </Tab>
 </Tabs>
@@ -544,10 +543,10 @@ embutido.
     quando ela tem um. Caso contrário, o agente os responde em uma segunda
     sessão, sem ferramentas, aberta por tentativa de teste. Nessa sessão,
     `vision` precisa de um agente que aceite imagens em um prompt.
-  - Uma entrada de agente com `executor` não aceita `tools`, então o agente
-    não recebe ferramentas do projeto de `defineTool`. Passe-as ao
-    [`agent.act`](/tools#pass-a-tool-to-one-call), cada uma com um
-    `z.object()` como `inputSchema`.
+  - Uma entrada de agente com `executor` não aceita `tools`, então o agente não
+    recebe ferramentas do projeto de `defineTool`. Em vez disso, passe-as ao
+    [`agent.act`](/tools#pass-a-tool-to-one-call), cada uma com um `z.object()`
+    como `inputSchema`.
   </Accordion>
 </AccordionGroup>
 

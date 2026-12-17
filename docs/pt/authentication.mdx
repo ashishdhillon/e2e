@@ -34,15 +34,15 @@ você seleciona apenas esse teste:
 import { test } from '@e2e-dev/web';
 import { expect, credentials } from 'e2e';
 
-test.setup('authenticate as admin', { sessions: ['admin'] }, async ({ app, screen, session, context }) => {
+test.setup('authenticate as admin', { sessions: ['admin'] }, async ({ screen, session, context }) => {
   const admin = credentials.user('admin');
 
-  await app.open('/login');
+  await screen.navigate('/login');
   await screen.getByLabel('Username').fill(admin.username);
   await screen.getByLabel('Password').fill(admin.password);
   await screen.getByRole('button', 'Sign in').tap();
 
-  await expect(context).toHaveURL('/dashboard');
+  await expect(screen).toHaveURL('/dashboard');
   await expect(screen.getByRole('status', 'Greeting')).toContainText('admin');
 
   await session.save('admin');
@@ -56,10 +56,10 @@ test.setup('authenticate as admin', { sessions: ['admin'] }, async ({ app, scree
 import { test } from '@e2e-dev/web';
 import { expect } from 'e2e';
 
-test('the dashboard opens directly', { session: 'admin' }, async ({ app, screen, context }) => {
-  await app.open('/dashboard');
+test('the dashboard opens directly', { session: 'admin' }, async ({ screen, context }) => {
+  await screen.navigate('/dashboard');
 
-  await expect(context).toHaveURL('/dashboard');
+  await expect(screen).toHaveURL('/dashboard');
   await expect(screen.getByRole('status', 'Greeting')).toHaveText(
     'Welcome back, admin!',
   );
@@ -89,8 +89,8 @@ pulados, enquanto os testes independentes continuam rodando.
 
 Em navegadores, uma sessão captura cookies, localStorage e IndexedDB (não o
 estado do servidor ou do banco de dados). Restaurar uma sessão não abre
-nenhuma página, então chame `app.open()` mesmo assim no início de cada teste.
-As sessões duram uma execução, são criptografadas em disco com uma chave
+nenhuma página, então chame `screen.navigate()` mesmo assim no início de cada
+teste. As sessões duram uma execução, são criptografadas em disco com uma chave
 mantida apenas em memória e são apagadas na limpeza. Veja
 [Sessões](/reference/security#sessions).
 
@@ -257,16 +257,16 @@ import { expect, credentials } from 'e2e';
 
 const PERSONAS = ['buyer', 'admin'] as const;
 
-test.setup('sign in each persona', { sessions: [...PERSONAS] }, async ({ app, screen, session, context }) => {
+test.setup('sign in each persona', { sessions: [...PERSONAS] }, async ({ screen, session, context }) => {
   for (const name of PERSONAS) {
     const user = credentials.user(name);
-    await app.open('/login');
+    await screen.navigate('/login');
     await screen.getByLabel('Username').fill(user.username);
     await screen.getByLabel('Password').fill(user.password);
     await screen.getByRole('button', 'Sign in').tap();
-    await expect(context).toHaveURL('/dashboard');
+    await expect(screen).toHaveURL('/dashboard');
     await session.save(name);
-    await app.open('/logout');
+    await screen.navigate('/logout');
   }
 });
 ```
@@ -279,8 +279,8 @@ import { describe, test } from '@e2e-dev/web';
 
 for (const persona of ['buyer', 'admin'] as const) {
   describe(`checkout as ${persona}`, { agent: persona, session: persona, tags: [persona] }, () => {
-    test('pays for one item', async ({ app, agent }) => {
-      await app.open('/cart');
+    test('pays for one item', async ({ agent, screen }) => {
+      await screen.navigate('/cart');
       await agent.act('pay for the item in the cart');
       await agent.assert('the order confirmation is shown');
     });
@@ -298,19 +298,18 @@ disso.
 
 ## Dois usuários em um teste
 
-`context.create()` adiciona um segundo usuário a um teste: outro contexto de
-navegador no mesmo navegador, com os próprios cookies, `app`, `screen` e `agent`.
-Indique a sessão salva da qual ele começa e liste essa sessão na opção
-`sessions` do teste para que o teste de preparação dela rode primeiro.
+Use a fixture `launch` para adicionar um segundo usuário com cookies, `screen`
+e `agent` separados. Liste a sessão salva do segundo usuário em `sessions` para
+que o teste de preparação dela rode primeiro. Passe essa sessão para `launch`.
 
 ```ts title="tests/review.e2e.ts"
 import { test } from '@e2e-dev/web';
 import { expect } from 'e2e';
 
-test('a reviewer sees the comment', { session: 'author', sessions: ['reviewer'] }, async ({ app, screen, context }) => {
-  const reviewer = await context.create({ name: 'reviewer', session: 'reviewer' });
-  await app.open('/documents/42');
-  await reviewer.app.open('/documents/42');
+test('a reviewer sees the comment', { session: 'author', sessions: ['reviewer'] }, async ({ screen, launch }) => {
+  const reviewer = await launch({ name: 'reviewer', session: 'reviewer' });
+  await screen.navigate('/documents/42');
+  await reviewer.screen.navigate('/documents/42');
 
   await screen.getByLabel('Comment').fill('Ready for review');
   await screen.getByRole('button', 'Post').tap();
@@ -319,18 +318,10 @@ test('a reviewer sees the comment', { session: 'author', sessions: ['reviewer'] 
 });
 ```
 
-- Sem `session`, o novo contexto começa sem login em alvos de navegador e
-  Electron.
-- O relatório lista os passos e o vídeo desse contexto sob `name`, e o
-  contexto fecha junto com o teste.
-- Funciona em alvos web, Electron e mobile. O Electron e o mobile não
-  salvam sessões, então `session` não se aplica a eles: o segundo processo do
-  Electron começa com dados vazios, e o mobile pega outro dispositivo livre do
-  pool do alvo, com os dados de app que esse dispositivo tiver. Alvos desktop
-  não têm suporte a isso.
-
-Veja [`context.create`](/reference/context#create) para as regras de nome e
-os erros.
+O relatório lista os passos e o vídeo do revisor sob `reviewer`. O teste fecha
+os dois contextos automaticamente. Veja a
+[referência de `launch`](/reference/context#launch) para as regras de nome, as
+engines compatíveis e como abrir um cliente em outro alvo.
 
 ## Próximos passos
 

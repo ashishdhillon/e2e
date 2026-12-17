@@ -7,15 +7,19 @@ import { SetupPrompt } from '../../snippets/setup-prompt-card.jsx';
 
 export const migrationPrompt = `Migre os testes salvos do TesterArmy deste projeto para o e2e, um grupo por vez. Documentação: \`https://e2e.com/docs/migrate/testerarmy.md\`
 
-1. Leia o guia de migração acima. Ele mapeia as configurações de projeto, os passos e os grupos do TesterArmy para o e2e e marca o que o e2e ainda não tem.
+1. Leia o guia de migração.
 2. Se você não tem ferramentas MCP \`testerarmy\`, adicione o servidor com \`npx add-mcp --global --name testerarmy https://tester.army/mcp\`. Se o Claude Code usa um \`CLAUDE_CONFIG_DIR\` personalizado, rode \`claude mcp add --transport http testerarmy https://tester.army/mcp\` em vez disso. Peça para eu fazer login e reiniciar a sessão, depois espere até eu confirmar.
 3. Chame \`list_projects\` e me pergunte qual projeto migrar. Leia o projeto com \`get_project\`, \`list_project_environments\`, \`list_project_credentials\`, \`list_project_memories\`, \`list_project_files\`, \`list_groups\` e \`list_tests\`. Use só ferramentas de leitura. Nunca crie, atualize, apague nem rode nada no TesterArmy.
-4. Se o projeto não tiver configuração do e2e (\`e2e.config.ts\`, \`.mts\`, \`.js\` ou \`.mjs\`), rode \`npx e2e init --yes\` (ou o equivalente em pnpm ou bun), com \`--engine mobile\` para um projeto mobile. Reescreva \`tests/example.e2e.ts\` para o app ou apague esse arquivo.
-5. Leia a skill do e2e (\`.agents/skills/e2e/SKILL.md\`, \`.claude/skills/e2e/SKILL.md\` ou \`node_modules/e2e/skills/e2e/SKILL.md\`; se nenhum existir ainda, rode \`npx skills add e2e-inc/e2e\` ou instale as dependências primeiro) e siga-a em todos os passos abaixo.
-6. Se você rodou o init, me pergunte qual modelo usar nos passos do agente: uma assinatura do ChatGPT, GitHub Copilot, OpenCode Console ou SuperGrok, uma chave de API ou um modelo local. Configure o modelo com o pacote do provedor dele. Se o modelo exigir login, me passe o comando \`npx e2e login\` e espere até eu confirmar.
+4. Se eu escolhi só localizadores, pule a configuração do agente. Caso contrário, mantenha meu provedor ou pergunte sobre Claude Code, Codex, GitHub Copilot ou outra assinatura antes de oferecer um modelo local, acesso por API ou só localizadores.
+5. Para uma configuração nova, rode \`npx e2e init --yes\` no projeto de testes
+   (ou o equivalente em pnpm ou bun). Escolha um \`--gateway <id>\` entre os
+   listados em \`e2e init --help\`, ou \`--gateway none\` para usar só
+   localizadores. Adicione \`--engine mobile\` para mobile. Adapte ou remova o
+   exemplo gerado.
+6. Siga a skill do e2e (\`.agents/skills/e2e/SKILL.md\`, \`.claude/skills/e2e/SKILL.md\` ou \`node_modules/e2e/skills/e2e/SKILL.md\`). Configure o provedor, se necessário, e instale as dependências que faltarem. Se eu precisar fazer login, mostre o comando e espere por mim.
 7. Porte o projeto para a configuração do e2e com a tabela “Porte o projeto” do guia. O TesterArmy nunca retorna senhas. Nomeie cada credencial em \`credentials\`, leia a senha dela de uma variável de ambiente e peça para eu definir essa variável.
 8. Liste os grupos e os testes de cada um, e me pergunte qual grupo mover primeiro. Sugira um pequeno, ou aquele com o teste de preparação de que os outros precisam.
-9. Para cada teste, leia-o com \`get_test\` e escreva um arquivo \`.e2e.ts\` em \`tests/\`, uma chamada com await por passo habilitado, com a tabela “Mapeie cada passo” do guia. Transforme um teste de preparação ou de login em um \`test.setup\` que salva uma sessão. Onde um passo, uma credencial ou uma configuração de projeto aparecer em “O que o e2e ainda não tem”, use a alternativa da linha correspondente (“Use hoje” ou “Use em vez disso”). Quando a linha não tiver nenhuma, deixe esse teste no TesterArmy e me diga por quê.
+9. Para cada teste, leia-o com \`get_test\` e escreva um arquivo \`.e2e.ts\` em \`tests/\`, uma chamada com await por passo habilitado, com a tabela “Mapeie cada passo” do guia. Transforme um teste de preparação ou de login em um \`test.setup\` que salva uma sessão. Onde um passo, uma credencial ou uma configuração de projeto aparecer em “O que o e2e ainda não tem”, use a alternativa da linha correspondente (“Use hoje” ou “Use em vez disso”). Quando a linha não tiver nenhuma, deixe esse teste no TesterArmy e me diga por quê. Se eu escolhi só localizadores, use chamadas de localizador e asserções de localizador no lugar de \`agent.act\` e \`agent.assert\`, e deixe um teste no TesterArmy quando um passo precisar do agente.
 10. Depois do último \`agent.assert\` de cada teste, adicione uma asserção de localizador sobre o mesmo estado final quando um rótulo ou test id nomear esse estado.
 11. Rode os novos arquivos com \`npx e2e run <file>\` e corrija-os até eles passarem. Mantenha os testes do TesterArmy até eu confirmar que eles podem ser removidos.
 12. Resuma quais testes foram movidos, quais ficaram no TesterArmy e por quê.`;
@@ -33,7 +37,7 @@ servidor MCP do TesterArmy e escreve os testes do e2e.
 
 </SetupPrompt>
 
-Para uma migração que se estende por várias sessões, instale a [skill `e2e`](/migrate#let-an-agent-migrate-the-suite) para que seu agente continue portando uma fatia por vez enquanto a suíte antiga continua passando.
+Para uma migração que se estende por várias sessões, instale a [skill `e2e`](/migrate#let-an-agent-migrate-the-suite) para que seu agente continue portando uma fatia por vez enquanto a suíte antiga continua verde.
 
 ## Conecte o servidor MCP do TesterArmy
 

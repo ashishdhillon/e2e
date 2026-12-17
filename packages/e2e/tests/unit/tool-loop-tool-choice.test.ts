@@ -345,6 +345,33 @@ describe('tool loop downgraded tool choice', () => {
     expect(step.metrics?.modelCalls).toBe(2);
   });
 
+  it.each([
+    {
+      maxModelCalls: 1,
+      respond: () => ({ text: 'Let me look around first.' }),
+      forced: ['tool:complete_step'],
+    },
+    {
+      maxModelCalls: 4,
+      respond: ({ turn }: { turn: number }) => (turn < 4 ? [{ toolName: 'peek', input: {} }] : { text: 'I think it is done.' }),
+      forced: ['required', 'required', 'tool:complete_step', 'tool:complete_step'],
+    },
+  ])(
+    'stops at maxModelCalls $maxModelCalls when the last forced turn answers in prose',
+    async ({ maxModelCalls, respond, forced }) => {
+      const model = installFakeLoopModel((call) => (call.toolChoice === 'auto' ? [conclude] : respond(call)));
+      const { fixtures, steps } = await runtime({ agents: { default: { tools: { peek }, model, maxModelCalls } } });
+
+      await expect(fixtures.agent.act('look around')).rejects.toMatchObject({ code: 'STEP_NO_CONCLUSION' });
+
+      expect(loopCalls.map((call) => call.toolChoice)).toEqual(forced);
+      // The prose reply was billed; no retry with auto follows it.
+      const step = steps.all()[0]!;
+      expect(step.metrics?.modelCalls).toBe(maxModelCalls);
+      expect(step.turns!.some((turn) => turn.outcome.includes('retrying with auto'))).toBe(false);
+    },
+  );
+
   it('starts later steps on the same model in auto', async () => {
     const model = installFakeLoopModel(downgradingForcedChoice(() => [conclude]));
     const { fixtures } = await runtime({ agents: { default: { model } } });

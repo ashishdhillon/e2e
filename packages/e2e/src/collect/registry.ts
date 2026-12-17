@@ -419,6 +419,7 @@ const TEST_OPTION_KEYS: readonly string[] = Object.keys({
   agent: true,
   trace: true,
   video: true,
+  failOnAppError: true,
 } satisfies Record<keyof TestOptions, true>);
 
 /** The keys `test.setup()` takes beside `sessions`, which registration lifts out first. */
@@ -432,6 +433,7 @@ const SETUP_OPTION_KEYS: readonly string[] = Object.keys({
   agent: true,
   trace: true,
   video: true,
+  failOnAppError: true,
 } satisfies Record<Exclude<keyof SetupOptions, 'sessions'>, true>);
 
 /** The keys `test.describe()` takes. */
@@ -449,6 +451,7 @@ const DESCRIBE_OPTION_KEYS: readonly string[] = Object.keys({
   agent: true,
   trace: true,
   video: true,
+  failOnAppError: true,
   serial: true,
   parallel: true,
   only: true,
@@ -470,6 +473,9 @@ function validateCommonOptions(options: TestOptions | DescribeOptions, label: st
   if (unknown !== undefined) throw new CollectionError(unknown);
   if (options.only !== undefined && typeof options.only !== 'boolean') {
     throw new CollectionError(`${label}: only must be true or false, got ${describeValue(options.only)}`);
+  }
+  if (options.failOnAppError !== undefined && typeof options.failOnAppError !== 'boolean') {
+    throw new CollectionError(`${label}: failOnAppError must be true or false, got ${describeValue(options.failOnAppError)}`);
   }
   if (options.timeout !== undefined) {
     if (!Number.isSafeInteger(options.timeout) || options.timeout <= 0) {
@@ -914,11 +920,11 @@ function createTestAPI(
     const options = typeof skip === 'string'
       ? { ...given, skip: skip === 'fixme' ? fixmeReason() : 'todo' }
       : skip === true
-        ? { ...given, skip: typeof given.skip === 'string' ? given.skip : true }
+        ? { ...given, skip: typeof given.skip === 'string' && given.skip !== '' ? given.skip : true }
         : given;
     const mode: TestMode = typeof skip === 'string'
       ? skip
-      : options.skip !== undefined && options.skip !== false ? 'skip' : 'normal';
+      : options.skip ? 'skip' : 'normal';
     return collector.registerTest('test', mode, title, options, [], fn, chain, namedBy, frames);
   };
   /** The `test()` call forms. */

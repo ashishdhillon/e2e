@@ -224,15 +224,21 @@ function viewOnce<Candidate extends object, View>(make: (candidate: Candidate) =
   };
 }
 
-/** The `WebResponse` over a Playwright response's metadata and a reader for its body bytes. */
+/**
+ * The `WebResponse` over a Playwright response's metadata and a reader for its body bytes.
+ * `ok` is the 2xx rule `request` and `toBeOK` hold to, not Playwright's `ok()`, which also passes status 0.
+ */
 function webResponse(
-  response: { url(): string; status(): number; headers(): Record<string, string> },
+  response: { url(): string; status(): number; statusText(): string; headers(): Record<string, string> },
   body: () => Promise<Buffer>,
 ): WebResponse {
   const text = async (): Promise<string> => new TextDecoder().decode(await body());
+  const status = response.status();
   return {
     url: response.url(),
-    status: response.status(),
+    status,
+    ok: status >= 200 && status <= 299,
+    statusText: response.statusText(),
     headers: response.headers(),
     body,
     // oxlint-disable-next-line e2e/no-unchecked-json -- public API: the caller names T, unknown by default

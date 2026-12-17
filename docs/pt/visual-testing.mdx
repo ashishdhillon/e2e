@@ -111,8 +111,8 @@ jobs:
 Baixe o artefato para dentro do projeto, confira as imagens e faça commit
 delas.
 
-Uma máquina sem capturas de tela próprias, como um Mac quando a CI armazena
-as de Linux, pode pular as comparações. Todo `toHaveScreenshot` passa então.
+Uma máquina sem capturas de tela próprias, como um Mac quando a CI armazena as
+de Linux, pode pular as comparações. Nesse caso, todo `toHaveScreenshot` passa.
 Passe `--ignore-snapshots` para uma execução, ou defina isso na configuração:
 
 ```ts title="e2e.config.ts"
@@ -155,12 +155,13 @@ await expect(screen).toHaveScreenshot('dashboard.png', {
 | `threshold` | `0.2` | Quanto a cor de um pixel pode variar e ainda contar como a mesma, de 0 a 1 |
 | `maxDiffPixels` | `0` | Quantos pixels podem diferir |
 | `maxDiffPixelRatio` | `0` | Que fração dos pixels pode diferir, de 0 a 1 |
+| `scale` | `'css'` | `'css'` captura um pixel de imagem por pixel CSS ou ponto lógico; `'device'` mantém os pixels nativos do dispositivo, sem reduzir a imagem |
 | `mask` | nenhum | Localizadores pintados por cima antes da comparação, para conteúdo que muda entre execuções |
 | `maskColor` | `#ff00ff` | Cor das caixas da máscara |
 | `timeout` | `expect.timeout` | Orçamento da asserção em milissegundos |
 
-Para definir uma tolerância para todas as chamadas, coloque-a na configuração.
-Uma opção que uma chamada define prevalece sobre ela:
+Para definir padrões para todas as chamadas, coloque-os na configuração. Uma
+opção que uma chamada define prevalece sobre o padrão:
 
 ```ts title="e2e.config.ts"
 import type { E2EConfig } from 'e2e';

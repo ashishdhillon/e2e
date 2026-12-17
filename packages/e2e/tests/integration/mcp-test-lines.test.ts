@@ -80,6 +80,7 @@ describe('e2e mcp test lines', { timeout: 120_000 }, () => {
     app = await startFixtureApp();
     project = createProject({
       'e2e.config.ts': CONFIG,
+      'fixtures/report.txt': 'A test attachment',
       'file.config.ts': "import { web } from '@e2e-dev/web';\n\nexport default { targets: [{ name: 'web', engine: web(), app: { url: new URL('./site/index.html', import.meta.url).href } }] };\n",
       'site/index.html': '<!doctype html><title>Report</title><h1>Report</h1>',
     });
@@ -175,6 +176,71 @@ describe('e2e mcp test lines', { timeout: 120_000 }, () => {
     replay = run.project;
     const result = resultByTitle(run.outcome, 'replays the drafted lines');
     expect(result.status, JSON.stringify(result.attempts.at(-1)?.error)).toBe('passed');
+  });
+
+  it('attaches a project file in a named iframe without drafting a future upload', async () => {
+    await client.callTool({ name: 'open_session', arguments: {} });
+    try {
+      await call('navigate', { url: '/frame-upload' });
+      const target = nodeId((await call('observe')).text, /button "Attach"/);
+      const uploaded = await call('upload', { target, files: ['fixtures/report.txt'] });
+      expect(uploaded.isError, uploaded.text).toBe(false);
+      expect((await call('observe')).text).toContain('status "report.txt"');
+      expect(uploaded.text).toContain('No test line: replay cannot verify the destination of an upload inside a frame');
+      const draft = (await call('test_lines')).text;
+      expect(draft).toContain('// upload: no test line');
+      expect(draft).not.toContain('setInputFiles');
+      expect(draft).not.toContain('report.txt');
+    } finally {
+      await client.callTool({ name: 'close_session', arguments: {} });
+    }
+  });
+
+  it('fills an iframe login without drafting credentials for a future document', async () => {
+    await client.callTool({ name: 'open_session', arguments: {} });
+    try {
+      await call('navigate', { url: '/frame-login' });
+      const user = nodeId((await call('observe')).text, /textbox "Username"/);
+      const typed = await call('type', { target: user, value: USERNAME });
+      expect(typed.isError, typed.text).toBe(false);
+      expect((await call('observe')).text).toContain('Username entered');
+      expect(typed.text).toContain('No test line: replay cannot verify the destination of a credential username inside a frame');
+      const target = nodeId((await call('observe')).text, /textbox "Password"/);
+      const filled = await call('type_secret', { target, name: 'admin.password' });
+      expect(filled.isError, filled.text).toBe(false);
+      expect((await call('observe')).text).toContain('Password entered');
+      expect(filled.text).toContain('No test line: replay cannot verify the destination of a secret inside a frame');
+      const draft = (await call('test_lines')).text;
+      expect(draft).toContain('// type: no test line');
+      expect(draft).toContain('// type_secret: no test line');
+      expect(draft).not.toContain('credentials.user');
+      expect(draft).not.toContain(USERNAME);
+      expect(draft).not.toContain(PASSWORD);
+    } finally {
+      await client.callTool({ name: 'close_session', arguments: {} });
+    }
+  });
+
+  it('replays the recorded tap through two same-origin frames', async () => {
+    await client.callTool({ name: 'open_session', arguments: {} });
+    try {
+      await call('navigate', { url: '/frame-nested' });
+      expect((await call('locate', { role: 'button', name: 'Frame button' })).text).toContain('0 nodes match');
+      const target = nodeId((await call('observe')).text, /button "Frame button"/);
+      const tapped = await call('tap', { target });
+      expect(tapped.text).toContain('Frame clicked');
+      const draft = (await call('test_lines')).text;
+      const line = draft.split('\n').find((entry) => entry.startsWith('await screen.frameLocator('));
+      expect(line, draft).toMatch(/^await screen\.frameLocator\(.+checkout.+\)\.frameLocator\(.+nth-child.+\)\.getByRole\("button", "Frame button"\)\.tap\(\); \/\/ frame selected by position$/);
+      expect(tapped.text).toContain(`Test line: ${line}`);
+      await call('navigate', { url: '/frame-nested' });
+      expect((await call('observe')).text).toContain('button "Frame button"');
+      const replayed = await call('run_code', { code: line });
+      expect(replayed.isError, replayed.text).toBe(false);
+      expect((await call('observe')).text).toContain('button "Frame clicked"');
+    } finally {
+      await client.callTool({ name: 'close_session', arguments: {} });
+    }
   });
 
   it('opens a file app at a path relative to its file, so the draft names no directory of this machine', async () => {

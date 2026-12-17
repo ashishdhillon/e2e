@@ -7,16 +7,20 @@ import { SetupPrompt } from '../../snippets/setup-prompt-card.jsx';
 
 export const migrationPrompt = `Migre a suíte XCUITest deste projeto para o e2e, uma classe de teste por vez. Documentação: \`https://e2e.com/docs/migrate/xcuitest.md\` e \`https://e2e.com/docs/mobile.md\`
 
-1. Leia o guia de migração acima. Ele mapeia a configuração de testes do Xcode, o \`XCUIApplication\`, as consultas de elementos, os gestos e as chamadas de \`XCTAssert\` para o e2e, e lista o que o e2e ainda não tem. O guia mobile cobre simuladores, iPhones físicos e builds do app.
+1. Leia o guia de migração e o guia mobile.
 2. Os testes do e2e rodam no Node, em TypeScript. Se o projeto não tiver \`package.json\`, crie o projeto de testes em uma pasta \`e2e/\` ao lado do \`.xcodeproj\` ou do \`.xcworkspace\`.
-3. Se o projeto de testes não tiver uma configuração do e2e (\`e2e.config.ts\`, \`.mts\`, \`.js\` ou \`.mjs\`), rode \`npx e2e init --yes --engine mobile\` (ou o equivalente em pnpm ou bun) nele. Ele escreve uma configuração mobile com um alvo iOS e um teste de exemplo contra o app Settings, e ainda não instala nada. Reescreva \`tests/example.e2e.ts\` para o seu app ou apague esse arquivo.
-4. Leia a skill do e2e (\`.agents/skills/e2e/SKILL.md\`, \`.claude/skills/e2e/SKILL.md\` ou \`node_modules/e2e/skills/e2e/SKILL.md\`; se nenhum deles existir ainda, rode \`npx skills add e2e-inc/e2e\` ou instale as dependências primeiro) e siga-a em todos os passos abaixo.
-5. Se você rodou o init, me pergunte qual modelo usar nos passos do agente: uma assinatura do ChatGPT, GitHub Copilot, OpenCode Console ou SuperGrok, uma chave de API ou um modelo local. Configure o modelo com o pacote do provedor dele. Se o modelo exigir login, me passe o comando \`npx e2e login\` e espere até eu confirmar.
+3. Se eu escolhi só localizadores, pule a configuração do agente. Caso contrário, mantenha meu provedor ou pergunte sobre Claude Code, Codex, GitHub Copilot ou outra assinatura antes de oferecer um modelo local, acesso por API ou só localizadores.
+4. Para uma configuração nova, rode \`npx e2e init --yes --engine mobile\` no
+   projeto de testes (ou o equivalente em pnpm ou bun). Escolha um
+   \`--gateway <id>\` entre os listados em \`e2e init --help\`, ou
+   \`--gateway none\` para usar só localizadores. Adapte ou remova o exemplo
+   gerado.
+5. Siga a skill do e2e (\`.agents/skills/e2e/SKILL.md\`, \`.claude/skills/e2e/SKILL.md\` ou \`node_modules/e2e/skills/e2e/SKILL.md\`). Para um provedor novo, configure-o e mostre o comando de login, se algum for necessário. Espere eu fazer login se isso for pedido.
 6. Porte o scheme e o test plan do Xcode para o \`e2e.config.ts\`: \`mobile({ platform: 'ios', device })\` e \`app: { bundleId, appPath, launchArguments, permissions }\`, a partir do \`PRODUCT_BUNDLE_IDENTIFIER\` e da configuração de testes. Mova senhas e tokens para \`credentials\` ou \`secrets\`.
 7. Instale as dependências, depois rode \`npx e2e doctor\` (e2e 0.23.0 ou mais recente) e corrija o que ele apontar.
 8. Liste as classes \`XCTestCase\` do target de testes de UI e me pergunte qual mover primeiro. Sugira um fluxo cujas esperas com \`waitForExistence\` ou consultas de elementos frágeis quebram com frequência.
 9. Confira cada chamada do XCUITest nessa classe em “O que o e2e ainda não tem”. Use a entrada de “Use hoje” ou “Use em vez disso”, ou deixe o teste no XCUITest e diga por quê. Depois reescreva o teste como um arquivo \`.e2e.ts\` em \`tests/\` (o e2e roda \`tests/**/*.e2e.ts\` por padrão) com as tabelas de mapeamento do guia. Comece o teste com \`app.open()\`, já que nada é iniciado sozinho.
-10. Mantenha a inicialização e as asserções finais determinísticas, com \`app.open()\` e asserções de localizador. Onde uma sequência de toques roteirizados quebra com frequência, proponha um objetivo \`agent.act\` no lugar dela.
+10. Comece com \`app.open()\`. Ao usar passos do agente, prefira \`agent.act\` para fluxos de usuário. Termine com asserções de localizador.
 11. Faça o build e instale o \`.app\` no simulador, rode o novo arquivo com \`npx e2e run <file>\` e corrija-o até ele passar. Mantenha o teste em Swift no target de testes de UI até eu confirmar que ele pode ser removido.
 12. Resuma quais testes foram movidos, quais ficaram no XCUITest e por quê.`;
 
@@ -32,7 +36,7 @@ enquanto você move uma classe de teste por vez.
 
 </SetupPrompt>
 
-Para uma migração que se estende por várias sessões, instale a [skill `e2e`](/migrate#let-an-agent-migrate-the-suite) para que o seu agente continue portando uma fatia por vez enquanto a suíte antiga continua verde.
+Para uma migração que se estende por várias sessões, instale a [skill `e2e`](/migrate#let-an-agent-migrate-the-suite) para que seu agente continue portando uma fatia por vez enquanto a suíte antiga continua verde.
 
 ## Porte a configuração
 
@@ -42,7 +46,7 @@ Para uma migração que se estende por várias sessões, instale a [skill `e2e`]
 | --- | --- |
 | Target do UI Testing Bundle (`*UITests.swift`) | Pasta `e2e/` com `tests/**/*.e2e.ts` |
 | `PRODUCT_BUNDLE_IDENTIFIER` | `app: { bundleId }` no alvo |
-| Produto de build `.app` no DerivedData | `app: { appPath }`, instalado com `xcrun simctl install` ou `context.installApp()` |
+| Produto de build `.app` no DerivedData | `app: { appPath }`, instalado com `xcrun simctl install` ou `app.install()` |
 | `-destination 'platform=iOS Simulator,name=iPhone 17'` | `mobile({ platform: 'ios', device: 'iPhone 17' })` |
 | `app.launchArguments` | `app.launchArguments` no alvo: uma lista de strings para `ProcessInfo.processInfo.arguments`, ou um objeto para argumentos de `UserDefaults` |
 | Execução paralela do Test Plan (clones do simulador) | `workers` com um conjunto `device: ['iPhone 17', 'iPhone 17 Pro']` |
@@ -156,7 +160,7 @@ await agent.act('sign in as {username}', { params: { username: ada.username, pas
 | `app.tables["orders"].cells.element(boundBy: 2)` | `screen.getByTestId('orders').getByRole('listitem').nth(2)` |
 | `.firstMatch` | `.first()` |
 | `NSPredicate(format: "label CONTAINS[c] %@", "Ada")` | `screen.getByLabel(/ada/i)` ou `screen.getByLabel('Ada', { exact: false })` |
-| `NSPredicate(format: "identifier == %@ AND label == %@", "row", "Total")` | `context.locator('id=row label="Total"')` (compara sem diferenciar maiúsculas de minúsculas, depois de reduzir os espaços em branco); quando `row` já é único, `screen.getByTestId('row')` com `expect(...).toHaveAttribute('label', 'Total')` |
+| `NSPredicate(format: "identifier == %@ AND label == %@", "row", "Total")` | `screen.locator('id=row label="Total"')` (compara sem diferenciar maiúsculas de minúsculas, depois de reduzir os espaços em branco); quando `row` já é único, `screen.getByTestId('row')` com `expect(...).toHaveAttribute('label', 'Total')` |
 
 `getByText`, `getByLabel` e `getByTestId` comparam a string inteira e
 diferenciam maiúsculas de minúsculas. Como no XCUITest sem `.firstMatch`, uma
@@ -173,7 +177,7 @@ completo dos tipos do iOS.
 | `.press(forDuration: 1.5)` | `.longPress({ duration: 1500 })` (padrão de 1000 ms) |
 | `.typeText("Ada")` | `.fill('Ada')` (limpa antes) ou `.pressSequentially('Ada')` (digita sem limpar) |
 | `.typeText("\n")`, `.typeText(XCUIKeyboardKey.delete.rawValue)` | `.press('Enter')`, `.press('Backspace')`. No iOS do Revyl, o Backspace é [`UNSUPPORTED_CAPABILITY`](/reference/mobile#keyboard): use `.fill()` com o texto mais curto nesse caso |
-| `app.keys["Return"].tap()` | `context.keyboard.press('Enter')` |
+| `app.keys["Return"].tap()` | `screen.keyboard.press('Enter')` |
 | `.swipeUp()`, `.swipeDown()`, `.swipeLeft()`, `.swipeRight()` | `.swipe({ direction: 'down' })`, `'up'`, `'right'`, `'left'`. O XCUITest nomeia a direção do dedo, e o e2e, a do conteúdo |
 | `.press(forDuration: 0.5, thenDragTo: target)` | `.dragTo(target)` |
 | `el.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()` | `.tap()`; para outro deslocamento normalizado entre 0 e 1, multiplique pela largura e pela altura de `el.boundingBox()` para `.tap({ position: { x, y } })`, e some o `x` e o `y` da caixa para `screen.tapAt({ x, y })` |
@@ -187,8 +191,8 @@ completo dos tipos do iOS.
 | --- | --- |
 | `XCTAssertTrue(el.waitForExistence(timeout: 10))` | `await expect(el).toBeAttached({ timeout: 10_000 })` (ou `toBeVisible` quando o elemento também não pode estar coberto) |
 | `XCTAssertTrue(el.exists)`, `XCTAssertFalse(el.exists)` | `await expect(el).toBeAttached()`, `toBeAttached({ attached: false })` |
-| `XCTAssertTrue(el.isHittable)` | `await expect(el).toBeVisible()`, ou `await expect(context.locator('id=... hittable')).toBeAttached()` quando é a própria hittability que o teste protege |
-| `XCTAssertFalse(el.isHittable)` | `await expect(el).toBeHidden()`, `toBeDisabled()` quando o elemento continua visível mas desabilitado, ou `await expect(context.locator('id=... hittable')).toBeAttached({ attached: false })` |
+| `XCTAssertTrue(el.isHittable)` | `await expect(el).toBeVisible()`, ou `await expect(screen.locator('id=... hittable')).toBeAttached()` quando é a própria hittability que o teste protege |
+| `XCTAssertFalse(el.isHittable)` | `await expect(el).toBeHidden()`, `toBeDisabled()` quando o elemento continua visível mas desabilitado, ou `await expect(screen.locator('id=... hittable')).toBeAttached({ attached: false })` |
 | `el.waitForNonExistence(timeout: 5)` | `await expect(el).toBeAttached({ attached: false, timeout: 5_000 })` (use um localizador por test id, rótulo ou texto quando o teclado puder cobrir o elemento) |
 | `XCTAssertEqual(el.label, "Welcome")` | `await expect(el).toHaveAccessibleName('Welcome')` ou `toHaveText('Welcome')` |
 | `XCTAssertEqual(el.value as? String, "ada@example.test")` | `await expect(el).toHaveValue('ada@example.test')` |
@@ -197,18 +201,18 @@ completo dos tipos do iOS.
 | `XCTAssertTrue(el.isSelected)` | `await expect(el).toBeSelected()` |
 | `XCTAssertEqual(app.cells.count, 5)` | `await expect(screen.getByRole('listitem')).toHaveCount(5)` |
 | `XCTNSPredicateExpectation`, `wait(for:timeout:)` | `await expect.poll(async () => ...).toBe(...)` |
-| `XCTAttachment(screenshot: app.screenshot())` | `app.screenshot('label')`, `locator.screenshot('label')`, ou [`toHaveScreenshot`](/visual-testing) para comparar |
+| `XCTAttachment(screenshot: app.screenshot())` | `screen.screenshot('label')`, `locator.screenshot('label')`, ou [`toHaveScreenshot`](/visual-testing) para comparar |
 
 </Accordion>
 <Accordion title="App, dispositivo e ciclo de vida">
 
 | XCUITest | e2e |
 | --- | --- |
-| `app.launch()` | `await app.open()` (ou `app.restart()` para uma nova inicialização no meio do teste) |
-| `app.activate()` | `await context.openApp('com.example.app')` sem `relaunch` |
-| `app.terminate()` | `await context.closeApp()` |
-| `XCUIApplication(bundleIdentifier: "com.apple.Preferences").launch()` | `await context.openApp('com.apple.Preferences', { relaunch: true })` |
-| `app.open(URL(string: "myapp://orders/42")!)` | `await context.openLink('myapp://orders/42')` |
+| `app.launch()` | `await app.open()` (ou `app.open({ restart: true })` para uma nova inicialização no meio do teste) |
+| `app.activate()` | `await app.open()` |
+| `app.terminate()` | `await app.close()` |
+| `XCUIApplication(bundleIdentifier: "com.apple.Preferences").launch()` | `await app.open({ app: 'com.apple.Preferences', restart: true })` |
+| `app.open(URL(string: "myapp://orders/42")!)` | `await screen.navigate('myapp://orders/42')` |
 | `XCUIDevice.shared.orientation = .landscapeLeft` | `await context.setOrientation('landscape-left')` |
 | `XCUIDevice.shared.press(.home)` | `await context.home()` |
 | `XCUIDevice.shared.press(.volumeUp)` | `await context.pressButton('volume-up')` (somente em iPhone ou iPad físico) |
@@ -269,7 +273,7 @@ fica fora do relatório e da ocultação de segredos.
 | `app.launchEnvironment` | Passe uma flag em `app.launchArguments` e leia `ProcessInfo.processInfo.arguments` no app |
 | `pickerWheels.adjust(toPickerWheelValue:)`, `sliders.adjust(toNormalizedSliderPosition:)` | Deslize com `screen.swipe({ from, to })` e leia `.inputValue()`, ou use um objetivo `agent.act` |
 | `pinch(withScale:velocity:)`, `rotate(_:withVelocity:)`, `twoFingerTap()` | `client.interactions.pinch()` ou `client.interactions.gesture()` pelo [`unstable_raw`](/reference/mobile#unstable_raw) |
-| `app.state` (`.runningBackground`, `.notRunning`) | Parcial: `context.isAppInstalled()` para saber se está instalado. No iOS, `context.foregroundApp()` nomeia o app que a sessão abriu, não o que está na frente, então o estado de primeiro e de segundo plano não tem equivalente |
+| `app.state` (`.runningBackground`, `.notRunning`) | Parcial: `app.isInstalled()` para saber se está instalado. No iOS, `context.foregroundApp()` nomeia o app que a sessão abriu, não o que está na frente, então o estado de primeiro e de segundo plano não tem equivalente |
 | SpringBoard (`com.apple.springboard`) para a central de notificações ou alertas | `context.home()`, `context.alert('accept' \| 'dismiss')`, ou `screen.swipe({ from, to })` a partir da borda superior. Envie uma notificação push com `xcrun simctl push` a partir do Node |
 | `resetAuthorizationStatus` para `health`, `homekit`, `speech`, `userTracking` | Toque no botão do prompt ou use `context.alert('accept')` |
 | Logs do sistema e logs de crash no `.xcresult` | Rode `xcrun simctl spawn <udid> log stream` a partir de um step da CI ou de um hook |
@@ -301,7 +305,7 @@ fica fora do relatório e da ocultação de segredos.
 ## O que é diferente de propósito
 
 - O e2e não instala nada por conta própria. Instale o `.app` antes da
-  execução, ou chame `context.installApp()` uma vez por dispositivo em uma
+  execução, ou chame `app.install()` uma vez por dispositivo em uma
   fixture.
 - O e2e não espera a fila principal do app ou as animações ficarem ociosas
   como faz a verificação de quiescência do XCUITest. As ações esperam o alvo

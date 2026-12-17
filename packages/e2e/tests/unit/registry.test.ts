@@ -213,7 +213,7 @@ describe('registration', () => {
     expect(registration.tests.map((item) => [item.mode, item.options, item.tags])).toEqual([
       ['skip', { tags: ['@fs'], timeout: 5000, skip: true }, ['@fs']],
       ['skip', { skip: 'no inotify on macOS' }, []],
-      ['skip', { skip: '' }, []],
+      ['skip', { skip: true }, []],
       ['skip', { skip: true }, []],
       ['skip', { only: true, skip: true }, []],
       ['normal', { tags: ['@fs'] }, ['@fs']],
@@ -552,6 +552,12 @@ describe('registration', () => {
     );
     await expect(collectModule(async () => test('x', { only: 'yes' } as never, noop))).rejects.toThrow(
       'test options: only must be true or false, got "yes"',
+    );
+    await expect(collectModule(async () => test('x', { failOnAppError: 'yes' } as never, noop))).rejects.toThrow(
+      'test options: failOnAppError must be true or false, got "yes"',
+    );
+    await expect(collectModule(async () => test.describe('group', { failOnAppError: 1 } as never, () => {}))).rejects.toThrow(
+      'describe options: failOnAppError must be true or false, got 1',
     );
     // describe.only rejects what describe() rejects, including keys a spread would drop.
     const hidden = Object.defineProperty({}, 'bogus', { value: 1, enumerable: false });

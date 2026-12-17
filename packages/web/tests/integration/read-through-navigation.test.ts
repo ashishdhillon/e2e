@@ -10,14 +10,24 @@
  */
 
 import { EventEmitter } from 'node:events';
+import { existsSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Page } from 'playwright-core';
+import { webkit, type Page } from 'playwright-core';
 import { EngineError } from '@e2e-dev/core/engine';
+import { missingBrowserLibraries } from '../../src/install.ts';
 import { readThroughNavigation, throughNavigation } from '../../src/navigation-reads.ts';
-import type { WebWorker } from '../../src/worker.ts';
-import { appAt, call, openHandle, startWorker, type OpenedHandle } from '../helpers/harness.ts';
+import { appAt, call, openHandle, startWorker, type OpenedHandle, type AnyWorker, playwrightOf } from '../helpers/harness.ts';
+
+let hasWebKit = existsSync(webkit.executablePath());
+if (hasWebKit && process.platform === 'linux') {
+  // WebKit can use a wrapper script, which ldd cannot inspect.
+  const missing = await missingBrowserLibraries('webkit', process.env, false);
+  const browser = missing.length === 0 ? await webkit.launch({ timeout: 10_000 }).catch(() => undefined) : undefined;
+  hasWebKit = browser !== undefined;
+  await browser?.close();
+}
 
 /** The race Playwright reports when the document a read runs in is replaced. */
 const RACE = 'page.evaluate: Execution context was destroyed, most likely because of a navigation';
@@ -55,11 +65,11 @@ function startServer(): Promise<{ server: Server; origin: string }> {
   });
 }
 
-describe('readThroughNavigation', () => {
+describe.runIf(hasWebKit)('readThroughNavigation', () => {
   const operation = (timeoutMs = 10_000) => call({ timeoutMs });
   let server: Server;
   let origin: string;
-  let worker: WebWorker;
+  let worker: AnyWorker;
   let opened: OpenedHandle;
   let page: Page;
 
@@ -81,12 +91,12 @@ describe('readThroughNavigation', () => {
 
   beforeAll(async () => {
     ({ server, origin } = await startServer());
-    ({ worker } = await startWorker({ viewport: { width: 320, height: 200 } }, { app: appAt(`${origin}/`) }));
+    ({ worker } = await startWorker({ browser: 'webkit', viewport: { width: 320, height: 200 } }, { app: appAt(`${origin}/`) }));
   });
 
   beforeEach(async () => {
     opened = await openHandle(worker);
-    page = await opened.handle.ensurePage();
+    page = await playwrightOf(opened.handle).ensurePage();
     await page.goto(`${origin}/page?name=first`);
   });
 

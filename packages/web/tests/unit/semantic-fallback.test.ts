@@ -4,8 +4,7 @@ import { EngineError, TestError, type EngineCall } from '@e2e-dev/core/engine';
 import { ElementList } from '../../src/element-list.ts';
 import { captureDocument, ROOT_NODE_ID } from '../../src/observation.ts';
 import { BrowserConnection } from '../../src/browser-connection.ts';
-import { call, openHandle, startWorker } from '../helpers/harness.ts';
-import type { WebWorker } from '../../src/worker.ts';
+import { call, openHandle, startWorker, type AnyWorker, playwrightOf } from '../helpers/harness.ts';
 
 vi.mock('../../src/observation.ts', async (original) => ({
   ...await original<typeof import('../../src/observation.ts')>(),
@@ -13,7 +12,7 @@ vi.mock('../../src/observation.ts', async (original) => ({
 }));
 
 const TIMEOUT = new EngineError('OPERATION_TIMEOUT', 'semantic reader timed out', { retryable: false });
-const workers = new Set<WebWorker>();
+const workers = new Set<AnyWorker>();
 const operation = (signal = new AbortController().signal): EngineCall => call({ signal, timeoutMs: 1_000, origin: 'agent' });
 
 /** Opens an actual handle whose independent mask probes can fail without a semantic reader. */
@@ -51,10 +50,10 @@ async function setup() {
     }),
   } as unknown as Browser;
   vi.spyOn(BrowserConnection.prototype, 'acquire').mockResolvedValue(browser);
-  const { worker } = await startWorker();
+  const { worker } = await startWorker({ browser: 'firefox' });
   workers.add(worker);
   const { handle: surface } = await openHandle(worker);
-  await surface.ensurePage();
+  await playwrightOf(surface).ensurePage();
   vi.mocked(captureDocument).mockRejectedValue(TIMEOUT);
   return { surface, masks, screenshot };
 }

@@ -106,6 +106,19 @@ test.describe('screen.keyboard.press({ native: true })', () => {
     expect((await counts(app)).menuCounts).toBe(0);
   });
 
+  test.skipIf(process.platform !== 'darwin')('refuses a view inside a window because the view has no OS window of its own', async ({ app, context }) => {
+    await app.open();
+    await app.evaluate(({ BrowserWindow, WebContentsView }) => {
+      const view = new WebContentsView();
+      BrowserWindow.getAllWindows()[0]?.contentView.addChildView(view);
+      void view.webContents.loadURL('data:text/html,<title>View</title>');
+    });
+    const view = await context.waitForScreen({ title: 'View' });
+    await view.activate();
+    expect(await failure(view.keyboard.press('Meta+Shift+K', { native: true }))).toMatchObject({ code: 'ACTION_FAILED', message: expect.stringContaining('activate the window that holds it') });
+    expect((await counts(app)).menuCounts).toBe(0);
+  });
+
   test.skipIf(process.platform === 'darwin')('is refused off macOS, as the menu bar is', async ({ app, screen }) => {
     await app.open();
     expect(await failure(screen.keyboard.press('ControlOrMeta+Shift+K', { native: true }))).toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });

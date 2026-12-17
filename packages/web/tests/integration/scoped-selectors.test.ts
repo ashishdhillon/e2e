@@ -1,19 +1,17 @@
 /**
  * A `selector` expression with a `scope` (`browser.locator(css, { within })`)
- * matches what Playwright's own `within.locator(css)` matches on the same
- * page: every element the selector reaches from any scope match, each once,
+ * matches what Playwright's own `within.locator(css)` matches on identical
+ * pages: every element the selector reaches from any scope match, each once,
  * in Playwright's order (scope match by scope match, so not always document
  * order), with XPath, `:scope`, and `..` read from the scope element. Each case runs the engine and Playwright side by side and compares
  * the `data-testid` of every match.
  */
 
-import type { Locator as PwLocator, Page } from 'playwright-core';
+import { chromium, type Locator as PwLocator, type Page } from 'playwright-core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { LocatorExpression, SemanticQuery } from '@e2e-dev/core/engine';
-import { surfaceOf, web } from '../../src/index.ts';
-import type { PlaywrightSurface } from '../../src/surface.ts';
-import { appAt, call, openHandle, startWorker, type OpenedHandle } from '../helpers/harness.ts';
-import type { WebWorker } from '../../src/worker.ts';
+import { web } from '../../src/index.ts';
+import { testPage, appAt, call, openHandle, startWorker, type OpenedHandle, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
 
 const PAGE = `
 <div><li class="x" data-testid="loose">loose</li></div>
@@ -52,9 +50,9 @@ const css = (selector: string, scope?: LocatorExpression): LocatorExpression => 
 
 describe('a selector scoped inside a locator', () => {
   const engine = web({});
-  let worker: WebWorker;
+  let worker: AnyWorker;
   let opened: OpenedHandle;
-  let handle: PlaywrightSurface;
+  let handle: AnySurface;
   const signal = new AbortController().signal;
   const operation = call({ signal, timeoutMs: 5_000 });
   let page: Page;
@@ -70,13 +68,16 @@ describe('a selector scoped inside a locator', () => {
     opened = await openHandle(worker);
     handle = opened.handle;
     await handle.navigate({ url: 'about:blank' }, operation);
-    page = surfaceOf(handle)!.page();
+    await (await testPage(handle)).setContent(PAGE);
+    const reference = await chromium.launch();
+    page = await reference.newPage();
     await page.setContent(PAGE);
     await page.frameLocator('#frame').locator('li').waitFor();
     await page.frameLocator('#hidden').locator('li').waitFor({ state: 'attached' });
   });
 
   afterAll(async () => {
+    await page?.context().browser()?.close();
     await opened?.close();
     await worker?.dispose({ signal: AbortSignal.timeout(30_000) });
   });

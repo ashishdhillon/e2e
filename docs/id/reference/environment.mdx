@@ -1,0 +1,234 @@
+---
+title: Variabel lingkungan
+description: "Referensi semua variabel lingkungan yang dibaca runner e2e dan engine pihak pertama, serta fungsinya."
+"og:image": "https://e2e.com/docs/images/og/reference/environment.png?v=67a4d71e70"
+"twitter:image": "https://e2e.com/docs/images/og/reference/environment.png?v=67a4d71e70"
+---
+
+Variabel ini mengonfigurasi runner dan paket pihak pertama. Di dalam tabel,
+`set` berarti variabelnya tersedia, `value` berarti nilainya bukan string
+kosong maupun string yang hanya berisi spasi, dan `flag` juga mengecualikan
+`0` serta `false`. Nilai flag tidak membedakan huruf besar dan kecil.
+
+```bash
+export E2E_USER_ADMIN_PASSWORD="$ADMIN_PASSWORD"
+export E2E_CACHE_DIR=~/.cache/e2e
+export E2E_TELEMETRY_DISABLED=1
+```
+
+## Referensi
+
+### Model
+
+Konfigurasikan model di `e2e.config.ts`. Provider-nya membaca kunci API:
+`gateway()` menggunakan `AI_GATEWAY_API_KEY`, `openrouter()` menggunakan
+`OPENROUTER_API_KEY`, dan `openai()` menggunakan `OPENAI_API_KEY`. Jika
+`AI_GATEWAY_API_KEY` tidak tersedia, `gateway()` menggunakan [token OIDC
+Vercel](/models#vercel-oidc-instead-of-a-key). Kredensial yang tidak tersedia
+menyebabkan pemanggilan model pertama gagal. Model langganan menggunakan
+login yang tersimpan. Preset coding agent `codex()` dari `@e2e-dev/acp` juga
+membaca nilai pertama yang tidak kosong dari `CODEX_API_KEY` dan
+`OPENAI_API_KEY` untuk memasukkan Codex jika Codex belum memiliki login sendiri
+dan `DEFAULT_AUTH_REQUEST` tidak disetel, kosong, atau hanya berisi spasi.
+Codex lalu menyimpan kunci tersebut sebagai login dengan penyimpanan
+kredensial bawaannya. Jika `APP_SERVER_LOGS` memiliki nilai yang tidak kosong,
+`codex()` tidak meneruskan permintaan login, termasuk `DEFAULT_AUTH_REQUEST`
+yang Anda setel. Lihat [Gunakan coding agent Anda](/subscriptions#use-your-coding-agent).
+Lihat [Model](/models) dan [Langganan](/subscriptions).
+
+| Variabel | Contoh | Dibaca sebagai | Dampak |
+| --- | --- | --- | --- |
+| [`E2E_OAUTH_CREDENTIALS`](#e2e_oauth_credentials) | `E2E_OAUTH_CREDENTIALS="$(cat oauth.json)"` | value | Login langganan tersimpan dalam format JSON |
+| [`OPENCODE_API_KEY`](#opencode_api_key) | `OPENCODE_API_KEY=<key>` | value | Menggantikan login `opencode-console` yang tersimpan |
+| `XDG_CONFIG_HOME` | `XDG_CONFIG_HOME=~/.config` | value | Direktori login tersimpan, `$XDG_CONFIG_HOME/e2e/oauth.json`; nilai bawaan `~/.config/e2e/oauth.json` |
+
+#### `E2E_OAUTH_CREDENTIALS`
+
+Login langganan tersimpan dalam format JSON, yaitu isi `oauth.json`, untuk
+mesin yang tidak dapat digunakan untuk login oleh siapa pun.
+
+- Model `e2e/oauth/*` dan `e2e models` membacanya sebagai pengganti
+  `$XDG_CONFIG_HOME/e2e/oauth.json`.
+- `e2e login` dan `e2e logout` menolak untuk mengubahnya.
+- Token yang diperbarui tidak ditulis kembali. Setiap model
+  dalam satu proses berbagi token itu.
+
+#### `OPENCODE_API_KEY`
+
+Kunci API akun layanan OpenCode Console atau kunci API langganan OpenCode Go.
+`opencodeConsole()` dan `e2e models opencode-console` menggunakannya sebagai
+pengganti login `opencode-console` yang tersimpan. OpenCode membaca variabel
+yang sama.
+
+### Kredensial dan secret
+
+| Variabel | Contoh | Dibaca sebagai | Dampak |
+| --- | --- | --- | --- |
+| `E2E_USER_<NAME>_USERNAME` | `E2E_USER_ADMIN_USERNAME=admin@example.test` | set | Menggantikan `credentials.<name>.username` |
+| `E2E_USER_<NAME>_PASSWORD` | `E2E_USER_ADMIN_PASSWORD="$ADMIN_PASSWORD"` | set | Menggantikan `credentials.<name>.password` |
+| `E2E_SECRET_<NAME>` | `E2E_SECRET_API_KEY="$API_KEY"` | set | Menggantikan nilai `secrets.<name>` |
+
+- `<NAME>` adalah nama yang diubah menjadi huruf besar, dengan setiap karakter
+  di luar `A-Z0-9` diganti `_`. Contohnya, `power-user` menjadi
+  `E2E_USER_POWER_USER_USERNAME`.
+- Dua kredensial atau dua secret dengan nama yang dipetakan ke `<NAME>` yang
+  sama akan menghasilkan `INVALID_CONFIG` saat konfigurasi dimuat, baik
+  variabelnya disetel maupun tidak. Contohnya, `api-key` dan `api_key` sama-sama
+  membaca `E2E_SECRET_API_KEY`.
+- Kredensial dan secret boleh menggunakan nama yang sama karena prefiksnya
+  berbeda.
+- Variabel untuk nama yang tidak ada di konfigurasi akan diabaikan.
+- Kata sandi atau secret kosong menghasilkan `INVALID_CONFIG`. Hal yang sama
+  berlaku untuk nilai yang panjangnya kurang dari 6 karakter (titik kode).
+  Nama pengguna boleh kosong.
+
+### Mode eksekusi
+
+| Variabel | Contoh | Dibaca sebagai | Dampak |
+| --- | --- | --- | --- |
+| [`CI`](#ci) | `CI=1` | flag | Mode CI |
+
+#### `CI`
+
+Mengaktifkan mode CI:
+
+- Nilai bawaan `retries` dan `workers` adalah `1`.
+- Nilai bawaan `cache` adalah `read-only`.
+- Tes yang difokuskan berstatus `ONLY_IN_CI`.
+- `reuseExisting` pada perintah aplikasi akan diabaikan.
+
+### Cache pemutaran ulang
+
+| Variabel | Contoh | Dibaca sebagai | Dampak |
+| --- | --- | --- | --- |
+| [`E2E_CACHE_DIR`](#e2e_cache_dir) | `E2E_CACHE_DIR=~/.cache/e2e` | value | Menggantikan [`cache.dir`](/reference/config#cache) |
+
+#### `E2E_CACHE_DIR`
+
+Menggantikan [`cache.dir`](/reference/config#cache) untuk `e2e run` dan
+`e2e cache`. Path-nya diresolusikan dari root proyek.
+
+- `~` atau awalan `~/` merujuk ke direktori home.
+- `--cache-dir` lebih diutamakan daripada variabel ini.
+- `cache.store` khusus akan mengabaikannya.
+- Mode cache tetap mengikuti konfigurasi, sedangkan `--no-cache` tetap
+  menonaktifkan cache.
+
+### Diagnostik
+
+| Variabel | Contoh | Dibaca sebagai | Dampak |
+| --- | --- | --- | --- |
+| `NO_COLOR` | `NO_COLOR=1` | set | Keluaran CLI tanpa warna. Tanpanya, warna digunakan di TTY atau CI dan dimatikan saat keluaran dialihkan |
+| `FORCE_COLOR` | `FORCE_COLOR=1` | set | Keluaran CLI tetap berwarna meski dialihkan |
+| `TERM` | `TERM=dumb` | value | `dumb` menampilkan logo `e2e init` dalam keadaan diam tanpa animasi, seperti di CI |
+| `GITHUB_SHA`, `GITHUB_HEAD_REF`, `GITHUB_REF_NAME` | `GITHUB_REF_NAME=main` | value | Commit dan branch yang dicatat laporan pada `run.git` jika `git` tidak dapat membaca root proyek. `GITHUB_HEAD_REF` lebih diutamakan daripada `GITHUB_REF_NAME` |
+| `GITHUB_ACTIONS`, `GITLAB_CI`, `CIRCLECI`, `BUILDKITE` | `GITLAB_CI=true` | `true` | Penyedia CI yang dicatat laporan pada `run.ci`, beserta ID run, job, halaman run, dan pull request dari variabel penyedia itu sendiri, serta percobaan run pada GitHub Actions. `run-started` juga membawanya |
+| `NODE_DEBUG` | `NODE_DEBUG=child_process` | value | Keluaran debug Node sendiri. Jika `child_process` diaktifkan, Node mencetak lingkungan setiap proses yang dijalankan, sedangkan `net` mencetak header permintaan `node:http`, termasuk kunci API. Pada keluaran yang ditulis e2e, hanya secret dan [kunci provider](/reference/security#provider-keys) yang disamarkan. `e2e run` dan `e2e mcp` mengeluarkan satu peringatan ke stderr lalu melanjutkan. Agent yang dijalankan `acp()` tidak pernah menerima variabel ini |
+
+`--debug` dan `--ai-trace` adalah flag, bukan variabel; lihat
+[CLI](/reference/cli#e2e-run).
+
+### Telemetri
+
+| Variabel | Contoh | Dibaca sebagai | Dampak |
+| --- | --- | --- | --- |
+| `E2E_TELEMETRY_DISABLED` | `E2E_TELEMETRY_DISABLED=1` | flag | Menonaktifkan telemetri penggunaan anonim dan [pemeriksaan pembaruan](/reference/cli#help-and-version). `e2e telemetry disable` menyimpan pilihan yang sama untuk telemetri di file preferensi |
+| `DO_NOT_TRACK` | `DO_NOT_TRACK=1` | flag | Sama dengan `E2E_TELEMETRY_DISABLED` |
+| `E2E_UPDATE_CHECK_DISABLED` | `E2E_UPDATE_CHECK_DISABLED=1` | flag | Menonaktifkan pemeriksaan harian untuk rilis e2e yang lebih baru |
+| `NO_UPDATE_NOTIFIER` | `NO_UPDATE_NOTIFIER=1` | flag | Sama dengan `E2E_UPDATE_CHECK_DISABLED` |
+| `npm_config_registry` | `npm_config_registry=https://npm.example.com/` | value | Registry tempat [`e2e upgrade`](/reference/cli#e2e-upgrade) membaca versi; nilai bawaan `https://registry.npmjs.org/`. Pengelola paket menyetelnya untuk perintah yang dijalankan |
+| `E2E_TELEMETRY_DEBUG` | `E2E_TELEMETRY_DEBUG=1` | flag | Mencetak setiap peristiwa telemetri ke stderr alih-alih mengirimkannya |
+| [`E2E_TELEMETRY_FLEET`](#e2e_telemetry_fleet) | `E2E_TELEMETRY_FLEET=acme` | value | Menamai platform yang menjalankan e2e untuk penggunanya |
+| `XDG_CONFIG_HOME` | `XDG_CONFIG_HOME=~/.config` | value | Direktori file preferensi dan `update-check.json` untuk pemeriksaan pembaruan, `$XDG_CONFIG_HOME/e2e`; nilai bawaan `~/.config/e2e` |
+| `APPDATA` | `APPDATA=C:\Users\ada\AppData\Roaming` | value | Fungsi yang sama di Windows, `%APPDATA%\e2e`; nilai bawaan `~/AppData/Roaming/e2e` |
+
+#### `E2E_TELEMETRY_FLEET`
+
+Menamai platform yang menjalankan e2e untuk para penggunanya.
+
+- Peristiwa dikaitkan dengan `fleet:<name>`, bukan ID tiap mesin.
+- File preferensi tidak ditulis dan pemberitahuan tidak dicetak.
+- Nilai yang bukan token biasa dikirim sebagai `other`.
+
+#### Lingkungan yang terdeteksi
+
+Telemetri juga memeriksa penanda yang disetel vendor CI dan coding agent.
+Hanya nama hasil deteksinya yang dikirim.
+
+| Penanda | Dilaporkan sebagai |
+| --- | --- |
+| `GITHUB_ACTIONS`, `GITLAB_CI`, `CIRCLECI`, `BUILDKITE`, `JENKINS_URL`, `TRAVIS`, `BITBUCKET_BUILD_NUMBER`, `TF_BUILD`, `TEAMCITY_VERSION`, `CODEBUILD_BUILD_ID`, `VERCEL`, `NETLIFY`, `DRONE`, `SEMAPHORE`, `APPVEYOR`, `WOODPECKER`, `EAS_BUILD`, `BITRISE_IO`, `CM_BUILD_ID`, `CI_XCODE_CLOUD` | `ci_name`: `github-actions`, `gitlab`, `circleci`, `buildkite`, `jenkins`, `travis`, `bitbucket`, `azure-pipelines`, `teamcity`, `aws-codebuild`, `vercel`, `netlify`, `drone`, `semaphore`, `appveyor`, `woodpecker`, `eas`, `bitrise`, `codemagic`, `xcode-cloud`; `unknown` jika hanya `CI` yang diatur |
+| `CLAUDECODE`, `CLAUDE_CODE`, `CURSOR_AGENT`, `CURSOR_TRACE_ID`, `CODEX_SANDBOX`, `CODEX_THREAD_ID`, `CODEX_CI`, `GEMINI_CLI`, `COPILOT_GITHUB_TOKEN`, `COPILOT_MODEL`, `COPILOT_ALLOW_ALL`, `OPENCODE_CLIENT`, `AUGMENT_AGENT`, `ANTIGRAVITY_AGENT`, `REPL_ID`, `AI_AGENT` | `coding_agent`: `claude-code`, `cursor`, `codex`, `gemini-cli`, `copilot`, `opencode`, `augment`, `antigravity`, `replit`, `other` |
+| `WSL_DISTRO_NAME` | `wsl: true` |
+| `npm_config_user_agent` | `package_manager`: pengelola paket yang menjalankan perintah. `e2e init` membaca variabel yang sama untuk memilih perintah instalasi |
+
+Informasi tentang data yang dikirim dan cara membacanya tersedia di halaman
+[Telemetri](/telemetry).
+
+### Reporters
+
+`@e2e-dev/github` membaca variabel yang disetel GitHub Actions saat proses
+berakhir:
+
+| Variabel | Contoh | Dibaca sebagai | Dampak |
+| --- | --- | --- | --- |
+| `GITHUB_ACTIONS` | `GITHUB_ACTIONS=true` | value | Tanpanya, reporter tidak mengirim apa pun dan akan menjelaskan alasannya |
+| `GITHUB_REPOSITORY`, `GITHUB_RUN_ID`, `GITHUB_EVENT_NAME`, `GITHUB_WORKFLOW`, `GITHUB_JOB` | `GITHUB_REPOSITORY=acme/shop` | value | Selalu disetel oleh runner. Jika salah satunya tidak tersedia, reporter gagal dan menyebut nama variabelnya |
+| `GITHUB_TOKEN`, `GH_TOKEN` | `GITHUB_TOKEN=<token>` | value | Mengirim komentar; variabel pertama yang disetel akan digunakan. Jika tidak disetel, ringkasan job tetap ditulis. Token `pull_request` dari fork hanya dapat dibaca dan tidak bisa mengirim komentar; lihat [Jika tidak ada yang dikirim](/github#when-nothing-is-posted) |
+| `GITHUB_EVENT_PATH`, `GITHUB_REF` | `GITHUB_REF=refs/pull/42/merge` | value | Nomor pull request dan commit head dari payload peristiwa, atau nomor dari `refs/pull/N/merge` |
+| `GITHUB_SHA` | `GITHUB_SHA=<commit>` | value | Commit yang dituju tautan sumber ketika peristiwanya bukan pull request |
+| `GITHUB_WORKSPACE` | `GITHUB_WORKSPACE=/home/runner/work/shop/shop` | value | Root checkout. Tautan sumber menambahkan path proyek di dalamnya agar rangkaian tes di subdirektori menautkan ke file yang benar |
+| `GITHUB_SERVER_URL`, `GITHUB_API_URL` | `GITHUB_SERVER_URL=https://github.example.com` | value | Host GitHub untuk Enterprise Server. Nilai bawaan `https://github.com` dan `https://api.github.com` |
+| `GITHUB_STEP_SUMMARY` | `GITHUB_STEP_SUMMARY=<file>` | value | File ringkasan job tempat teks komentar ditambahkan |
+
+### Engine
+
+| Variabel | Contoh | Dibaca sebagai | Dampak |
+| --- | --- | --- | --- |
+| `E2E_DEVICE` | `E2E_DEVICE=emulator-5554` | value | Perangkat lokal (simulator, emulator, atau ponsel) yang digunakan semua target `mobile()`, menggantikan opsi `device`. Target dengan perangkat yang disewa provider mengabaikannya. `e2e run --device` menetapkannya |
+| `PLAYWRIGHT_BROWSERS_PATH` | `PLAYWRIGHT_BROWSERS_PATH=~/.cache/ms-playwright` | value | Cache browser Playwright yang digunakan oleh hook `provision` engine |
+| `PLAYWRIGHT_SKIP_BROWSER_GC` | `PLAYWRIGHT_SKIP_BROWSER_GC=0` | value | Nilai bawaannya `1` untuk instalasi browser engine sehingga browser lain tetap ada di cache. Nilai `0` mengizinkan instalasi menghapusnya |
+| `KERNEL_API_KEY` | `KERNEL_API_KEY=<key>` | value | Kunci API yang digunakan `kernel()` dari `@e2e-dev/kernel` untuk membuat browser. Jika tidak disetel, lease browser gagal. Lihat [Kernel](/integrations/kernel) |
+| `NOTTE_API_KEY` | `NOTTE_API_KEY=<key>` | value | Kunci API yang digunakan `notte()` dari `@e2e-dev/notte` untuk memulai sesi. Jika tidak disetel, lease browser gagal. Lihat [Notte](/integrations/notte) |
+| `NOTTE_API_URL` | `NOTTE_API_URL=<url>` | value | URL API Notte yang dipanggil `notte()`. Nilai bawaan `https://api.notte.cc` |
+| `LIGHTPANDA_PATH` | `LIGHTPANDA_PATH=/opt/lightpanda` | value | Biner yang digunakan `lightpanda()` dari `@e2e-dev/lightpanda` untuk menjalankan server CDP. Jika tidak disetel, pencarian dilakukan untuk `lightpanda` di `PATH`, `~/.lightpanda`, atau `~/.local/bin`. Lihat [Lightpanda](/integrations/lightpanda) |
+| `MOLI_PATH` | `MOLI_PATH=/opt/moli` | value | Executable yang dijalankan `moli()` dari `@e2e-dev/moli` ketika `binary` tidak disetel. Tanpa `MOLI_PATH`, pencarian dilakukan di `PATH`, lalu `~/.local/bin/moli`. Lihat [Moli](/integrations/moli) |
+| [`EXPO_TOKEN`](#expo_token) | `EXPO_TOKEN=<token>` | value | Token akses Expo yang digunakan `expoSimulators()` dari `@e2e-dev/eas` |
+| `HOME`, `USERPROFILE` | `HOME=/home/ada` | value | Lokasi login eas-cli yang digunakan `expoSimulators()` jika `EXPO_TOKEN` tidak disetel: `USERPROFILE` di Windows, `HOME` di sistem lain, atau direktori home pengguna OS jika keduanya tidak disetel |
+| `LIMRUN_API_KEY` | `LIMRUN_API_KEY=<key>` | value | Kunci API yang digunakan `limrun()` dari `@e2e-dev/limrun` untuk menyewa perangkat. Jika tidak disetel, lease gagal dengan `INVALID_CONFIG`. Lihat [Limrun](/integrations/limrun) |
+| `LIMRUN_BASE_URL` | `LIMRUN_BASE_URL=<url>` | value | Host API Limrun. Nilai bawaan `https://api.limrun.com` |
+| `ARGENT_CLOUD_API_KEY` | `ARGENT_CLOUD_API_KEY=<key>` | value | Kunci API yang digunakan `argent()` dari `@e2e-dev/argent-cloud` untuk menyewa mesin. Jika tidak disetel, lease gagal dengan `INVALID_CONFIG`. Lihat [Argent Cloud](/integrations/argent) |
+| `ARGENT_CLOUD_URL` | `ARGENT_CLOUD_URL=<url>` | value | Router Argent Cloud tempat `argent()` menyewa mesin. Nilai bawaan `https://cloud.argent.swmansion.com:3000`, yang tertanam di `argent-cloud` |
+| `XDG_CACHE_HOME` | `XDG_CACHE_HOME=~/.cache` | value | Di Linux, tempat `argent()` menyimpan runner iOS agent-device dan log lease yang gagal, `$XDG_CACHE_HOME/e2e-argent`; nilai bawaan `~/.cache/e2e-argent`. Di macOS, `~/Library/Caches/e2e-argent`. Lihat [Argent Cloud](/integrations/argent#run-in-ci) |
+| `DEVELOPER_DIR` | `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer` | value | Xcode yang dilaporkan `argent()` ke agent-device. Jika disetel ke direktori tanpa Xcode, lease gagal dengan `INVALID_CONFIG`. Jika tidak disetel dan mesin tidak memiliki Xcode, `argent()` memakai pengganti |
+| `ARGENT_CLOUD_BIN` | `ARGENT_CLOUD_BIN=/opt/bin/argent-cloud` | value | Executable `argent-cloud` yang dijalankan `argent()` bila opsi `argentCloud` tidak disetel. Nilai bawaan: executable dari paket `argent-cloud` yang menjadi dependensi `@e2e-dev/argent-cloud`; `PATH` tidak dicari. Path relatif diselesaikan terhadap root proyek. Path yang bukan executable, atau tidak adanya klien untuk platform mesin, menggagalkan lease dengan `INVALID_CONFIG` |
+| `BROWSERSTACK_USERNAME`, `BROWSERSTACK_ACCESS_KEY` | `BROWSERSTACK_USERNAME=acme_AbC123` | value | Nama pengguna dan kunci akses BrowserStack yang digunakan `browserstack()` dari `@e2e-dev/browserstack` untuk menyewa perangkat. Jika salah satunya tidak disetel, lease perangkat gagal. Lihat [BrowserStack](/integrations/browserstack) |
+| `BROWSERSTACK_API_ENDPOINT` | `BROWSERSTACK_API_ENDPOINT=<url>` | value | URL dasar API App Automate untuk mengunggah build `https` dan mencari rekaman sesi yang digunakan `browserstack()`. Nilai bawaan `https://api-cloud.browserstack.com/app-automate`. Nilai yang bukan URL http(s), atau memuat nama pengguna atau kata sandi, menghasilkan `INVALID_CONFIG` |
+| `LT_USERNAME`, `LT_ACCESS_KEY` | `LT_USERNAME=acme` | value | Nama pengguna dan kunci akses TestMu AI yang digunakan `testmu()` dari `@e2e-dev/testmu` untuk menyewa perangkat. Jika salah satunya tidak disetel, lease perangkat gagal. `testmuBrowsers()` dari `@e2e-dev/testmu/web` hanya menyertakannya di URL CDP setiap sesi browser; jika salah satunya tidak disetel, lease browser gagal. Lihat [TestMu AI](/integrations/testmu) |
+| `TESTMU_API_ENDPOINT` | `TESTMU_API_ENDPOINT=<url>` | value | URL dasar API sesi TestMu AI tempat `testmu()` mencari rekaman sesi. Nilai bawaan `https://mobile-api.lambdatest.com/mobile-automation/api/v1`. Nilai yang bukan URL http(s), atau memuat nama pengguna atau kata sandi, menyebabkan pencarian gagal dengan `INVALID_CONFIG`. Plugin TestMu AI dari agent-device juga membacanya |
+| `REVYL_API_KEY` | `REVYL_API_KEY=<key>` | value | Kunci API yang digunakan `revyl()` dari `@e2e-dev/revyl` untuk menyewa perangkat dan `revylBrowsers()` dari `@e2e-dev/revyl/web` untuk memulai sesi web. Jika tidak disetel, lease gagal. Lihat [Revyl](/integrations/revyl) |
+| `REVYL_API_URL` | `REVYL_API_URL=<url>` | value | Backend Revyl tempat `revyl()` menyewa perangkat dan `revylBrowsers()` memulai sesi web. Nilai bawaan `https://backend.revyl.ai`. Plugin Revyl dari agent-device juga membacanya |
+| `E2B_API_KEY` | `E2B_API_KEY=<key>` | value | Kunci API yang digunakan `e2b()` dari `@e2e-dev/e2b` dan `e2bBrowsers()` dari `@e2e-dev/e2b/web` untuk membuat sandbox. Jika tidak disetel, lease gagal dengan `INVALID_CONFIG`. Lihat [E2B](/integrations/e2b) |
+| `E2B_DOMAIN` | `E2B_DOMAIN=e2b.example.com` | value | Domain E2B tempat provider membuat sandbox. Nilai bawaan `e2b.app`. Setel ini untuk klaster E2B khusus |
+| `E2B_API_URL` | `E2B_API_URL=<url>` | value | URL API E2B yang dipanggil provider. Nilai bawaan `https://api.<E2B_DOMAIN>` |
+| `E2B_SANDBOX_URL` | `E2B_SANDBOX_URL=<url>` | value | URL tujuan provider untuk mengirim perintah dan unggahan ke sandbox. Secara bawaan, SDK E2B membangunnya dari `E2B_DOMAIN`. Jika shell yang menjalankan e2e menyetelnya, lingkungan run harus menyetel nilai yang sama; jika tidak, lease gagal dengan `INVALID_CONFIG` |
+
+#### `EXPO_TOKEN`
+
+Token akses Expo yang digunakan `expoSimulators()` dari `@e2e-dev/eas` untuk
+memulai dan menghentikan sesi simulator. Lihat [Expo Simulators](/integrations/eas).
+
+- Jika tidak disetel, login eas-cli di `.expo/state.json` dalam direktori home
+  yang dirujuk oleh [`HOME` atau `USERPROFILE`](#engines) akan digunakan.
+- Jika token maupun login tersebut tidak tersedia, lease perangkat gagal.
+
+## Variabel yang diwarisi proses aplikasi
+
+Perintah `command` aplikasi menerima `PATH`, `HOME`, `TMPDIR`, `TMP`, `TEMP`,
+`SystemRoot`, dan `COMSPEC`, beserta variabel yang cocok dengan
+`command.inheritEnv` dan semua variabel yang disetel oleh `command.env`.
+
+Scaffold web generik membaca `APP_URL`, bukan runner. Bila `e2e init` dapat
+menjalankan aplikasi Next.js atau Vite yang terdeteksi, `init` menulis `app.url`
+literal sebagai gantinya. Jika server pengembangan memerlukan `APP_URL`,
+teruskan melalui `command.env`.

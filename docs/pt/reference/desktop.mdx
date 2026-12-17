@@ -306,7 +306,7 @@ argumento de inicialização.
 | `perform` | `tap`, `secondaryTap`, `fill`, `clear`, `check`, `uncheck`, `focus`, `scrollIntoView`, `selectOption`, `swipe` e `press`. Com [`physicalInput`](#physicalinput), também `doubleTap` e `hover`. `blur`, `longPress`, `dragTo`, `setInputFiles` e `modifiers` em toques não são declarados. |
 | `performAt` | Só com `physicalInput`: `tap`, `doubleTap`, `secondaryTap` e `hover` em um ponto. |
 | `keyboard` | `type` e `press` no que estiver em foco. [`screen.keyboard`](/reference/screen#keyboard) torna a janela dessa tela a key window do app primeiro. Veja [Teclas](#keys). |
-| `screens` | Cada janela é uma [tela do `context` do teste](/reference/context): `context.screens()` e `context.waitForScreen()`, e em cada tela `title`, `isClosed`, `isActive`, `activate` e `close`. Sem `newScreen` e sem `context.create()`: a engine roda um app por teste. |
+| `screens` | Cada janela é uma [tela do `context` do teste](/reference/context): `context.screens()` e `context.waitForScreen()`, e em cada tela `title`, `isClosed`, `isActive`, `activate` e `close`. O desktop não tem `newScreen` e roda só um app por teste. Para [abrir outro cliente](/reference/context#launch), indique um alvo diferente. |
 | `locate` | Toda consulta de `screen`, exceto `getByPlaceholder`. |
 | `validate` | Veja [O app em teste](#the-app-under-test). |
 | `openApp`, `closeApp` | `app.open()` inicia o app ou o traz para a frente. `app.open({ restart: true })` reinicia o app. `app.close()` encerra o app. `screen.navigate()` e `screen.back()` rejeitam com `UNSUPPORTED_CAPABILITY`. |
@@ -443,6 +443,7 @@ a janela que um gatilho abre ou para encontrar uma janela pelo título.
 const main = await context.waitForScreen({ title: 'My App' });
 await main.activate();
 expect(await main.isActive()).toBe(true);
+await expect(main).toHaveTitle('My App');
 ```
 
 | Método | Retorna |
@@ -833,8 +834,9 @@ também é a exportação padrão, e `test`, `describe`, `beforeEach`, `afterEac
 `beforeAll` e `afterAll`, tipados com `context` e `screen` como
 [`DesktopContext` e `WindowScreen`](/reference/context#types).
 
-`@e2e-dev/desktop/engine` exporta `desktop` e os tipos sem `test`, para um
-programa que controla um app desktop com [`@e2e-dev/core`](/reference/core).
+`@e2e-dev/desktop/engine` exporta `desktop` e os tipos de automação, sem `test`
+nem `DesktopFixtures`, para um programa que controla um app desktop com
+[`@e2e-dev/core`](/reference/core).
 Sem o `e2e` instalado, `desktop()` carrega mesmo assim, e `test` da entrada
 principal lança `RUNNER_NOT_INSTALLED` quando usado.
 

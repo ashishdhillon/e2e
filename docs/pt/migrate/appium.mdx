@@ -7,16 +7,20 @@ import { SetupPrompt } from '../../snippets/setup-prompt-card.jsx';
 
 export const migrationPrompt = `Migre os testes do Appium deste projeto para o e2e, um teste por vez. Documentação: \`https://e2e.com/docs/migrate/appium.md\` e \`https://e2e.com/docs/mobile.md\`
 
-1. Leia o guia de migração acima. Ele mapeia as capabilities, os seletores e os comandos do Appium para o e2e, e lista o que o e2e ainda não tem. O guia mobile cobre dispositivos e builds do app.
+1. Leia o guia de migração e o guia mobile.
 2. Os testes do e2e rodam no Node, em TypeScript por padrão ou em JavaScript. Se a suíte do Appium for em Java, Python ou outra linguagem, ou se o projeto não tiver \`package.json\`, crie o projeto de testes em uma pasta \`e2e/\` ao lado do app.
-3. Se o projeto de testes não tiver uma configuração do e2e (\`e2e.config.ts\`, \`.mts\`, \`.js\` ou \`.mjs\`), rode \`npx e2e init --yes --engine mobile\` (ou o equivalente em pnpm ou bun) nele. Ele escreve uma configuração mobile com um alvo para a plataforma desta máquina e um teste de exemplo contra o app Settings, e ainda não instala nada. Reescreva \`tests/example.e2e.ts\` para o seu app ou apague esse arquivo.
-4. Leia a skill do e2e (\`.agents/skills/e2e/SKILL.md\`, \`.claude/skills/e2e/SKILL.md\` ou \`node_modules/e2e/skills/e2e/SKILL.md\`; se nenhum existir ainda, rode \`npx skills add e2e-inc/e2e\` ou instale as dependências primeiro) e siga-a em todos os passos abaixo.
-5. Se você rodou o init, me pergunte qual modelo usar nos passos do agente: uma assinatura do ChatGPT, GitHub Copilot, OpenCode Console ou SuperGrok, uma chave de API ou um modelo local. Configure o modelo com o pacote do provedor dele. Se o modelo exigir login, me passe o comando \`npx e2e login\` e espere até eu confirmar.
+3. Se eu escolhi só localizadores, pule a configuração do agente. Caso contrário, mantenha meu provedor ou pergunte sobre Claude Code, Codex, GitHub Copilot ou outra assinatura antes de oferecer um modelo local, acesso por API ou só localizadores.
+4. Para uma configuração nova, rode \`npx e2e init --yes --engine mobile\` no
+   projeto de testes (ou o equivalente em pnpm ou bun). Escolha um
+   \`--gateway <id>\` entre os listados em \`e2e init --help\`, ou
+   \`--gateway none\` para usar só localizadores. Adapte ou remova o exemplo
+   gerado.
+5. Siga a skill do e2e (\`.agents/skills/e2e/SKILL.md\`, \`.claude/skills/e2e/SKILL.md\` ou \`node_modules/e2e/skills/e2e/SKILL.md\`). Para um provedor novo, configure-o e mostre o comando de login, se algum for necessário. Espere eu fazer login se isso for pedido.
 6. Porte as capabilities para a configuração do e2e com a tabela do guia: um alvo por plataforma com \`mobile({ platform, device })\`, e \`app: { bundleId, appPath, launchArguments, permissions }\` em cada alvo. Mova senhas e tokens para \`credentials\` ou \`secrets\`.
 7. Instale as dependências, depois rode \`npx e2e doctor\` (e2e 0.23.0 ou mais recente) e corrija o que ele apontar.
 8. Liste os testes do Appium e me pergunte qual mover primeiro. Sugira um com seletores XPath ou esperas explícitas que quebram com frequência.
 9. Reescreva esse teste como um arquivo \`.e2e.ts\` em \`tests/\` (o e2e roda \`tests/**/*.e2e.ts\` por padrão). Comece cada teste com \`await app.open()\`. Siga a seção “Reescreva os seletores” do guia: o XPath não pode ser portado, e o e2e falha quando há várias correspondências. Antes de portar um teste, confira a seção “O que o e2e ainda não tem” do guia para cada capability e comando que o teste usa. Use a alternativa de “Use hoje” ou deixe esse teste no Appium e me diga por quê.
-10. Mantenha as asserções finais determinísticas, com asserções de localizador. Onde uma sequência de toques roteirizados quebra com frequência, proponha um objetivo \`agent.act\` no lugar dela.
+10. Ao usar passos do agente, prefira \`agent.act\` para fluxos de usuário. Termine com asserções de localizador.
 11. Faça o build e instale o app, rode o novo arquivo com \`npx e2e run <file>\` em cada alvo de plataforma e corrija-o até ele passar. Mantenha o teste do Appium até eu confirmar que ele pode ser removido.
 12. Resuma quais testes foram movidos, quais ficaram no Appium e por quê.`;
 
@@ -37,7 +41,7 @@ forma.
 
 </SetupPrompt>
 
-Para uma migração que se estende por várias sessões, instale a [skill `e2e`](/migrate#let-an-agent-migrate-the-suite) para que seu agente continue portando uma fatia por vez enquanto a suíte antiga continua passando.
+Para uma migração que se estende por várias sessões, instale a [skill `e2e`](/migrate#let-an-agent-migrate-the-suite) para que seu agente continue portando uma fatia por vez enquanto a suíte antiga continua verde.
 
 ## Porte as capabilities
 
@@ -211,9 +215,10 @@ que também roda na web declara `platforms: ['ios', 'android']` nesses testes.
 | `driver.back()`, `driver.hideKeyboard()`, `pressKeyCode` para a tecla Home | `screen.back()`, `screen.keyboard.dismiss()`, `context.home()` |
 | `mobile: pressButton` com `volumeUp` ou `volumeDown`, `pressKeyCode` para o botão liga/desliga ou de volume | [`context.pressButton('volume-up')`](/reference/mobile#pressbutton), `'volume-down'`, `'power'`; não funciona em um simulador iOS |
 | `driver.lock()`, `driver.unlock()`, `mobile: lock`, `mobile: unlock` | [`context.lock()`](/reference/mobile#lock), [`context.unlock()`](/reference/mobile#unlock); Android 11 ou posterior, ou um simulador iOS. Para `lock(seconds)`, espere entre as duas chamadas |
+| `driver.isLocked()`, `mobile: isLocked` | [`context.isLocked()`](/reference/mobile#islocked); celular ou tablet Android, ou um simulador iOS |
 | `driver.isKeyboardShown()` | `screen.keyboard.isShown()`. Ele lê a tela como ela está agora: depois de uma ação que abre ou fecha o teclado, verifique o valor repetidamente com `expect.poll` |
 | `driver.getPageSource()` | `screen.tree()`, ou `screen.debug()` para exibir a árvore |
-| `driver.getWindowSize()` | [`context.viewport()`](/reference/mobile#viewport), `{ width, height }` em pixels CSS |
+| `driver.getWindowSize()` | [`screen.viewport()`](/reference/mobile#viewport), `{ width, height }` em pixels CSS |
 | `driver.takeScreenshot()`, `element.takeScreenshot()` | `screen.screenshot('label')`, `locator.screenshot('label')`, com os campos seguros mascarados |
 | `startRecordingScreen()`, `stopRecordingScreen()` | `screen.startRecording()`, `screen.stopRecording()`, ou `npx e2e run --video` |
 | `mobile: setPermission`, `mobile: changePermissions` | `context.setPermission('camera', 'grant')`, uma por chamada, antes de o app ser iniciado |
@@ -326,7 +331,7 @@ fica fora do relatório e da ocultação de segredos.
 | --- | --- |
 | `.isSelected()` | `toBeSelected` para o estado selecionado |
 | `pressKeyCode(code)` para um código diferente de 66 e 67, `longPressKeyCode()`, `mobile: pressKey` para qualquer outra tecla, como Tab, DPAD ou SEARCH | `.press()` aceita `Enter`, `Space`, `Backspace` ou um caractere. Em uma TV, `context.pressRemote()` envia o D-pad |
-| `driver.getWindowRect()`, `mobile: deviceInfo` | `context.viewport()` retorna só o tamanho. A posição da janela e as informações completas do dispositivo não têm equivalente |
+| `driver.getWindowRect()`, `mobile: deviceInfo` | `screen.viewport()` retorna só o tamanho. A posição da janela e as informações completas do dispositivo não têm equivalente |
 | `mobile: selectPickerWheelValue`, seletores de data e hora, valores de slider | Deslize a roda e leia `.inputValue()`, ou use um objetivo `agent.act` |
 | `mobile: pinchOpenGesture`, `mobile: pinch`, `mobile: dragGesture` até coordenadas, `mobile: dragFromToForDuration` | `client.interactions.pinch` ou `.drag` pelo [`unstable_raw`](/reference/mobile#unstable_raw) |
 

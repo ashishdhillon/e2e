@@ -13,15 +13,14 @@ import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { EngineSnapshot, LocatorExpression, SemanticNode } from '@e2e-dev/core/engine';
 import { createHandleSession } from '@e2e-dev/core/lib/engine/session';
-import type { PlaywrightSurface } from '../../src/surface.ts';
 import type { WebEngine } from '../../src/engine.ts';
-import { appAt, driverOf, call, focusOpened, openHandle, startWorker, type Driver } from '../helpers/harness.ts';
-import type { WebWorker } from '../../src/worker.ts';
+import { appAt, driverOf, call, focusOpened, openHandle, startWorker, type Driver, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
 
 const PAGES: Readonly<Record<string, string>> = {
   '/opener': `<!doctype html><title>Opener</title><h1>Opener</h1>
     <button onclick="window.open('/popup', '_blank')">Open window</button>
     <a href="/popup" target="_blank">Open link</a>
+    <a href="/popup">Plain link</a>
     <button onclick="const tab = window.open('', '_blank'); tab.document.write('<title>Written</title><p>Code TAB-88421</p>'); tab.document.close();">Write tab</button>
     <a href="/slow" target="_blank">Open slow</a>
     <a href="/hang" target="_blank">Open hang</a>
@@ -58,7 +57,7 @@ describe('tabs', () => {
   let url: string;
   let projectRoot: string;
   let engine: WebEngine;
-  let worker: WebWorker;
+  let worker: AnyWorker;
   /** Requests for `/hang`, answered only when a test lets them go. */
   const hanging = new Set<ServerResponse>();
   const loading = new Set<ServerResponse>();
@@ -102,7 +101,7 @@ describe('tabs', () => {
   });
 
   /** Runs `body` on one handle opened at `/opener`, with the context. */
-  async function withAttempt(body: (handle: PlaywrightSurface, browser: Driver) => Promise<void>): Promise<void> {
+  async function withAttempt(body: (handle: AnySurface, browser: Driver) => Promise<void>): Promise<void> {
     const opened = await openHandle(worker);
     try {
       await opened.handle.navigate({ url: `${url}/opener` }, shown());
@@ -126,32 +125,32 @@ describe('tabs', () => {
     }
   }
 
-  const observe = (handle: PlaywrightSurface): Promise<EngineSnapshot> => handle.observe({}, shown());
+  const observe = (handle: AnySurface): Promise<EngineSnapshot> => handle.observe({}, shown());
 
   /** Taps the node the current screen names `name`. */
-  async function tap(handle: PlaywrightSurface, name: string): Promise<void> {
+  async function tap(handle: AnySurface, name: string): Promise<void> {
     const node = nodesOf(await observe(handle)).find((candidate) => candidate.name === name);
     if (node === undefined) throw new Error(`no node named ${name} on the screen`);
     await handle.perform(node.ref, { kind: 'tap' }, shown());
   }
 
   /** How many tabs are open, and the place in opening order of the one shown. */
-  async function tabsOf(handle: PlaywrightSurface): Promise<{ count: number; focused: number }> {
+  async function tabsOf(handle: AnySurface): Promise<{ count: number; focused: number }> {
     const { screens, activeId } = await handle.screens.list(shown());
     return { count: screens.length, focused: screens.findIndex((screen) => screen.id === activeId) };
   }
 
   /** The id of the tab at `index` in opening order. */
-  async function idAt(handle: PlaywrightSurface, index: number): Promise<string> {
+  async function idAt(handle: AnySurface, index: number): Promise<string> {
     const screen = (await handle.screens.list(shown())).screens[index];
     if (screen === undefined) throw new Error(`no tab ${String(index)} is open`);
     return screen.id;
   }
 
-  const focus = async (handle: PlaywrightSurface, index: number): Promise<void> => handle.screens.focus({ id: await idAt(handle, index) }, shown());
+  const focus = async (handle: AnySurface, index: number): Promise<void> => handle.screens.focus({ id: await idAt(handle, index) }, shown());
 
   /** The screen once its location ends with `suffix`. */
-  async function screenAt(handle: PlaywrightSurface, suffix: string): Promise<EngineSnapshot> {
+  async function screenAt(handle: AnySurface, suffix: string): Promise<EngineSnapshot> {
     let snapshot: EngineSnapshot | undefined;
     await expect.poll(async () => {
       snapshot = await observe(handle);
@@ -161,7 +160,7 @@ describe('tabs', () => {
   }
 
   /** Waits until `count` tabs are open. */
-  async function withTabs(handle: PlaywrightSurface, count: number): Promise<void> {
+  async function withTabs(handle: AnySurface, count: number): Promise<void> {
     await expect.poll(async () => (await tabsOf(handle)).count, { timeout: 10_000 }).toBe(count);
   }
 
@@ -273,6 +272,18 @@ describe('tabs', () => {
       await focus(handle, 2);
       await expect.poll(async () => nodesOf(await observe(handle)).some((node) => node.text === 'Code TAB-88421'), { timeout: 10_000 }).toBe(true);
       expect(await tabsOf(handle)).toEqual({ count: 3, focused: 2 });
+    });
+  });
+
+  it('modifier-clicking a plain link opens a new tab or window without waiting for the opener to navigate', async () => {
+    await withAttempt(async (handle) => {
+      const link = nodesOf(await observe(handle)).find((candidate) => candidate.name === 'Plain link');
+      expect(link).toBeDefined();
+      await handle.perform(link!.ref, { kind: 'tap', modifiers: ['ControlOrMeta'] }, call({ timeoutMs: 3_000 }));
+      await withTabs(handle, 2);
+      await handle.perform(link!.ref, { kind: 'tap', modifiers: ['Shift'] }, call({ timeoutMs: 3_000 }));
+      await withTabs(handle, 3);
+      expect((await observe(handle)).location).toBe(`${url}/opener`);
     });
   });
 

@@ -46,13 +46,29 @@ export interface ResolveExpressionOptions {
    */
   readonly textQuery?: 'nameOrText' | 'text';
   /**
-   * Whether a node is out of the accessibility tree though it may render, as
-   * one under `aria-hidden` is on the web. A role query leaves such a node
-   * out, as it leaves out a hidden one; every other kind still answers with
-   * it, and `visible` keeps it. Without it a role query reads
-   * `states.hidden` alone.
+   * Whether a node is out of the accessibility tree, as one under
+   * `aria-hidden` is on the web though it may render. A role query leaves
+   * such a node out in addition to nodes with `states.hidden === true`; every
+   * other kind still answers with it.
    */
   readonly offTree?: (node: SemanticNode) => boolean;
+  /**
+   * Full accessibility-tree hidden predicate for role queries. When set, a
+   * role query reads hidden from this instead of `states.hidden`, so a
+   * browser's accessibility tree keeps a node with no box (an empty element,
+   * an option of a closed select) while still skipping `aria-hidden` and
+   * CSS-hidden nodes. Every other kind still answers with such a node, and
+   * `visible` reads `states.hidden` either way.
+   */
+  readonly roleHidden?: (node: SemanticNode) => boolean;
+  /**
+   * Whether a node's `checked` or `pressed` state is mixed, as an
+   * indeterminate checkbox's is on the web. A role query that requires
+   * either state matches a mixed node with neither `true` nor `false`, as a
+   * browser's role selector does. Without it every node reads as its boolean
+   * state.
+   */
+  readonly mixed?: (node: SemanticNode) => boolean;
   /**
    * Returns the labels for a node, or `undefined` when it has none. On the
    * web, those labels come from `aria-label`, each `aria-labelledby` target,
@@ -81,7 +97,9 @@ export function shownText(node: Pick<SemanticNode, 'name' | 'text'>): string | u
  * children, or the root itself); every node under them is a candidate.
  *
  * Query kinds: `role` compares the role exactly, then the name, the requested
- * states, and the heading level, and never matches a hidden node; `label`
+ * states, and the heading level, and never matches a hidden node (read from
+ * `roleHidden` when given, or `states.hidden` otherwise, with `offTree`
+ * additive in either case); `label`
  * matches the name and `text` what the node shows (`shownText`, or the text
  * alone with `textQuery: 'text'`), and both answer with the innermost match,
  * since a container echoing a descendant's text is not a second match. With
@@ -370,12 +388,15 @@ function roleState(node: SemanticNode, key: (typeof STATE_KEYS)[number]): boolea
  */
 function compileQueryMatcher(
   query: SemanticQuery,
-  { textQuery = 'nameOrText', labels, offTree }: ResolveExpressionOptions,
+  { textQuery = 'nameOrText', labels, offTree, roleHidden, mixed }: ResolveExpressionOptions,
 ): { matchesQuery: (node: SemanticNode) => boolean; innermost: boolean } {
-  const matches = compileKindMatcher(query, textQuery, labels);
+  const matches = compileKindMatcher(query, textQuery, labels, roleHidden === undefined, mixed);
   const visible = query.visible === true ? (node: SemanticNode) => node.states?.hidden !== true && matches(node) : matches;
   return {
-    matchesQuery: query.kind === 'role' && offTree !== undefined ? (node) => visible(node) && !offTree(node) : visible,
+    matchesQuery:
+      query.kind === 'role' && (offTree !== undefined || roleHidden !== undefined)
+        ? (node) => visible(node) && roleHidden?.(node) !== true && offTree?.(node) !== true
+        : visible,
     innermost: INNERMOST_KINDS.has(query.kind) && !(query.kind === 'label' && labels !== undefined),
   };
 }
@@ -384,6 +405,8 @@ function compileKindMatcher(
   query: SemanticQuery,
   textQuery: NonNullable<ResolveExpressionOptions['textQuery']>,
   labels: ResolveExpressionOptions['labels'],
+  roleSkipsHidden: boolean,
+  mixed: ResolveExpressionOptions['mixed'],
 ): (node: SemanticNode) => boolean {
   switch (query.kind) {
     case 'role': {
@@ -399,10 +422,11 @@ function compileKindMatcher(
       return (node) => {
         if ((node.role ?? '') !== role.value) return false;
         if (name !== undefined && !name(node.name ?? '')) return false;
-        if (node.states?.hidden === true) return false;
+        if (roleSkipsHidden && node.states?.hidden === true) return false;
         for (const key of STATE_KEYS) {
           const expected = wanted[key];
-          if (expected !== undefined && roleState(node, key) !== expected) return false;
+          if (expected === undefined) continue;
+          if (roleState(node, key) !== expected || ((key === 'checked' || key === 'pressed') && mixed?.(node) === true)) return false;
         }
         // A tree without heading levels answers a level query with nothing rather than everything.
         return query.level === undefined || node.level === query.level;

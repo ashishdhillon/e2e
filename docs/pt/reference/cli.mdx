@@ -155,7 +155,7 @@ Para um projeto novo, o assistente pergunta:
   pesquisável dos modelos que aceitam chamadas de ferramenta e imagens. Os
   outros provedores de modelo recebem o modelo padrão deles; o Claude Code e
   o Codex escolhem o próprio modelo.
-- **Onde instalar a skill do agente** (veja [Coding agents](/coding-agents)).
+- **Onde instalar a skill do agente** (veja [Agentes de código](/coding-agents)).
   `.agents/skills/` atende Codex, Cursor, Copilot, Gemini CLI, OpenCode e
   Zed; `.claude/skills/` atende o Claude Code. Os dois vêm pré-selecionados.
 - **Onde registrar o [servidor MCP](/reference/mcp).** `.mcp.json` para o
@@ -809,7 +809,7 @@ Arquivos de teste, diretórios ou globs relativos à raiz do projeto:
 | Opção | Descrição |
 | --- | --- |
 | `--headed` | UI visível quando a engine oferece suporte. |
-| `--device <name>` | O simulador, emulador ou telefone em que os alvos mobile rodam nesta execução, no lugar da opção `device` deles: um nome de dispositivo, um UDID de simulador ou um serial de emulador (`emulator-5554`). Ela define [`E2E_DEVICE`](/reference/environment#engines), que todo alvo `mobile()` lê; os outros alvos (`web()`, ou um alvo cujos dispositivos um provedor reserva) rodam como configurados. Todo alvo mobile selecionado lê essa variável, iOS e Android igualmente, então escolha um alvo com `--target` quando vários alvos mobile estiverem selecionados: um alvo Android que recebe o nome de um simulador não encontra esse dispositivo e faz a execução falhar. Um `launch(mobile())` dentro de um teste também lê a variável, mas controla o dispositivo em sessões próprias, que o agent-device mantém longe do dispositivo que a execução detém: com `--device` ele falha por não haver dispositivo livre, e sem a flag pega outro dispositivo livre. `context.create()` pega outro dispositivo livre da opção `device` do próprio alvo ou dos dispositivos inicializados. `e2e login --device` é outra flag. |
+| `--device <name>` | Define [`E2E_DEVICE`](/reference/environment#engines) com um nome de dispositivo, um UDID de simulador ou um serial de emulador (`emulator-5554`). Esse valor substitui `device` em todo alvo mobile local selecionado. Use `--target` para não passar um nome do iOS ao Android, ou vice-versa. Os outros alvos, incluindo os de dispositivos reservados, rodam como configurados. Um `launch(mobile(...))` avulso também lê `E2E_DEVICE` e falha se outra sessão detém o dispositivo. No mesmo alvo, a [fixture `launch`](/reference/mobile#device-option) pega outro dispositivo livre, configurado ou inicializado. Passe `overrides: { device }` para escolher um. `e2e login --device` é outra flag. |
 | `--agent <names>` | Roda os testes sem agente fixado uma vez por agente selecionado, separados por vírgula ou repetidos. Padrão: `default`. Para um teste com `{ agent }`, seleciona os nomes em comum quando eles se sobrepõem, caso contrário mantém os do próprio teste. Um nome desconhecido é `INVALID_CONFIG`. |
 | `--retries <n>` | Substitui `config.retries`; um inteiro de 0 a 10. Padrão: a configuração. |
 | `--workers <n>` | Substitui `config.workers`; um inteiro de 1 a 1024. Padrão: a configuração. |
@@ -983,7 +983,7 @@ $ npx e2e run --debug
   scheduler               1   11.8s   11.8s   11.8s
   test.body               6   10.1s   1.7s    3.9s
   session.launch          6    1.1s   183ms   410ms
-  engine.prepare          1   612ms   612ms   612ms
+  engine.start            1   612ms   612ms   612ms
   collect                 1   420ms   420ms   420ms
   config.load             1   118ms   118ms   118ms
   realm.import            1    96ms    96ms    96ms
@@ -1315,7 +1315,7 @@ Os sinais escalam.
    todos os testes planejados, e `--last-failed` roda de novo os
    interrompidos e os não iniciados. O runner escreve o relatório e sai
    com código 130. Uma interrupção antes de qualquer teste começar (durante a
-   coleta, o `prepare` de uma engine ou a inicialização do app) não escreve
+   coleta, o `start` de uma engine ou a inicialização do app) não escreve
    relatório e deixa o anterior no lugar.
 2. Um segundo sinal força. Os workers descartam as engines na hora e são
    encerrados à força quando o orçamento de limpeza se esgota. O relatório
@@ -1536,14 +1536,14 @@ bunx e2e doctor --target web --headed
 | --- | --- |
 | `node` | `pass`: a versão do Node.js ou do Bun. Em um runtime sem suporte, `--json` ainda imprime um relatório com `node` como `fail`. |
 | `config` | `pass` com `path` e `targets` (`name`, `platform`, `engine`), ou `fail` com o código `CONFIG_*` ou `UNKNOWN_TARGET`. Um `config` com falha é a última verificação. |
-| Verificações da engine, com `target` | O que a engine do alvo informa, como o `browser` da engine web: `pass` quando instalado, `warn` quando a primeira execução vai baixá-lo, `fail` no Linux quando o chromium ou o firefox instalado não consegue resolver as bibliotecas de sistema dele (a mensagem as nomeia e indica a [instalação com `--with-deps`](/reference/web#installing-browsers)), `skip` com um provedor de navegador ou `connect`; ou as verificações do agent-device da engine mobile (`agent-device`, `toolchain`, `ios-runner-cache`, `device` por dispositivo configurado, `target-app`) e `app-path` e, para um provedor de dispositivos, só `device`, como `skip`. No iOS, `app-path` também lê, em um bundle `.app`, o `Info.plist` dele e falha quando o bundle é um build para dispositivo em um alvo que controla simuladores (qualquer plataforma `*Simulator` conta, incluindo tvOS e visionOS, e a mensagem nomeia o SDK com que fazer o build) ou quando o `CFBundleIdentifier`, o nome de exibição e o nome do bundle diferem todos de `app.bundleId`. Uma engine que não informa nada não adiciona verificação. `engine` é `skip` quando a engine não tem o hook `doctor`, e `fail` quando o hook lançou um erro, excedeu o tempo limite ou retornou uma verificação malformada. |
-| `model`, com `agent` | `model` e `judge` como `provider` e `modelId`, os nomes que a instância do AI SDK informa. `pass` ou `fail` para um modelo de um [`e2e login`](/subscriptions), a partir do login salvo ou da variável de chave de API do provedor, com `login` definido quando os modelos do agente leem um login. `warn` para um modelo do Vercel AI Gateway ou do OpenRouter cuja variável de chave não está definida (`AI_GATEWAY_API_KEY` ou `VERCEL_OIDC_TOKEN`; `OPENROUTER_API_KEY`): os passos do agente que chamam o modelo falham com `MODEL_UNAVAILABLE`, a menos que o modelo obtenha a chave de outro jeito, como uma chave passada onde ele é construído ou um projeto da Vercel vinculado. `unknown` para qualquer outro modelo, porque o modelo lê a própria credencial. Com `--check-model`, `pass` quando todos os modelos responderam, caso contrário `fail` com o código de erro, com a mensagem prefixada por `model:` ou `judge:` quando o agente tem os dois. `skip` quando o agente não tem modelo. `unknown` com `executor` quando um executor personalizado traz o próprio agente e não declara modelo nem juiz; qualquer modelo que ele declare é verificado como o de um agente. |
+| Verificações da engine, com `target` | Verificações específicas do alvo que a engine informa (como a instalação do navegador e as bibliotecas de sistema do Linux para `web()`, ou as verificações de toolchain, dispositivo e bundle do app para `mobile()`). `skip` quando o alvo usa um provedor remoto ou quando a engine não tem o hook doctor. |
+| `model`, com `agent` | Verifica as credenciais do `model` e do `judge` configurados (`pass`/`fail` para assinaturas do [`e2e login`](/subscriptions), `warn` quando falta a chave do gateway ou do OpenRouter, `unknown` para provedores ou executores personalizados, `skip` quando nenhum modelo está configurado). Com `--check-model`, envia um prompt de teste real e informa `pass` ou `fail`. |
 
 Por padrão, o doctor imprime uma linha por verificação: uma marca, o id da
 verificação, o alvo ou o agente entre colchetes e os detalhes. A última linha
 diz se uma execução pode iniciar e conta os avisos.
 
-Com `--json`, ele imprime o relatório `doctor-1` no stdout: `{ "schemaVersion": "doctor-1", "version", "ok", "checks": [...] }`. Cada verificação traz `id`, `status` (`pass`, `warn`, `fail`, `skip` ou `unknown`) e, quando se aplicam, `target`, `agent`, `code`, `message` e os campos da tabela acima. O JSON Schema vem no pacote como `schema/doctor-v1.schema.json`.
+Com `--json`, ele imprime o relatório `doctor-1` no stdout: `{ "schemaVersion": "doctor-1", "version", "ok", "checks": [...] }`. Cada verificação traz `id`, `status` (`pass`, `warn`, `fail`, `skip` ou `unknown`) e, quando se aplicam, `target`, `agent`, `code`, `message` e os campos específicos da verificação, definidos em `schema/doctor-v1.schema.json`.
 
 | Código de saída | Quando |
 | --- | --- |

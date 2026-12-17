@@ -471,6 +471,7 @@ project-relative path you configure.
 | `results/.../*.webm`, `*.mp4` | Video, opt-in through `video` or `--video`. | incomplete |
 | `results/.../downloads/*` | Files the app served. See [Downloads](#downloads). | complete or incomplete |
 | `results/.../screen-at-failure.txt` | The redacted tree at the moment of failure. | complete |
+| `results/.../logs/*.jsonl` | What [`app.logs`](/reference/app#logs) and [`app.errors`](/reference/app#errors) kept, for an attempt that keeps its trace. Redacted when the attempt ends. | complete |
 | `ai-trace.json` | Every model call except a test filter's, opt-in through `--ai-trace`. Prompts are the redacted ones the model saw. Inline image bytes, and binary values such as a `Buffer` or `Uint8Array` in a call's output or a tool result, are replaced by their size. | as the prompt |
 | `sessions/<runId>/` | Encrypted sessions, deleted at cleanup. | encrypted |
 | `videos/<session>/*.webm`, `*.mp4` | Videos an `e2e mcp` session recorded with `start_recording`, kept until you delete them. Never handed to `artifacts.store`. | none |
@@ -489,6 +490,7 @@ after download redaction, with the `redaction` label the report records.
 | A subscription provider's sign-in and model-list endpoints | `e2e login` and `e2e models` ([Subscriptions](/subscriptions)). A token request answered with a redirect fails instead of following it, and `opencodeConsole()` sends its login only over `https:` to `opencode.ai` and hosts under it. |
 | The app's `readyUrl` | Readiness probes for an app the runner starts. |
 | Playwright's browser download | One time, when the browser is missing. |
+| `github.com` (`eugeneware/ffmpeg-static` releases) | One time, on the first Chromium (`@e2e-dev/web`) or Electron (`@e2e-dev/electron`) video recording when `E2E_FFMPEG_PATH` is unset and no VP9-capable `ffmpeg` is cached, on `PATH`, or installed with Playwright (`@e2e-dev/web`). Verified against a pinned SHA-256 before running. |
 | The DevTools endpoint in `web({ connect })` | Every run of that target. |
 | The GitHub API | Only from the `@e2e-dev/github` reporter (pull request comments, and pull request artifacts when `artifact` is set, which can include the HTML report, redacted source frames, and embedded screenshots or videos). |
 | The provider of the `model` you pass | Only from [`decisionFilter()`](/filters): the diff of what the commits change (a file only the working tree changes, by name alone), the test files, and the setup files that save their sessions, redacted as a [text download](#downloads) is, except a value a secret provider returns. |

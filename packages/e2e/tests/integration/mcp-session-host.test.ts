@@ -7,7 +7,8 @@
  * a shutdown cancels sessions still opening and waits for them, a cancelled
  * open stops what it started, an `open_session` that fails
  * after the attempt opened tears the attempt down and leaves the host ready
- * for the next one, a session records video only when the agent asks, and
+ * for the next one, a session records video only when the agent asks, a
+ * suite `run_code` starts runs its tests and hooks on their own attempts, and
  * every open reports one usage summary when it ends.
  */
 
@@ -19,8 +20,10 @@ import { z } from 'zod';
 import { createFakeEngine, FAKE_APP, type FakeEngineBehavior, type FakeEngineHandle } from '../helpers/fake-engine.ts';
 import { freePort } from '../helpers/free-port.ts';
 import { gate } from '../helpers/gate.ts';
+import { createProject } from '../helpers/run-project.ts';
 import { startupLog, writeStartupScripts } from '../helpers/startup-scripts.ts';
 import type { EngineSession } from '../../src/mcp/config.ts';
+import type { HeldTestAttachment } from '../../src/run/step-attachment-wire.ts';
 import type { McpSessionSummary } from '../../src/mcp/usage.ts';
 import type { RecordingMode } from '../../src/types/project.ts';
 import type { TargetApp } from '../../src/types/project.ts';
@@ -76,6 +79,8 @@ describe('SessionHost', { timeout: 60_000 }, () => {
     readonly services?: Record<string, unknown>;
     /** Told what each `engine` session asked for. */
     readonly onEngineSession?: (session: EngineSession) => void;
+    /** Connects `open_session {attach}` to a held test. */
+    readonly connectAttachment?: (id: string, sessionId: string, signal: AbortSignal) => Promise<HeldTestAttachment>;
   }
 
   /**
@@ -113,6 +118,7 @@ describe('SessionHost', { timeout: 60_000 }, () => {
       ttlMs: options.ttlMs,
       maxSessions: options.maxSessions,
       onSessionEnd: options.onSessionEnd,
+      ...(options.connectAttachment === undefined ? {} : { connectAttachment: options.connectAttachment }),
     });
 
   const sessionId = (text: string): string => /^Session (\S+) open/.exec(text)![1]!;
@@ -245,6 +251,47 @@ describe('SessionHost', { timeout: 60_000 }, () => {
     expect(credentials.user('admin').username).toBe('admin');
     await second.close('done');
     expect(() => credentials.user('admin')).toThrow(/only available while the e2e runner is active/);
+  });
+
+  it('fails close_session on a detach the run never acknowledged, and still lets the session go', async () => {
+    const ended = new AbortController();
+    const timedOut = Object.assign(new Error('the run did not acknowledge detach within 60 s, so the session closed without its reply'), { code: 'NO_SESSION' });
+    const attachment: HeldTestAttachment = {
+      opening: { target: 'kiosk', platform: 'kiosk', engine: { name: 'fake', version: '1.0.0' }, headed: false, projectTools: [], summary: '', catalog: [], observation: '' },
+      signal: ended.signal,
+      detail: () => Promise.reject(new Error('unused')),
+      call: () => Promise.reject(new Error('unused')),
+      // As the real client does at its detach timeout: the detach fails and the attachment ends.
+      detach: () => {
+        ended.abort(timedOut);
+        return Promise.reject(timedOut);
+      },
+    };
+    const attached = host(engines().next, { connectAttachment: async () => attachment });
+    const id = sessionId(await attached.open({ attach: 'held' }));
+    await expect(attached.close('done', id)).rejects.toMatchObject({ code: 'NO_SESSION', message: expect.stringContaining('did not acknowledge detach') });
+    expect(await attached.close('done')).toBe('No session is open.');
+  });
+
+  it('closes every session at shutdown when one close fails, and waits for the others', async () => {
+    // The second session takes a while to close, so it is still closing when the first one fails.
+    const fakes = engines({}, { onClose: async () => void (await sleep(300)) });
+    let ends = 0;
+    const failing = host(fakes.next, {
+      maxSessions: 2,
+      onSessionEnd: () => {
+        ends += 1;
+        if (ends === 1) throw new Error('session end hook failed');
+      },
+    });
+    const first = sessionId(await failing.open({}));
+    const second = sessionId(await failing.open({}));
+    const summary = await failing.closeAll('server shutdown');
+    expect(summary).toContain(`Session ${first} did not close cleanly (server shutdown): session end hook failed`);
+    expect(summary).toContain(`Session ${second} closed (server shutdown)`);
+    expect(ends).toBe(2);
+    const each = expect.objectContaining({ closes: 1, disposes: 1 });
+    expect(fakes.made.map((fake) => fake.stats())).toEqual([each, each]);
   });
 
   it('opens sessions side by side up to the limit, and a call names its session while several are open', async () => {
@@ -784,6 +831,45 @@ describe('SessionHost', { timeout: 60_000 }, () => {
     } finally {
       vi.useRealTimers();
       await coded.close('done');
+    }
+  });
+
+  it('leaves the tests and suite hooks of a suite run_code starts on their own attempts', async () => {
+    const nested = createProject({
+      'tests/nested.e2e.ts': `import { beforeAll, expect, test } from 'e2e';
+
+beforeAll(() => {
+  test.setTimeout(4_000);
+});
+
+test('runs on its own attempt', async () => {
+  test.setTimeout(4_000);
+  const started = Date.now();
+  // Gives up at the run's assertionTimeout, which only the attempt carries; off it, a poll waits 5 s.
+  const failure: unknown = await expect.poll(() => false).toBe(true).then(() => undefined, (error: unknown) => error);
+  if (failure === undefined) throw new Error('the poll passed');
+  if (Date.now() - started > 2_000) throw new Error('the poll ignored the run assertionTimeout');
+});
+`,
+    });
+    const shared = globalThis as unknown as { nestedSuite?: unknown };
+    shared.nestedSuite = {
+      cwd: nested.dir,
+      config: { targets: [{ name: 'fake', engine: createFakeEngine({ platform: 'test' }).engine, app: FAKE_APP }], assertionTimeout: 150 },
+    };
+    const coded = host(engines().next);
+    try {
+      const id = sessionId(await coded.open({}));
+      const runner = new URL('../../dist/runner.js', import.meta.url).href;
+      const code = `const { run } = await import(${JSON.stringify(runner)}); const { exitCode, report } = await run(globalThis.nestedSuite); return [exitCode, ...report.run.results.map((result) => result.status + ' ' + (result.attempts[0]?.error?.message ?? '')), ...report.run.errors.map((error) => error.message)].join(' | ');`;
+      const ran = await coded.call(id, 'run_code', { code }, { signal: new AbortController().signal });
+      const text = ran.content.map((part) => ('text' in part ? part.text : '')).join('\n');
+      expect(ran.isError === true, text).toBe(false);
+      expect(text).toContain('Returned: "0 | passed "');
+    } finally {
+      delete shared.nestedSuite;
+      await coded.close('done');
+      nested.cleanup();
     }
   });
 

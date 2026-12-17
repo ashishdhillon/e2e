@@ -12,10 +12,10 @@
  */
 
 import { readFileSync } from 'node:fs';
+import { addLabel, removeLabel, setMarkerComment } from '../github/client.ts';
 import { READY_MARKER, blockedComment, readyBlockers, readyRequest, type CommentPayload } from './gates.ts';
-import { addReadyLabel, removeReadyLabel, setMarkerComment } from './github.ts';
 import { snapshot } from './snapshot.ts';
-import { staleReasons } from './stale.ts';
+import { READY_LABEL, staleReasons } from './stale.ts';
 
 const eventPath = process.env.GITHUB_EVENT_PATH;
 if (!eventPath) {
@@ -42,7 +42,7 @@ if (blockers.length > 0) {
 }
 console.log(`#${number} is ready at ${pr.head}${dryRun ? ' (dry run)' : ''}`);
 if (dryRun) process.exit(0);
-await addReadyLabel(number);
+await addLabel(number, READY_LABEL);
 await setMarkerComment(number, READY_MARKER, undefined);
 // The label vouches for the head the gates read. A push or a move to draft in
 // between ran its own label drop before the label existed, so it is taken
@@ -50,5 +50,5 @@ await setMarkerComment(number, READY_MARKER, undefined);
 const after = await snapshot(number);
 if (after.head !== pr.head || staleReasons(after).length > 0) {
   console.log(`#${number} changed meanwhile; removing the label`);
-  await removeReadyLabel(number);
+  await removeLabel(number, READY_LABEL);
 }

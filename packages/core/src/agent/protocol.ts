@@ -68,6 +68,9 @@ function isJudgmentVerdict(value: unknown): value is JudgmentVerdict {
   return JUDGMENT_VERDICTS.some((verdict) => verdict === value);
 }
 
+// Only the runner asks for a plan. Keep the public extract options and their validation unchanged.
+export const EXPLORE_PLAN = Symbol.for('e2e.explore.plan.v1');
+
 /** The `agent.extract` response grammar's name, sent as the structured-output name. */
 export const EXTRACT_SCHEMA_NAME = 'agent-extract-2';
 
@@ -159,6 +162,17 @@ export function validateExtractResponse(value: unknown): ProtocolValidation<Extr
   const bounded = asBoundedString(missing, 0, EXPLANATION_MAX_LENGTH);
   if (bounded === null) return fail('missing must be a bounded string or null');
   return { ok: true, value: { found: false, missing: bounded.trim() === '' ? undefined : bounded } };
+}
+
+/**
+ * Pass the whole answer to the plan schema after accounting for the call.
+ * An executor may still wrap a plan in the old envelope. A not-found answer
+ * has no plan, so it goes through the same repair round as any invalid plan.
+ */
+export function planResponse(value: unknown): ProtocolValidation<ExtractResponse> {
+  const legacy = validateExtractResponse(value);
+  if (legacy.ok && legacy.value.found) return legacy;
+  return { ok: true, value: { found: true, value } };
 }
 
 function fail(issue: string): { ok: false; issue: string } {

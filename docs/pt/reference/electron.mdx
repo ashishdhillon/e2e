@@ -255,7 +255,7 @@ Nenhuma das duas camadas pode definir `ELECTRON_RUN_AS_NODE` nem
 | `perform` | `tap`, `doubleTap`, `multiTap`, `secondaryTap`, `longPress`, `fill`, `clear`, `press`, `check`, `uncheck`, `focus`, `blur`, `hover`, `scrollIntoView`, `selectOption`, `setInputFiles` com caminhos ou arquivos em memória, `dragTo` e `swipe`, com `modifiers` nos toques. `scrollTo` é `UNSUPPORTED_CAPABILITY`. `press` aceita as teclas nomeadas e os caracteres de um teclado americano; qualquer outro caractere é `UNSUPPORTED_CAPABILITY`. |
 | `performAt` | `tap`, `doubleTap`, `secondaryTap`, `longPress`, `hover`, `dragTo`, `swipe` e `swipeTo` em um ponto da janela. |
 | `keyboard` | `type` e `press` no que estiver com o foco em uma janela: [`screen.keyboard`](#keyboard) na janela dessa tela, o agente na janela ativa. |
-| `screens` | Cada janela é uma [tela do `context` do teste](/reference/context): `context.screens()` e `context.waitForScreen()`, e em cada tela `title`, `url`, `locator`, `evaluate`, `isClosed`, `activate` e `close`. Sem `newScreen`: só o app abre uma janela. `context.create()` inicia um segundo processo do app com um diretório de dados do usuário próprio. |
+| `screens` | Cada janela é uma [tela do `context` do teste](/reference/context): `context.screens()` e `context.waitForScreen()`, e em cada tela `title`, `url`, `locator`, `evaluate`, `isClosed`, `activate` e `close`. Sem `newScreen`: só o app abre uma janela. `launch({ name })` inicia um segundo processo do app com um diretório de dados do usuário próprio. |
 | `locate` | Toda consulta de `screen`, e seletores CSS por [`screen.locator()`](/reference/context#screen-locator). |
 | `measureViewportIntersection` | [`toBeInViewport`](/reference/expect#tobeinviewport). |
 | `validate` | Veja [O app em teste](#the-app-under-test). |
@@ -591,7 +591,7 @@ Cada tela de um alvo Electron, `screen` e cada janela de
 | [`mouse`](#mouse) | `ElectronMouse` |
 | [`waitForURL`](#waitforurl) | `Promise<void>` |
 | `url`, `evaluate`, `reload` | veja [Janelas](#windows-and-the-active-window) |
-| [`expect(screen)`](#window-matchers) | `ElectronExpectation` |
+| [`expect(screen)`](#window-matchers) | [Matchers de navegador](/reference/expect#browser-matchers) |
 
 #### `locator`
 
@@ -669,8 +669,8 @@ await screen.keyboard.type('hello');
   da engine desktop (`@e2e-dev/desktop-darwin-arm64` ou `-x64`, instalado com
   este pacote). A janela precisa estar na tela e ser a key window do app.
 - Cada chamada é um passo `screen.keyboard.<method>` limitado por
-  `actionTimeout`, ou pelo próprio `timeout`. `type` com um `delay` é
-  limitado pelo timeout do teste.
+  `actionTimeout`, ou pelo próprio `timeout`. `type` com um `delay` é limitado
+  pelo tempo limite do teste.
 - [`ElectronKeyboard`](#types) traz a declaração.
 
 | Lança | Quando |
@@ -715,11 +715,13 @@ await screen.mouse.up();
   solta o botão que pressiona quando esse botão está segurado, em qualquer
   janela.
 - `wheel` espera o próximo quadro da janela, então a página já recebeu o
-  evento quando a chamada resolve. No Linux, esse quadro pode chegar até um
-  segundo depois de uma edição pelo teclado em uma janela criada com
-  `show: false`. Uma janela cuja página informa que está oculta (minimizada, ou
-  escondida depois de ser mostrada) não desenha quadros, e `wheel` resolve
-  assim que o evento é enviado.
+  evento quando a chamada resolve. Se a página informa que está oculta,
+  `wheel` resolve assim que o evento é enviado.
+- No Linux, a engine mantém uma janela oculta desenhando durante movimentos do
+  mouse, arrastos e rolagem. Se o inspector do processo principal não está
+  disponível ou demora a confirmar a visibilidade, a engine também mantém a
+  janela desenhando durante esse gesto. O limite de taxa de quadros do Chromium
+  continua valendo.
 - `button` é `'left'`, `'right'` ou `'middle'`. Padrão: `'left'`.
 - [`ElectronMouse`](#types) traz a declaração.
 
@@ -757,15 +759,15 @@ janela se torne ativa durante a espera.
 ```ts
 await expect(screen).toHaveURL(/\/settings$/);
 await expect(screen).toHaveTitle('Settings');
-await expect(screen).toHaveClass(screen.getByRole('row', 'Draft'), /selected/);
+await expect(screen.getByRole('row', 'Draft')).toHaveClass(/selected/);
 await expect(screen).not.toHaveTitle('Sign in');
 ```
 
 | Matcher | Descrição |
 | --- | --- |
-| `toHaveURL(expected, { ignoreCase, timeout }?)` | A URL da janela, pelas regras de [`waitForURL`](#waitforurl). `ignoreCase` compara sem diferenciar maiúsculas de minúsculas |
-| `toHaveTitle(expected, { timeout }?)` | O título da janela: o do documento, ou o da janela do sistema operacional quando o documento não tem título |
-| `toHaveClass(target, expected, { timeout }?)` | O atributo `class` do único nó que corresponde a `target` |
+| `expect(screen).toHaveURL(expected, { ignoreCase, timeout }?)` | A URL da janela, pelas regras de [`waitForURL`](#waitforurl). `ignoreCase` compara sem diferenciar maiúsculas de minúsculas |
+| `expect(screen).toHaveTitle(expected, { timeout }?)` | O título da janela: o do documento, ou o da janela do sistema operacional quando o documento não tem título |
+| `expect(locator).toHaveClass(expected, { timeout }?)` | O atributo `class` do único nó que corresponde ao localizador |
 | `not` | Os mesmos matchers, negados |
 
 - Cada matcher é um passo registrado `expect.<matcher>` que faz polling até o
@@ -773,12 +775,12 @@ await expect(screen).not.toHaveTitle('Sign in');
 - Em `toHaveClass`, uma string é a lista inteira de classes, com os espaços em
   branco colapsados, e um `RegExp` é testado contra essa lista. Um elemento sem
   atributo `class` não corresponde a nenhuma string, nem mesmo a `''`.
-- Um `target` que ainda não corresponde a nada é só mais uma rodada do polling.
+- Um localizador que ainda não corresponde a nada é só mais uma rodada do polling.
 
 | Lança | Quando |
 | --- | --- |
 | `INVALID_ARGUMENT` | `expected` não é uma string nem um `RegExp`, é uma string de URL que não é absoluta, ou há uma opção que o matcher não aceita. |
-| `LOCATOR_AMBIGUOUS` | `target` corresponde a vários nós. |
+| `LOCATOR_AMBIGUOUS` | O localizador de `toHaveClass` corresponde a vários nós. |
 | `APP_NOT_OPEN` | O app não está rodando ou se encerrou durante a espera, o passo vem depois de um diálogo que nenhum handler respondeu, ou `toHaveTitle` ou `toHaveClass` lê uma janela cujo renderer caiu. |
 | `ACTION_FAILED` | Uma leitura da janela não respondeu a tempo. |
 | `ASSERTION_FAILED` | A condição não foi satisfeita a tempo. O erro traz o último valor lido. |
@@ -813,16 +815,21 @@ await settings.reload();
 | `reload(options?: ActionOptions)` | `Promise<void>` |
 | `close()` | `Promise<void>` |
 
-- `title()` retorna o título do documento, ou o da janela do sistema
-  operacional quando o documento não tem título ou não responde.
+- `title()` retorna o título do documento. Se o título estiver vazio, a engine
+  lê o título da janela do sistema operacional. Se o renderer não responder
+  antes do tempo limite da ação, a leitura falha com `ACTION_FAILED`. Um arquivo
+  local fora do diretório do app falha com `POLICY_DENIED`.
+- Depois que um renderer cai, `context.screens({ title })` ainda consegue
+  encontrar a janela pelo título dela no sistema operacional. Tanto
+  `screen.title()` quanto `toHaveTitle()` falham com `APP_NOT_OPEN` até o
+  renderer recarregar.
 - `evaluate()` roda `fn` na página da janela, onde ficam as variáveis globais
   do próprio app. O método segue as regras de
   [`app.evaluate`](#evaluate): `fn` é enviada como texto, e `arg` e o
   resultado são JSON simples.
-- `reload({ timeout })` espera o documento carregar de novo. O padrão é o
-  timeout do teste. Uma proteção `beforeunload` que cancela o
-  descarregamento não é contornada, e `reload()` estoura o tempo limite com
-  `ACTION_FAILED`.
+- `reload({ timeout })` espera o documento carregar de novo. O padrão é o tempo
+  limite do teste. Uma proteção `beforeunload` que cancela o descarregamento não
+  é contornada, e `reload()` estoura o tempo limite com `ACTION_FAILED`.
 - `close()` fecha a janela passando por cima de qualquer proteção
   `beforeunload`, inclusive a última janela do app. Fechar uma janela que já
   fechou não faz nada.
@@ -853,8 +860,8 @@ Estes comportamentos valem em um alvo Electron e diferem dos de um alvo web.
 | Tema e idioma | `prefers-color-scheme` segue `nativeTheme` e o sistema operacional. Os textos da UI do Chromium seguem o idioma do sistema operacional; adicione `--lang=en-US` a `app.launchArguments` para fixar o inglês. |
 | Toque longo | Segura por 800 ms por padrão, em vez dos 500 ms da web. |
 | Upload | `setInputFiles` anexa arquivos por caminho, resolvido a partir da raiz do projeto, ou direto da memória, onde um arquivo mantém o `name` e o `mimeType` que você passa. Um arquivo da memória não tem caminho em disco, então `webUtils.getPathForFile()` retorna uma string vazia para ele: use um caminho de arquivo quando o app Electron precisar de um arquivo em disco. Funciona em um `<input>` de arquivo e em um botão que abre um diálogo de escolha de arquivos, e `[]` limpa um campo. Um campo com `webkitdirectory` recebe um diretório, sozinho, e fica com os arquivos dentro dele. Um caminho que não indica nenhum arquivo, um diretório para qualquer outro campo ou ao lado de outros caminhos, arquivos para um campo com `webkitdirectory`, ou um caminho que o sistema de arquivos não consegue consultar (um nome longo demais, um loop de links) é `INVALID_ARGUMENT`, assim como vários arquivos para um diálogo que aceita só um. |
-| Renderers que caíram | Uma janela cujo renderer caiu faz as leituras falharem com `APP_NOT_OPEN` até você recarregar essa janela com `screen.reload()` ou reiniciar o app. |
-| Vídeo | A gravação acompanha a janela ativa, inclusive depois de `app.open({ restart: true })`, e é salva como um único `.webm`. A codificação precisa do ffmpeg com VP9: o que `E2E_FFMPEG_PATH` indica; senão, o que a engine baixou antes e guarda no cache do e2e; senão, o que estiver no seu `PATH`; senão, um que a engine baixa na primeira gravação. Se o download falhar, a gravação falha com `ELECTRON_INSTALL_FAILED`. Em uma plataforma sem build para baixar, a gravação falha com `UNSUPPORTED_CAPABILITY` até você definir `E2E_FFMPEG_PATH`. |
+| Renderers que caíram | Uma janela cujo renderer caiu faz as leituras falharem com `APP_NOT_OPEN` até você recarregar essa janela com `screen.reload()` ou reiniciar o app. Uma queda também adiciona um erro a `app.errors` e ao `screen.errors` dessa janela. Veja [Logs do console e erros](#console-logs-and-errors). |
+| Vídeo | A gravação acompanha a janela ativa, inclusive depois de `app.open({ restart: true })`, e é salva como um único `.webm`. A codificação precisa do ffmpeg com VP9: o que `E2E_FFMPEG_PATH` indica; senão, o que a engine baixou antes e guarda no cache do e2e; senão, o que estiver no seu `PATH`; senão, um que a engine baixa na primeira gravação. Um download que falha, ou que leva mais de 5 minutos, faz a gravação falhar com `ELECTRON_INSTALL_FAILED`, e a próxima gravação tenta de novo. Em uma plataforma sem build para baixar, a gravação falha com `UNSUPPORTED_CAPABILITY` até você definir `E2E_FFMPEG_PATH`. |
 | Modo headless | O Electron sempre abre janelas, a menos que o seu app as esconda, e `--headed` não tem efeito. Na CI no Linux, rode com `xvfb-run`. |
 
 ### Ainda não suportado
@@ -866,7 +873,38 @@ Estes comportamentos valem em um alvo Electron e diferem dos de um alvo web.
 - Rotas e cookies. Use `session.defaultSession` em
   [`app.evaluate()`](#evaluate) em vez disso.
 - Salvar e restaurar sessões.
-- Ler o console do app a partir de um teste.
+
+### Logs do console e erros
+
+Seus testes podem ler as mensagens de console e os erros não capturados de todas
+as janelas por [`app.logs`](/reference/app#logs) e
+[`app.errors`](/reference/app#errors), ou de uma única janela por [`screen.logs`
+e `screen.errors`](/reference/context#screen-logs-and-screen-errors).
+
+- `console.error()` e `console.assert()` viram `error`, `console.warn()` vira
+  `warning`, `console.debug()` e `console.trace()` viram `debug`, e todos os
+  outros métodos do console viram `info`. O e2e pula as chamadas com texto em
+  branco.
+- A saída de console do processo principal aparece só em `app.logs`, com cada
+  linha prefixada com `[main] `. Apps que desativam o inspector do processo
+  principal não informam os logs desse processo. Os erros não capturados no
+  processo principal não aparecem em `app.errors`, que guarda os erros das
+  janelas e as quedas de renderer.
+- Frames do mesmo site informam logs e erros na janela que os contém. Workers e
+  frames de outro site não aparecem em `logs` nem em `errors`.
+- Quando o renderer de uma janela cai, `app.errors` e o `screen.errors` dessa
+  janela ganham uma entrada com `name` igual a `Crash`, `message` igual a
+  `a window's renderer crashed` e um `stack` vazio.
+- As mensagens do próprio Chromium, como carregamentos que falharam, e os
+  diálogos do app aparecem só no trace do teste.
+- Uma string com mais de 100 caracteres dentro de um objeto ou array registrado
+  no console aparece como `…`. O Chromium guarda só o começo e o fim dela, e a
+  ocultação não consegue reconhecer uma parte de um segredo.
+- `app.logs` e o `screen.logs` de uma janela capturam as mensagens registradas
+  enquanto o app inicia, na ordem de chegada. Só `app.logs` inclui as linhas do
+  processo principal. Depois disso, uma janela que demora a carregar pode
+  adicionar as primeiras mensagens dela depois de mensagens que outras janelas
+  registraram mais tarde.
 
 ## Segurança
 
@@ -907,15 +945,15 @@ Estes comportamentos valem em um alvo Electron e diferem dos de um alvo web.
 `ElectronEngine`, `ElectronOptions`, `ElectronApp`, `ElectronAppOpenOptions`,
 `ElectronFixtures`, `ElectronContext`, `ElectronContextMembers`,
 `ElectronMetadata`, `ElectronScreen`, `ElectronKeyboard`, `ElectronPressOptions`,
-`ElectronTypeOptions`, `ElectronMouse`, `ElectronMenu`, `ElectronMenuItem`, `ElectronExpectation`, `ElectronMainModule`, `Dialog` e
+`ElectronTypeOptions`, `ElectronMouse`, `ElectronMenu`, `ElectronMenuItem`, `ElectronMainModule`, `Dialog` e
 `DialogHandler` são exportados de `@e2e-dev/electron`. As exportações de
 runtime são `electron`, que também é a exportação padrão, e `test`,
 `describe`, `beforeEach`, `afterEach`, `beforeAll` e `afterAll`, tipados com
 `context` e `screen` como
 [`ElectronContext` e `ElectronScreen`](/reference/context#types).
 
-`@e2e-dev/electron/engine` exporta `electron` e os tipos sem `test`, para um
-programa que controla um app Electron com
+`@e2e-dev/electron/engine` exporta `electron` e os tipos de automação, sem
+`test` nem `ElectronFixtures`, para um programa que controla um app Electron com
 [`@e2e-dev/core`](/reference/core). Sem o `e2e` instalado, `electron()`
 carrega mesmo assim, e `test` da entrada principal lança
 `RUNNER_NOT_INSTALLED` quando é usado.

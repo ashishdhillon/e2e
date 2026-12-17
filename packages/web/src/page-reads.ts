@@ -60,8 +60,8 @@ export function readTab(surface: PlaywrightSurface, call: EngineCall, field: 'ti
   }, field === 'title' ? navigationStaleOr : undefined);
 }
 
-/** Wait for the URL of the named tab to match. */
-export function waitForUrlStep(surface: PlaywrightSurface, step: EngineStepFactory, resolveUrl: (url: string) => string): WebScreen['waitForURL'] {
+/** Wait for the URL of the named tab to match, read by `readUrl` (`screens.url` of the handle). */
+export function waitForUrlStep(readUrl: (call: EngineCall) => Promise<string>, step: EngineStepFactory, resolveUrl: (url: string) => string): WebScreen['waitForURL'] {
   const name = 'screen.waitForURL';
   return step<[url: string | RegExp, options?: Options], void>(
     { name, label: (pattern) => patternLabel(pattern), verifies: true, timeout: (_url, options) => timeoutOption(options) ?? 'test' },
@@ -70,7 +70,7 @@ export function waitForUrlStep(surface: PlaywrightSurface, step: EngineStepFacto
       // A string is a URL glob (`url-glob.ts`), printed resolved against the base URL when the wait fails.
       const { matches, label } = urlPattern(toTextPattern(url), () => resolveUrl(''));
       await poll(call, name, `URL ${label}`, async (read) => {
-        const current = await readTab(surface, read, 'url');
+        const current = await readUrl(read);
         return { matches: matches(current), observed: `URL ${current}` };
       });
     },

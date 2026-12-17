@@ -1,13 +1,10 @@
 import { createServer, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Page } from 'playwright-core';
 import { withTimeout, type EngineStepFactory } from '@e2e-dev/core/engine';
-import type { PlaywrightSurface } from '../../src/surface.ts';
 import type { PageResponse, WebRequest } from '../../src/browser.ts';
 import { urlResolver } from '../../src/page-members.ts';
-import { drive, appAt, openHandle, startWorker, type OpenedHandle, type Driver } from '../helpers/harness.ts';
-import type { WebWorker } from '../../src/worker.ts';
+import { call, testPage, type TestPage, drive, appAt, openHandle, startWorker, type OpenedHandle, type Driver, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
 
 /**
  * One origin with a body for every outcome `waitForResponse` reports: a full
@@ -122,12 +119,12 @@ function releaseHeld(): void {
 
 describe('context.waitForResponse and waitForRequest', () => {
   const signal = new AbortController().signal;
-  let worker: WebWorker;
+  let worker: AnyWorker;
   let opened: OpenedHandle;
-  let surface: PlaywrightSurface;
+  let surface: AnySurface;
   let server: Server;
   let origin: string;
-  let page: Page;
+  let page: TestPage;
   let browser: Driver;
   let operationBudgetMs: number;
   /** The signal each `browser` call's operation carries: the step's, which a test can abort. */
@@ -167,7 +164,7 @@ describe('context.waitForResponse and waitForRequest', () => {
    * returns the response `waitForResponse` observed for it.
    */
   async function observe(pathname: string, options?: { timeout: number }) {
-    page = await surface.ensurePage();
+    page = await testPage(surface);
     await page.goto(`${origin}/`);
     // The harness's step bound, as the fixture recorder applies it to every `browser` call.
     const bound = options?.timeout ?? 2_000;
@@ -190,12 +187,13 @@ describe('context.waitForResponse and waitForRequest', () => {
     expect(response.status).toBe(200);
     expect(response.headers['content-type']).toBe('text/html');
     await expect(response.text()).resolves.toContain('<h1>Bodies</h1>');
-    expect(surface.requireContext().pages()).toEqual([surface.requirePage()]);
+    expect((await surface.screens.list(call())).screens).toHaveLength(1);
   });
 
   it('reads a full body as text and JSON', async () => {
     const response = await observe('/api/full');
     expect(response.status).toBe(200);
+    expect([response.ok, response.statusText]).toEqual([true, 'OK']);
     await expect(response.text()).resolves.toBe('{"ok":true}');
     await expect(response.json()).resolves.toEqual({ ok: true });
   });
@@ -244,7 +242,7 @@ describe('context.waitForResponse and waitForRequest', () => {
   }
 
   it('returns the response a predicate accepts, the same object it saw, with its request', async () => {
-    page = await surface.ensurePage();
+    page = await testPage(surface);
     await page.goto(`${origin}/`);
     let seen: PageResponse | undefined;
     const [response] = await Promise.all([
@@ -262,7 +260,7 @@ describe('context.waitForResponse and waitForRequest', () => {
   });
 
   it('takes an async predicate that reads bodies, bounded by the wait and not the action budget', async () => {
-    page = await surface.ensurePage();
+    page = await testPage(surface);
     await page.goto(`${origin}/`);
     operationBudgetMs = 300;
     const [response] = await Promise.all([
@@ -274,7 +272,7 @@ describe('context.waitForResponse and waitForRequest', () => {
   });
 
   it('fails the wait with what a predicate throws, untouched', async () => {
-    page = await surface.ensurePage();
+    page = await testPage(surface);
     await page.goto(`${origin}/`);
     const thrown = new Error('not this one');
     const [failure] = await Promise.all([
@@ -292,7 +290,7 @@ describe('context.waitForResponse and waitForRequest', () => {
   });
 
   it('cancels the body read of a response the wait passed over once it settles', async () => {
-    page = await surface.ensurePage();
+    page = await testPage(surface);
     await page.goto(`${origin}/`);
     let passedOver: unknown;
     const [response] = await Promise.all([
@@ -314,7 +312,7 @@ describe('context.waitForResponse and waitForRequest', () => {
   });
 
   it('reads the body of a response the wait passed over after it settles', async () => {
-    page = await surface.ensurePage();
+    page = await testPage(surface);
     await page.goto(`${origin}/`);
     const seen: PageResponse[] = [];
     await Promise.all([
@@ -329,7 +327,7 @@ describe('context.waitForResponse and waitForRequest', () => {
   });
 
   it('keeps a read the predicate left pending on the response it returns', async () => {
-    page = await surface.ensurePage();
+    page = await testPage(surface);
     await page.goto(`${origin}/`);
     let pending: Promise<string> | undefined;
     const [response] = await Promise.all([
@@ -345,7 +343,7 @@ describe('context.waitForResponse and waitForRequest', () => {
   });
 
   it('keeps the timeout when a predicate throws after it', async () => {
-    page = await surface.ensurePage();
+    page = await testPage(surface);
     await page.goto(`${origin}/`);
     const [failure] = await Promise.all([
       browser.waitForResponse(async () => {
@@ -360,12 +358,8 @@ describe('context.waitForResponse and waitForRequest', () => {
   });
 
   it('stops listening once the step is aborted', async () => {
-    page = await surface.ensurePage();
+    page = await testPage(surface);
     await page.goto(`${origin}/`);
-    // The waits listen on the context, for every tab. Playwright's client `BrowserContext` is an event emitter at runtime; its types leave `listenerCount` out.
-    const emitter = surface.requireContext() as unknown as { listenerCount(event: string): number };
-    const listening = () => emitter.listenerCount('response') + emitter.listenerCount('request');
-    const before = listening();
     const step = new AbortController();
     stepSignal = step.signal;
     let calls = 0;
@@ -373,10 +367,11 @@ describe('context.waitForResponse and waitForRequest', () => {
       browser.waitForResponse(() => ++calls < 0).catch((caught: unknown) => caught),
       browser.waitForRequest(() => ++calls < 0).catch((caught: unknown) => caught),
     ];
-    await vi.waitFor(() => expect(listening()).toBe(before + 2));
+    await page.evaluate(() => fetch('/api/full').then((reply) => reply.text()));
+    await vi.waitFor(() => expect(calls).toBeGreaterThanOrEqual(2));
     step.abort();
     for (const failure of await Promise.all(waits)) expect(failure).toMatchObject({ code: 'CANCELLED' });
-    await vi.waitFor(() => expect(listening()).toBe(before));
+    calls = 0;
     await page.evaluate(() => fetch('/api/full').then((reply) => reply.text()));
     expect(calls).toBe(0);
   });
@@ -402,7 +397,7 @@ describe('context.waitForResponse and waitForRequest', () => {
   });
 
   it('resolves a request wait before the response starts', async () => {
-    page = await surface.ensurePage();
+    page = await testPage(surface);
     await page.goto(`${origin}/`);
     const [request] = await Promise.all([
       browser.waitForRequest('**/api/held', { timeout: 2_000 }),
@@ -415,7 +410,7 @@ describe('context.waitForResponse and waitForRequest', () => {
   });
 
   it('waits for a request by glob, method, and predicate', async () => {
-    page = await surface.ensurePage();
+    page = await testPage(surface);
     await page.goto(`${origin}/`);
     const [byGlob, byMethod, byPredicate] = await Promise.all([
       browser.waitForRequest('**/api/endless'),
@@ -431,7 +426,7 @@ describe('context.waitForResponse and waitForRequest', () => {
   });
 
   it("sees the requests and responses of a page a service worker controls, and not the worker's own fetches", async () => {
-    page = await surface.ensurePage();
+    page = await testPage(surface);
     await page.goto(`${origin}/pwa`);
     await page.evaluate('window.controlled');
     const requests: string[] = [];
@@ -453,6 +448,7 @@ describe('context.waitForResponse and waitForRequest', () => {
   it('keeps the status of a redirect and rejects reading its body', async () => {
     const response = await observe('/api/redirect');
     expect(response.status).toBe(302);
+    expect([response.ok, response.statusText]).toEqual([false, 'Found']);
     await expect(response.text()).rejects.toMatchObject({
       code: 'ACTION_FAILED',
       message: expect.stringContaining('Response body is unavailable for redirect responses'),

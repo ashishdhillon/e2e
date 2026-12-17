@@ -32,6 +32,7 @@ import { settleExpectedFailure } from './expected-failure.ts';
 import { Deadline, withAbort, withTimeout } from '@e2e-dev/core/lib/internal/time';
 import { AttemptBudget } from '@e2e-dev/core/lib/run/budget';
 import { AttemptTimeout } from './attempt-timeout.ts';
+import { failsOnAppError, requireAppErrors, uncaughtAppErrorFailure } from './app-errors.ts';
 import { classifyAttemptStatus, createTestScopes } from './execute.ts';
 import { planAttemptFixtures, type AttemptCleanup, type TestAttemptFixtures } from './fixture-pool.ts';
 import { captureFailureEvidence } from './failure-evidence.ts';
@@ -215,6 +216,8 @@ export function createStandaloneTestRun(env: AutomationSession, test: Standalone
 }): StandaloneTestRun {
   const { config, target, guests } = hosting;
   const { steps, attemptId } = env;
+  // As in a run: whether the session reports errors is known once its handle opens, so a test that fails on them is refused before it runs.
+  requireAppErrors(test.pair, target, env.session);
   // Timing out the test must leave the inspector usable on the same screen.
   const budget = new AttemptBudget(env.signal, new Deadline(test.pair.options.timeout));
   const recordings = config.cache.mode === 'off' ? undefined : new ContextRecordings({
@@ -229,7 +232,7 @@ export function createStandaloneTestRun(env: AutomationSession, test: Standalone
     ...(cache === undefined ? {} : { cache }),
     artifacts: testArtifacts(config, test.pair, new WrittenScreenshots(env.artifacts.dir), env.artifacts),
   };
-  const { fixtures: builtIns } = createFixtures({ ...environment, launch: createLaunch(environment, { ...hosting, recordings }) });
+  const { fixtures: builtIns } = createFixtures({ ...environment, launch: createLaunch(environment, { ...hosting, recordings, failOnAppError: failsOnAppError(test.pair, target) }) });
   const runErrors: RunError[] = [];
   const { realms, workerFixtures, suiteHooks } = createTestScopes({
     config, target, services: env.client.services, interruptSignal: env.signal, runErrors,
@@ -238,8 +241,11 @@ export function createStandaloneTestRun(env: AutomationSession, test: Standalone
   /** Whether the run's turn came; a teardown before then leaves nothing to tear down. */
   let begun = false;
   let tearingDown: Promise<readonly SerializedError[]> | undefined;
-  const serialize = (cause: unknown, phase: ErrorPhase): SerializedError =>
-    serializeError(classifyError(cause), { phase, projectRoot: config.projectRoot, redact: env.redact });
+  /** Whether the body passed with failOnAppError on and no uncaught error, so the close checks again for those after it. */
+  let appErrorsAtClose = false;
+  /** `stepSource` is the line the step that threw `cause` reported, read off `cause` unless it was classified already. */
+  const serialize = (cause: unknown, phase: ErrorPhase, stepSource = steps.sourceOf(cause)): SerializedError =>
+    serializeError(classifyError(cause), { phase, projectRoot: config.projectRoot, redact: env.redact, stepSource });
   /** What a promise the test left rejected with after its turn ended. */
   const lateErrors: SerializedError[] = [];
   const self = {
@@ -264,6 +270,8 @@ export function createStandaloneTestRun(env: AutomationSession, test: Standalone
     const secondaryErrors: SerializedError[] = [];
     let failure: E2EError | undefined;
     let failurePhase: RunPhase = 'beforeAll';
+    /** The line the step that threw `failure` reported, read off what was thrown: classifying a string keeps no trace of it. */
+    let failureSource: SerializedError['source'];
     let skipped: CaughtRuntimeSkip | undefined;
     let expectedFailure = pair.options.expectedFailure;
     let timedOut = false;
@@ -273,14 +281,16 @@ export function createStandaloneTestRun(env: AutomationSession, test: Standalone
     let implicatesUnconfirmed = false;
     const fail = (cause: unknown, phase: RunPhase): void => {
       const classified = classifyError(cause);
+      const stepSource = steps.sourceOf(cause);
       if (!isModelUnreachable(classified)) implicatesUnconfirmed = true;
       if (failure !== undefined) {
-        secondaryErrors.push(serialize(classified, phase));
+        secondaryErrors.push(serialize(classified, phase, stepSource));
         return;
       }
       lastVerifiedAtFailure = steps.lastVerifiedStepIndex;
       failure = classified;
       failurePhase = phase;
+      failureSource = stepSource;
     };
     let phase: RunPhase = 'beforeAll';
     /** How many steps the test had recorded when its body ended; a body cut short that runs on records more. */
@@ -400,6 +410,11 @@ export function createStandaloneTestRun(env: AutomationSession, test: Standalone
         if (lateSoft !== undefined) fail(lateSoft, 'body');
         // A callback the engine ran for the body (a route handler) fails on a path no step awaits.
         for (const cause of await guests.settlePhase(env.settle())) fail(cause, 'body');
+        if (failure === undefined && skipped === undefined && !env.signal.aborted && failsOnAppError(pair, target)) {
+          const appErrors = uncaughtAppErrorFailure([steps.appLogs, ...guests.appLogStores()]);
+          if (appErrors === undefined) appErrorsAtClose = true;
+          else fail(appErrors, 'body');
+        }
       } finally {
         steps.phase = undefined;
         steps.owner = sessionOwner;
@@ -441,7 +456,7 @@ export function createStandaloneTestRun(env: AutomationSession, test: Standalone
     budget.end();
     const verdict: { status: StandaloneTestOutcome['status']; error?: SerializedError; skip?: string; secondaryErrors: SerializedError[]; expectedFailure?: ExpectedFailureInfo } = {
       status,
-      ...(failure === undefined ? {} : { error: serialize(failure, failurePhase) }),
+      ...(failure === undefined ? {} : { error: serialize(failure, failurePhase, failureSource) }),
       ...(skipped === undefined ? {} : { skip: skipped.reason }),
       secondaryErrors,
     };
@@ -508,6 +523,13 @@ export function createStandaloneTestRun(env: AutomationSession, test: Standalone
           }
         }
         for (const cause of await guests.settlePhase(env.settle())) errors.push(serialize(cause, 'afterEach'));
+        // The body ended with none, so every uncaught error here came after it: while the session's tools drove the app, or in teardown.
+        // The clients the test left open stay open through the hooks, which may use them, and close first, as in a run.
+        if (appErrorsAtClose) {
+          await guests.closeAll();
+          const appErrors = uncaughtAppErrorFailure([steps.appLogs, ...guests.appLogStores()]);
+          if (appErrors !== undefined) errors.push(serialize(appErrors, 'afterEach'));
+        }
         publication.abort();
         await realms.leave(started.realm).catch((cause: unknown) => errors.push(serialize(cause, 'afterAll')));
       } finally {

@@ -133,6 +133,9 @@ importers:
       '@changesets/cli':
         specifier: 3.2.0
         version: 3.2.0
+      '@changesets/get-release-plan':
+        specifier: 5.0.3
+        version: 5.0.3
       '@changesets/parse':
         specifier: 1.1.0
         version: 1.1.0
@@ -1180,6 +1183,9 @@ importers:
       playwright-core:
         specifier: 1.65.2
         version: 1.65.2
+      ws:
+        specifier: 8.23.2
+        version: 8.23.2
     devDependencies:
       '@e2e-dev/core':
         specifier: workspace:*
@@ -1190,6 +1196,12 @@ importers:
       '@types/node':
         specifier: 26.6.12
         version: 26.6.12
+      '@types/ws':
+        specifier: 8.18.2
+        version: 8.18.2
+      devtools-protocol:
+        specifier: 0.0.1768055
+        version: 0.0.1768055
       e2e:
         specifier: workspace:*
         version: link:../e2e
@@ -1719,6 +1731,10 @@ packages:
 
   '@changesets/get-github-info@1.0.1':
     resolution: {integrity: sha512-ifLQCky/ZtDgZ4xCiUMjnLZSJ8xk52iIzMJbBBPlZWjr2CiTNTaTDddIVWKicrUAdWuLWL7PUw2fNa1yPwLpIg==}
+    engines: {node: ^22.11 || ^24 || >=26}
+
+  '@changesets/get-release-plan@5.0.3':
+    resolution: {integrity: sha512-J9rUyTovlxYYGaImofEXjEa2faJbf/UAetvTUXr9GbBPorGcAo5RuYZ8lgwQFUaoBfrJkj7Gxqq0OdgHPRk6kA==}
     engines: {node: ^22.11 || ^24 || >=26}
 
   '@changesets/git@4.0.2':
@@ -4114,6 +4130,9 @@ packages:
   '@types/unist@3.0.3':
     resolution: {integrity: sha512-ko/gIFJRv177XgZsZcBwnqJN5x/Gien8qNOn0D5bQU/zAzVf9Zt3BlcUiLqhV9y4ARk0GbT3tnUiPNgnTXzc/Q==}
 
+  '@types/ws@8.18.2':
+    resolution: {integrity: sha512-67MQl+fpWKVTT1NYdnmo3U4sc/xPo/zQBncVnI74qmQa0z/b+1g6iYqNmGCPbxO+zz2aklb08a0oHfegiVd0/w==}
+
   '@types/yargs-parser@21.0.3':
     resolution: {integrity: sha512-I4q9QU9MQv4oEOz4tAHJtNz1cwuLxn2F3xcc2iV5WdqLPpUnj30aUuxt1mAxYTG+oe8CZMV/+6rU4S4gRDzqtQ==}
 
@@ -4809,6 +4828,9 @@ packages:
 
   devlop@1.1.0:
     resolution: {integrity: sha512-RWmIqhcFf1lRYBvNmr7qTNuyCt/7/ns2jbpp1+PalgE/rDQcBT0fioSMUpJ93irlUhC5hrg4cYqe6U+0ImW0rA==}
+
+  devtools-protocol@0.0.1768055:
+    resolution: {integrity: sha512-Sl9x5NF65z2g7TmqPEWQTRi35Rt80CvfoaX3ZUX3Y4Yee4CD3XIGRwK0dZlOWnfZVnJnuTNew4X0M7k007WLAQ==}
 
   devtools-protocol@0.0.1772697:
     resolution: {integrity: sha512-75xh88SNptu1D3xC2wY8EKjM+I5Nl1S/Hc/Ec+mFX0sSaykJMf1h3xHhy1oFbLjWnbj0tgZjVtVA41a2NmezUQ==}
@@ -7619,6 +7641,15 @@ snapshots:
     dependencies:
       dataloader: 2.2.3
 
+  '@changesets/get-release-plan@5.0.3':
+    dependencies:
+      '@changesets/assemble-release-plan': 7.1.0
+      '@changesets/config': 4.1.0
+      '@changesets/pre': 3.0.1
+      '@changesets/read': 1.1.0
+      '@changesets/types': 7.1.0
+      '@manypkg/get-packages': 3.1.0
+
   '@changesets/git@4.0.2':
     dependencies:
       '@changesets/errors': 1.0.0
@@ -9635,6 +9666,10 @@ snapshots:
 
   '@types/unist@3.0.3': {}
 
+  '@types/ws@8.18.2':
+    dependencies:
+      '@types/node': 26.6.12
+
   '@types/yargs-parser@21.0.3': {}
 
   '@types/yargs@17.0.35':
@@ -10256,6 +10291,8 @@ snapshots:
   devlop@1.1.0:
     dependencies:
       dequal: 2.0.3
+
+  devtools-protocol@0.0.1768055: {}
 
   devtools-protocol@0.0.1772697: {}
 

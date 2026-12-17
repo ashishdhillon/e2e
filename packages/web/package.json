@@ -60,7 +60,8 @@
   },
   "dependencies": {
     "@e2e-dev/dom": "workspace:*",
-    "playwright-core": "1.65.2"
+    "playwright-core": "1.65.2",
+    "ws": "8.23.2"
   },
   "peerDependencies": {
     "@e2e-dev/core": ">=0.27.0 <1",
@@ -75,6 +76,8 @@
     "@e2e-dev/core": "workspace:*",
     "@swc/anyfiles-image": "0.4.0",
     "@types/node": "26.6.12",
+    "@types/ws": "8.18.2",
+    "devtools-protocol": "0.0.1768055",
     "e2e": "workspace:*",
     "typescript": "7.0.2",
     "vitest": "5.1.2"

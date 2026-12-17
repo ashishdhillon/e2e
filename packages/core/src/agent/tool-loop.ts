@@ -423,6 +423,7 @@ class LoopRun {
           continue;
         }
         const freed = this.freeToolChoiceRetry(cause, tracker);
+        if (freed === 'out-of-turns') break;
         if (freed !== undefined) {
           prompt = freed;
           continue;
@@ -655,24 +656,28 @@ class LoopRun {
    * for it, which happens when the provider downgraded the choice to `auto`
    * and the model answered in prose. Either way the refusal is remembered:
    * for the whole model when its message names the model, else for these
-   * `providerOptions`, so later steps that match start in that mode.
+   * `providerOptions`, so later steps that match start in that mode. Out of
+   * turns, the step ends as `STEP_NO_CONCLUSION`, like any step that never concluded.
    */
-  private freeToolChoiceRetry(cause: unknown, tracker: ModelCallTracker): ModelMessage[] | undefined {
+  private freeToolChoiceRetry(cause: unknown, tracker: ModelCallTracker): ModelMessage[] | 'out-of-turns' | undefined {
     if (this.toolChoice === 'auto' || this.lastRequest === undefined) return undefined;
     if (this.context.signal.aborted || this.hardStop !== undefined) return undefined;
     let refusal: ForcedToolChoiceRefusal;
+    let retry: string;
     if (isForcedToolCallSkipped(cause)) {
       this.recordThrownTurn(tracker, [], skippedReplyText(cause.content));
-      this.note(`turn ${String(this.turnsUsed)} answered without the forced tool call: retrying with auto`);
+      retry = `turn ${String(this.turnsUsed)} answered without the forced tool call: retrying with auto`;
       refusal = 'options';
     } else {
       const rejected = forcedToolChoiceRefusal(cause);
       if (rejected === undefined) return undefined;
-      this.note(`the model rejected a forced tool choice before turn ${String(this.turnsUsed + 1)}: retrying with auto`);
+      retry = `the model rejected a forced tool choice before turn ${String(this.turnsUsed + 1)}: retrying with auto`;
       refusal = rejected;
     }
     this.toolChoice = 'auto';
     rememberAutoToolChoice(this.model, this.options.providerOptions ?? this.context.providerOptions, refusal);
+    if (this.turnsUsed >= this.maxTurns) return 'out-of-turns';
+    this.note(retry);
     this.turnOffset = this.turnsUsed;
     return this.lastRequest;
   }

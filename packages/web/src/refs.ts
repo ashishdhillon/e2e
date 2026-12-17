@@ -84,11 +84,16 @@ export class RefRegistry {
   async lookup(ref: NodeRef): Promise<ActionTarget> {
     const located = this.located.get(ref.id);
     if (located !== undefined) return located;
-    const observed = this.observation.get(ref.id);
+    return { kind: 'element', element: await this.observedElement(ref.id) };
+  }
+
+  /** The element bound by the latest observation, independent of any locator resolution. */
+  async observedElement(id: string) {
+    const observed = this.observation.get(id);
     if (observed === undefined) {
-      throw new EngineError('NODE_STALE', `node reference ${ref.id} is stale`, { retryable: true });
+      throw new EngineError('NODE_STALE', `node reference ${id} is stale`, { retryable: true });
     }
-    return { kind: 'element', element: await observed.list.at(observed.index) };
+    return observed.list.at(observed.index);
   }
 
   /** Starts a capture, preventing older in-flight observations from publishing afterward. */

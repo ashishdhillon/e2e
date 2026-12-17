@@ -4,8 +4,11 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { performOnNode, type ActionContext } from '../../src/actions.ts';
 import { Budget } from '../../src/budget.ts';
-import type { DevTools } from '../../src/devtools.ts';
-import type { AppWindow } from '../../src/windows.ts';
+import { DevTools } from '../../src/devtools.ts';
+import type { NodeOps } from '../../src/in-page/node-ops.ts';
+import { PageTarget } from '../../src/page.ts';
+import { Windows, type AppWindow } from '../../src/windows.ts';
+import { answeringSession } from './helpers/session.ts';
 
 const made: string[] = [];
 
@@ -52,5 +55,48 @@ describe('setInputFilePayloads', () => {
   it('asks the input the test named to still be in the document when it sets or clears its files', async () => {
     expect(await attachCalls(1)).toEqual([['setFiles', true]]);
     expect(await attachCalls(0)).toEqual([['clearFiles', true]]);
+  });
+});
+
+describe('fill', () => {
+  it('checks and writes only the control that a label names when fill starts, not a control that the label later names', async () => {
+    const calls: [number, keyof NodeOps][] = [];
+    const answers: { readonly [K in keyof NodeOps]?: ReturnType<NodeOps[K]> } = { checkEditable: { ok: true }, setValue: null, selectContents: 'selected' };
+    // The label text, node 1, names control 5 when the fill starts. By any later read, the label names its replacement, node 9.
+    let named = 5;
+    const devtools = new (class extends DevTools {
+      override async followLabel(): Promise<number> {
+        const answer = named;
+        named = 9;
+
+        return answer;
+      }
+
+      override async callOn<K extends keyof NodeOps>(_page: PageTarget, backendNodeId: number, name: K, ..._args: Parameters<NodeOps[K]>): Promise<ReturnType<NodeOps[K]>> {
+        calls.push([backendNodeId, name]);
+        const answer = answers[name];
+
+        if (answer === undefined) {
+          throw new Error(`the test has no answer for ${name}`);
+        }
+
+        return answer;
+      }
+    })();
+
+    // The window's protocol session answers every command at once, with no accessibility nodes.
+    const sent: string[] = [];
+    const session = answeringSession((method) => {
+      sent.push(method);
+
+      return { nodes: [] };
+    });
+    const window = { page: new PageTarget('1', session, 'file:///1.html'), serial: 1 };
+    const budget = new Budget({ timeoutMs: 1000, signal: new AbortController().signal, origin: 'test' }, 'fill');
+
+    await performOnNode({ devtools, windows: new Windows(), projectRoot: '/', screen: undefined }, window, 1, { kind: 'fill', value: 'Ada', sensitive: false }, budget);
+
+    expect(calls).toEqual([[5, 'checkEditable'], [5, 'setValue'], [5, 'selectContents']]);
+    expect(sent).toContain('Input.insertText');
   });
 });

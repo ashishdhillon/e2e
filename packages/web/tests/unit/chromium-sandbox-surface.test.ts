@@ -1,25 +1,21 @@
 /** The worker hands its launch the `chromiumSandbox` option, or the platform default without one. */
-import type { Browser } from 'playwright-core';
 import { afterEach, expect, it, vi } from 'vitest';
 import { defaultChromiumSandbox } from '../../src/browser-connection.ts';
+import type { LaunchedChromium } from '../../src/chromium/launch.ts';
 import type { WebOptions } from '../../src/options.ts';
-import { startWorker } from '../helpers/harness.ts';
-import type { WebWorker } from '../../src/worker.ts';
+import { startWorker, type AnyWorker } from '../helpers/harness.ts';
 
 const acquire = vi.hoisted(() => vi.fn());
-vi.mock('../../src/browser-connection.ts', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../../src/browser-connection.ts')>()),
-  BrowserConnection: class {
-    acquire = acquire;
-    dispose = async () => undefined;
-  },
+vi.mock('../../src/chromium/launch.ts', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/chromium/launch.ts')>()),
+  launchChromium: acquire,
 }));
 
-let workers: WebWorker[] = [];
+let workers: AnyWorker[] = [];
 
 async function launchedSandbox(options: WebOptions): Promise<unknown> {
   acquire.mockReset();
-  acquire.mockResolvedValue({} as unknown as Browser);
+  acquire.mockResolvedValue({ close: async () => undefined } as unknown as LaunchedChromium);
   const { worker } = await startWorker(options);
   workers.push(worker);
   expect(acquire).toHaveBeenCalledOnce();

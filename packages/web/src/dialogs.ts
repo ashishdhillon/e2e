@@ -4,7 +4,6 @@
  * ever touches `web` is still accounted for instead of silently dismissed.
  */
 
-import type { Dialog as PwDialog } from 'playwright-core';
 import { EngineError } from '@e2e-dev/core/engine';
 import { BackgroundHandlers, isClassified, message } from './support.ts';
 
@@ -21,6 +20,14 @@ export interface Dialog {
 }
 
 export type DialogHandler = 'accept' | 'dismiss' | ((dialog: Dialog) => void | Promise<void>);
+
+/** A native dialog as the browser hands it over: Playwright's, or one a DevTools session opened. */
+interface NativeDialog {
+  type(): string;
+  message(): string;
+  accept(promptText?: string): Promise<void>;
+  dismiss(): Promise<void>;
+}
 
 interface Registration {
   readonly handler: DialogHandler;
@@ -46,13 +53,13 @@ export class DialogRouter {
   }
 
   /** Routes one native dialog to the newest registered handler; the attempt end waits for it. */
-  dispatch(dialog: PwDialog): Promise<void> {
+  dispatch(dialog: NativeDialog): Promise<void> {
     const work = this.route(dialog);
     this.handlers.track('dialog', work);
     return work;
   }
 
-  private async route(dialog: PwDialog): Promise<void> {
+  private async route(dialog: NativeDialog): Promise<void> {
     const handler = this.registrations.at(-1)?.handler;
     if (handler === undefined) {
       this.handlers.fail(

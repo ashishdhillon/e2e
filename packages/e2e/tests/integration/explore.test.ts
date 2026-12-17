@@ -47,7 +47,7 @@ function installExploreModel(options: {
 }): ModelInstance {
   const loop = installFakeLoopModel(options.loop) as ModelInstance & { doGenerate: (request: unknown) => Promise<unknown> };
   // Strict providers want every planner field present; the scripts name only the ones they use.
-  const single = installFakeModel((call) => extracted({ title: '', instruction: '', summary: '', ...options.plan(call) })) as ModelInstance & { doGenerate: (request: unknown) => Promise<unknown> };
+  const single = installFakeModel((call) => ({ title: '', instruction: '', summary: '', ...options.plan(call) })) as ModelInstance & { doGenerate: (request: unknown) => Promise<unknown> };
   return {
     ...single,
     provider: 'fake',
@@ -103,6 +103,38 @@ describe('e2e explore', () => {
   afterAll(async () => {
     project?.cleanup();
     await app?.close();
+  });
+
+  it('asks for a plan before the outcome is visible and repairs an invalid closing assessment', async () => {
+    const model = installExploreModel({
+      plan: (call) => {
+        if (!call.instruction.includes('The run must end now')) {
+          return { decision: 'step', title: 'Counter', instruction: 'Check the counter' };
+        }
+        return { decision: 'finish', summary: call.prompt.includes('<previous-attempt-rejected>') ? 'The counter is visible.' : '' };
+      },
+      loop: () => [{ toolName: 'complete_step', input: { status: 'passed', summary: 'Checked the counter' } }],
+    });
+    const outcome = await runExplore(project, counterTarget('web'), model, { maxSteps: 1 });
+    expect(outcome.report.run.explore).toMatchObject({ ended: 'step-limit', steps: [{ title: 'Counter' }], summary: 'The counter is visible.' });
+    expect(fakeCalls).toHaveLength(3);
+    for (const call of fakeCalls) {
+      expect(call.schemaName).toBe('explore-plan-1');
+      expect(call.schema).toMatchObject({
+        type: 'object',
+        additionalProperties: false,
+        required: ['decision', 'title', 'instruction', 'summary'],
+        properties: { decision: { enum: ['step', 'finish'] } },
+      });
+      expect(call.system).not.toContain('extract structured data');
+      expect(call.prompt).not.toContain('"found"');
+    }
+    expect(fakeCalls[2]!.prompt).toContain('finishing needs an overall assessment');
+    expect(fakeCalls[2]!.prompt).toMatch(/previous response: .*"decision":"finish"/);
+    const closing = outcome.report.run.results[0]!.attempts[0]!.steps.at(-1)!;
+    expect(closing.model).toMatchObject({ calls: 2, inputTokens: 200, outputTokens: 40 });
+    expect(closing.events.filter((event) => event.kind === 'schema')).toMatchObject([{ name: 'explore-plan-1', code: 'MODEL_OUTPUT_INVALID' }]);
+    assertValidReport(outcome.report);
   });
 
   it('keeps a screenshot per finding when the model reports two in one turn', async () => {
@@ -661,8 +693,12 @@ describe('e2e explore', () => {
       },
       answer: async (question) => {
         questions.push(question.prompt);
-        const plan = questions.length === 1 ? { decision: 'step', title: 'Counter', instruction: 'Look at the counter', summary: '' } : { decision: 'finish', title: '', instruction: '', summary: 'One defect.' };
-        return { text: JSON.stringify(extracted(plan)), modelId: 'house-1' };
+        if (questions.length === 1) return { text: '{"found":false,"value":null,"missing":null}' };
+        // Some executors still wrap a valid plan in the former extract envelope.
+        const plan = questions.length === 2
+          ? { decision: 'step', title: 'Counter', instruction: 'Look at the counter', summary: '' }
+          : extracted({ decision: 'finish', title: '', instruction: '', summary: 'One defect.' });
+        return { text: JSON.stringify(plan), modelId: 'house-1' };
       },
       extend: (added) => {
         extensions.push(added);
@@ -684,7 +720,11 @@ describe('e2e explore', () => {
     expect(extensions[0]!.system).toContain('Exploration mode');
     expect(Object.keys(extensions[0]!.tools ?? {})).toEqual([FINDING_TOOL_NAME]);
     // The planner's grammar travels in the question, since no provider enforces it.
+    expect(questions).toHaveLength(3);
     expect(questions[0]).toContain('Response schema (JSON Schema):');
+    expect(questions[0]).not.toContain('"found"');
+    expect(questions[1]).toContain('previous response: {"found":false,"value":null,"missing":null}');
+    expect(questions[1]).not.toContain('say why in "missing"');
     expect(outcome.report.run.explore).toMatchObject({ ended: 'finished', findings: [{ title: COUNTER_FINDING.title, step: 1 }] });
     expect(outcome.report.run.explore!.steps.map((step) => step.title)).toEqual(['Counter']);
     assertValidReport(outcome.report);

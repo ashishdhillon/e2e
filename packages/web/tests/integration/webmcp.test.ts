@@ -19,8 +19,7 @@ import { FIRST_SCREEN } from '@e2e-dev/core/engine';
 import { web, type BrowserName, type BrowserProvider, type WebEngine, type WebOptions } from '../../src/index.ts';
 import { webmcpLaunch } from '../../src/webmcp.ts';
 import { closeRemoteChrome, launchRemoteChrome, type RemoteChrome } from '../helpers/cdp-host.ts';
-import { appAt, drive, driverOf, call, openHandle, startWorker, testStep, type OpenedHandle, type Driver } from '../helpers/harness.ts';
-import type { WebWorker } from '../../src/worker.ts';
+import { appAt, drive, driverOf, call, openHandle, startWorker, testStep, type OpenedHandle, type Driver, type AnyWorker } from '../helpers/harness.ts';
 
 /** A page that registers four tools, and one more when `registerLate()` is called. */
 const TOOLS_PAGE = `<!doctype html>
@@ -164,7 +163,7 @@ function operation() {
 /** One engine with a worker and an open context, as core holds them while a test runs. */
 interface Booted {
   readonly engine: WebEngine;
-  readonly worker: WebWorker;
+  readonly worker: AnyWorker;
   readonly opened: OpenedHandle;
 }
 

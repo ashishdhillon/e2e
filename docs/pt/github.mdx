@@ -167,6 +167,68 @@ reexecução deixou de fora um teste que a primeira rodada nunca terminou. O
 código de saída da própria reexecução conta só o que ela rodou. As evidências
 de cada tentativa apontam para os arquivos dela.
 
+## Artefatos do pull request
+
+Passe `artifact` para `github()` para publicar um relatório na aba
+**Artifacts** do pull request com a mesma permissão `pull-requests: write` e o
+mesmo `GITHUB_TOKEN`. Use `htmlReport()` de
+[`@e2e-dev/html-reporter`](/html-report) para publicar um relatório HTML
+interativo (`type: 'embedded_html'`):
+
+```ts title="e2e.config.ts"
+import type { E2EConfig } from 'e2e';
+import { web } from '@e2e-dev/web';
+import { htmlReport } from '@e2e-dev/html-reporter';
+import { github } from '@e2e-dev/github';
+
+export default {
+  targets: [{ engine: web(), app: { url: 'http://localhost:3000' } }],
+  reporters: ['list', github({ artifact: htmlReport() })],
+} satisfies E2EConfig;
+```
+
+`htmlReport()` gera a página na memória (sem precisar de um arquivo em disco) e
+usa `media: 'screenshots'` por padrão: incorpora os arquivos de captura de tela
+e pula os arquivos de artefato de vídeo, download e log (as entradas de `appLog`
+registradas no documento do relatório, com os dados sensíveis ocultados,
+continuam aparecendo no painel App log). Você ainda pode manter `htmlReporter()`
+em `reporters`, com as mídias em links, como é o padrão, se também quiser
+`.e2e/report.html` e os vídeos em um artefato do workflow.
+
+- **Artefato Markdown embutido:** passe `artifact: 'markdown'` para publicar o
+  mesmo resumo em Markdown como um artefato `generic` do pull request.
+- **Artefato HTML ou Markdown personalizado:** passe qualquer função
+  `(run, signal) => ({ format: 'html' | 'markdown', body, name? })` (retornar
+  `undefined` pula a publicação). Em uma reexecução com `--last-failed`, `run`
+  já traz os resultados combinados, então o artefato corresponde ao comentário.
+- **Nome personalizado:** passe `artifact: { report: htmlReport(), name: 'Checkout E2E' }`
+  ou `htmlReport({ name: 'Checkout E2E' })`. Sem um nome explícito, o reporter
+  chama os artefatos HTML de `e2e report` (e os Markdown de `e2e summary`) e
+  acrescenta a `key` ou o nome do job do Actions, para que os jobs em matriz e
+  os workflows com vários jobs fiquem separados. Jobs que compartilham a mesma
+  `key` também compartilham o nome do artefato, então defina um `artifact.name`
+  diferente por job se quiser relatórios separados.
+- **Artefato sem comentário:** defina `comment: false` junto com `artifact`.
+- **Falhas independentes:** o comentário e o artefato são publicados de forma
+  independente, então um erro em um nunca esconde a linha de resumo do outro.
+
+<Warning>
+Um artefato HTML do pull request inclui o relatório completo, trechos do código
+dos testes com os dados sensíveis ocultados e (com `media: 'screenshots'` ou
+`'embed'`) os pixels das capturas de tela ou dos vídeos sem nada ocultado. Cada
+push adiciona uma versão no pull request. Confira o que os seus testes colocam
+na tela antes de publicar artefatos em repositórios públicos; use
+`htmlReport({ media: 'none' })` para um HTML só de texto.
+</Warning>
+
+<Note>
+Os artefatos de pull request do GitHub (Pull Request Artifacts) estão em preview
+público no github.com. Os revisores veem a aba **Artifacts** depois de ativar
+“Pull Request Artifacts” no Feature Preview do GitHub; o reporter continua
+publicando o comentário no pull request junto com o artefato, a menos que
+`comment: false` esteja definido.
+</Note>
+
 ## Jobs em matriz
 
 O reporter encontra o comentário dele pelo projeto, pelo workflow e pelo job,
@@ -201,6 +263,7 @@ consegue publicar, uma linha abaixo do resumo dá o motivo:
 | Situação | O que acontece |
 | --- | --- |
 | Fora do GitHub Actions | Nada é escrito. A linha diz isso. |
+| Uma execução interrompida (Ctrl-C ou cancelamento na CI) | O resumo do job é escrito. O comentário no pull request fica como está, para que uma execução cancelada não o sobrescreva. Um relatório mesclado só é pulado quando todos os shards foram interrompidos. |
 | Uma execução de `push`, `schedule` ou `workflow_dispatch` | O resumo do job é escrito. Não há pull request para comentar. |
 | Nenhum `GITHUB_TOKEN` no `env` do step | O resumo do job é escrito. A linha mostra o que adicionar. O reporter também lê `GH_TOKEN`. |
 | Um evento `pull_request` vindo de um fork | O token é somente leitura, então a publicação falha. A linha diz por quê. |

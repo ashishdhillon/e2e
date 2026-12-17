@@ -182,19 +182,19 @@ describe('the exploration body', () => {
     const state = new ExploreState('goal', { maxSteps: 8, timeoutMs: 300_000 }, { now: () => clock });
     const planInstructions: string[] = [];
     const timeouts: (number | undefined)[] = [];
-    let plans = 0;
+    const planTimeouts: number[] = [];
     const agent = {
-      extract: async (instruction: string) => {
+      extract: async (instruction: string, options: { timeout: number }) => {
         planInstructions.push(instruction);
-        plans += 1;
-        return plans === 1
+        planTimeouts.push(options.timeout);
+        return planInstructions.length === 1
           ? { decision: 'step', title: 'Tour', instruction: 'tour the app' }
           : { decision: 'finish', summary: 'Time is up.' };
       },
       act: async (_instruction: string, options?: { timeout?: number }) => {
         timeouts.push(options?.timeout);
         // The step eats most of the clock.
-        clock += 200_000;
+        clock += 230_000;
         return { summary: 'toured', modelCalls: 1, actions: 1 };
       },
     } as unknown as Agent;
@@ -203,7 +203,7 @@ describe('the exploration body', () => {
     await body({ agent, app, screen: {} as never, platform: 'web', request: {} as never, services: {}, context: {} as never, launch } as TestFixtures);
     // 300 s left minus the 60 s finish reserve.
     expect(timeouts).toEqual([240_000]);
-    expect(planInstructions).toHaveLength(2);
+    expect(planTimeouts).toEqual([90_000, 70_000]);
     expect(planInstructions[1]).toContain('the time budget is nearly spent');
     expect(state.ended).toBe('time');
     expect(state.summary).toBe('Time is up.');
@@ -404,7 +404,7 @@ describe('the exploration body', () => {
   });
 
   it('falls back to a survey when the first plan is not in the grammar, and stops on a later one', async () => {
-    const invalid = () => new AgentError('MODEL_OUTPUT_INVALID', 'extracted data failed schema validation');
+    const invalid = () => new AgentError('MODEL_OUTPUT_INVALID', 'plan failed schema validation');
     const app: App = { open: async () => undefined, close: async () => undefined, logs: noLogs(), errors: noLogs() };
     const run = (state: ExploreState, agent: Agent) =>
       createExploreBody({ state, stepTimeoutMs: 240_000, openApp: () => true })({ agent, app, screen: {} as never, platform: 'web', request: {} as never, services: {}, context: {} as never, launch } as TestFixtures);
@@ -469,7 +469,7 @@ describe('the exploration body', () => {
     expect(closing.summary).toBeUndefined();
   });
 
-  it('covers a planner that answers not found like one outside the grammar', async () => {
+  it('falls back when a custom executor reports an inconclusive judgment', async () => {
     const app: App = { open: async () => undefined, close: async () => undefined, logs: noLogs(), errors: noLogs() };
     const state = new ExploreState('goal', budgets);
     let plans = 0;

@@ -9,15 +9,18 @@ import { SetupPrompt } from '../../snippets/setup-prompt-card.jsx';
 
 export const migrationPrompt = `Migre os testes do Playwright deste projeto para o e2e, uma spec por vez. Documentação: \`https://e2e.com/docs/migrate/playwright.md\`
 
-1. Leia o guia de migração acima. Ele mapeia as chaves de configuração, as APIs e as flags da CLI do Playwright que funcionam no e2e, e lista o que o e2e ainda não tem.
-2. Se o projeto não tiver uma configuração do e2e (\`e2e.config.ts\`, \`.mts\`, \`.js\` ou \`.mjs\`), rode \`npx e2e init --yes\` (ou o equivalente em pnpm ou bun). Ele escreve uma configuração e um teste de exemplo, e ainda não instala nada.
-3. Leia a skill do e2e (\`.agents/skills/e2e/SKILL.md\`, \`.claude/skills/e2e/SKILL.md\` ou \`node_modules/e2e/skills/e2e/SKILL.md\`; se nenhum existir ainda, rode \`npx skills add e2e-inc/e2e\` ou instale as dependências primeiro) e siga-a em todos os passos abaixo.
-4. Se você rodou o init, me pergunte qual modelo usar nos passos do agente: uma assinatura do ChatGPT, GitHub Copilot, OpenCode Console ou SuperGrok, uma chave de API ou um modelo local. Configure o modelo com o pacote do provedor dele. Se o modelo exigir login, me passe o comando \`npx e2e login\` e espere até eu confirmar.
+1. Leia o guia de migração.
+2. Se eu escolhi só localizadores, pule a configuração do agente. Caso contrário, mantenha meu provedor ou pergunte sobre Claude Code, Codex, GitHub Copilot ou outra assinatura antes de oferecer um modelo local, acesso por API ou só localizadores.
+3. Para uma configuração nova, rode \`npx e2e init --yes\` no projeto de testes
+   (ou o equivalente em pnpm ou bun). Escolha um \`--gateway <id>\` entre os
+   listados em \`e2e init --help\`, ou \`--gateway none\` para usar só
+   localizadores.
+4. Siga a skill do e2e (\`.agents/skills/e2e/SKILL.md\`, \`.claude/skills/e2e/SKILL.md\` ou \`node_modules/e2e/skills/e2e/SKILL.md\`). Para um provedor novo, configure-o e mostre o comando de login, se algum for necessário. Espere eu fazer login se isso for pedido.
 5. Porte \`playwright.config.ts\` para a configuração do e2e com a tabela de configuração do guia. Mantenha \`@playwright/test\` instalado e os dois padrões de arquivo separados.
 6. Instale as dependências.
 7. Liste as specs do Playwright e me pergunte qual mover primeiro. Sugira um fluxo cujos passos mudam com frequência, como um assistente passo a passo ou uma finalização de compra.
 8. Confira cada API do Playwright dessa spec em “O que o e2e ainda não tem”. Use a entrada de “Use hoje” ou “Use em vez disso”, ou deixe esse teste no Playwright e me diga por quê. Depois, reescreva a spec como um arquivo \`.e2e.ts\` em \`tests/\` (o e2e roda \`tests/**/*.e2e.ts\` por padrão). Mapeie cada chamada de \`page\` para \`screen\`, \`app\` ou \`context\` com o guia. Onde uma consulta do Playwright correspondia a um trecho do texto, adicione \`{ exact: false }\` ou uma RegExp.
-9. Mantenha a navegação e as asserções finais determinísticas, com \`screen.navigate()\` e asserções de localizador. Onde uma sequência de interações roteirizadas quebra com frequência, proponha um objetivo \`agent.act\` no lugar dela.
+9. Comece com \`screen.navigate()\`. Ao usar passos do agente, prefira \`agent.act\` para fluxos de usuário. Termine com asserções de localizador.
 10. Rode o novo arquivo com \`npx e2e run <file>\` e corrija-o até ele passar. Mantenha a spec do Playwright até eu confirmar que ela pode ser removida.
 11. Resuma quais testes foram movidos, quais ficaram no Playwright e por quê.`;
 
@@ -34,7 +37,7 @@ separados.
 
 </SetupPrompt>
 
-Para uma migração que se estende por várias sessões, instale a [skill `e2e`](/migrate#let-an-agent-migrate-the-suite) para que seu agente continue portando uma fatia por vez enquanto a suíte antiga continua passando.
+Para uma migração que se estende por várias sessões, instale a [skill `e2e`](/migrate#let-an-agent-migrate-the-suite) para que seu agente continue portando uma fatia por vez enquanto a suíte antiga continua verde.
 
 ## Porte a configuração
 
@@ -164,7 +167,7 @@ chamadas declara `platforms: ['web']` e os outros alvos pulam esse teste.
 
 | Playwright | e2e |
 | --- | --- |
-| `toBeVisible()`, `toBeHidden()`, `toBeEnabled()`, `toBeDisabled()`, `toBeChecked()`, `toBeFocused()`, `toBeAttached()`, `toBeInViewport()`, `toHaveText()`, `toContainText()`, `toHaveValue()`, `toHaveAttribute()`, `toHaveCount()`, `toHaveAccessibleName()`, `toHaveRole()`, `toBeEditable()` | igual, com `{ visible }`, `{ enabled }`, `{ editable }`, `{ checked }`, `{ attached }`, `{ ratio }` e `{ ignoreCase }`; `toBeInViewport` considera fora do viewport um elemento de tamanho zero e [é diferente em um dispositivo](/reference/expect#tobeinviewport) |
+| `toBeVisible()`, `toBeHidden()`, `toBeEnabled()`, `toBeDisabled()`, `toBeChecked()`, `toBeFocused()`, `toBeAttached()`, `toBeInViewport()`, `toHaveText()`, `toContainText()`, `toHaveValue()`, `toHaveAttribute()`, `toHaveClass()`, `toHaveCount()`, `toHaveAccessibleName()`, `toHaveRole()`, `toBeEditable()` | igual, com `{ visible }`, `{ enabled }`, `{ editable }`, `{ checked }`, `{ attached }`, `{ ratio }` e `{ ignoreCase }`; `toHaveClass('')` corresponde só a `class=""` (não a um atributo ausente), e `toBeInViewport` considera fora do viewport um elemento de tamanho zero e [é diferente em um dispositivo](/reference/expect#tobeinviewport) |
 | `toBeEmpty()` | igual, com `{ timeout }` |
 | `.not` em um matcher de localizador ou de `expect(page)` | igual em um matcher de localizador ou de `expect(screen)`: passa na primeira leitura que satisfaz a negação |
 | `toHaveId(id)`, `toContainClass(name)` | `toHaveAttribute('id', id)`, `toHaveAttribute('class', RegExp)` |
@@ -200,9 +203,10 @@ chamadas declara `platforms: ['web']` e os outros alvos pulam esse teste.
 | `page.on('dialog')`, `page.waitForEvent('download')` | `context.onDialog('accept')` ou um handler; `context.waitForDownload(() => trigger)` |
 | `page.waitForEvent('popup')` | `const popup = await context.waitForScreen(() => trigger)`, depois `popup.getByRole(...)`. `screen` fica na primeira aba, veja [Abas](/reference/web#tabs) |
 | `context.pages()`, `context.newPage()`, `page.bringToFront()` | `context.screens()`, `context.newScreen()`, `popup.activate()`; sem o evento `context.on('page')`. Cookies e rotas também ficam em `context` |
-| `browser.newContext()` para um segundo usuário | `await context.create({ name: 'reviewer', session: 'reviewer' })`, veja [Dois usuários em um teste](/authentication#two-users-in-one-test) |
+| `browser.newContext()` para um segundo usuário | `await launch({ name: 'reviewer', session: 'reviewer' })` com `sessions: ['reviewer']` no teste. Veja [Dois usuários em um teste](/authentication#two-users-in-one-test) |
 | `page.evaluate(fn, arg)` | `screen.evaluate(fn, arg)`, JSON na entrada e na saída |
-| `page.webmcp.tools()`, `page.webmcp.callTool(name, input)` | igual em `context.webmcp`, com `web({ webmcp: true })` no lugar do argumento de inicialização ou das preferências; só o frame principal, veja [WebMCP](/reference/web#webmcp) |
+| `page.webmcp.tools()`, `page.webmcp.callTool(name, input)` | igual em `screen.webMcp`, com `web({ webMcp: true })` no lugar do argumento de inicialização ou das preferências; o frame principal da aba, mesmo quando ela está em segundo plano, veja [WebMCP](/reference/web#webmcp) |
+| `page.consoleMessages()`, `page.pageErrors()`, `page.on('console')`, `page.on('pageerror')` | [`app.logs`](/reference/app#logs) e [`app.errors`](/reference/app#errors) para todas as abas, ou [`screen.logs` e `screen.errors`](/reference/context#screen-logs-and-screen-errors) para uma única aba. `.snapshot()` lê as entradas capturadas até o momento, `.watch()` restringe às entradas novas, e `.subscribe(listener)` chama `listener` primeiro para as entradas existentes e depois para cada entrada nova, como `page.on('console')`. |
 | `page.addInitScript()`, `page.emulateMedia({ colorScheme, reducedMotion })` | `context.addInitScript()` ou `web({ initScripts })`; `context.emulateMedia()` |
 | `page.clock.install()`, `pauseAt()`, `runFor()`, `fastForward()`, `resume()`, `setFixedTime()`, `setSystemTime()` | `context.clock`, com os mesmos métodos e argumentos; ele cobre todas as abas, como o `context.clock` do Playwright |
 | `context.addCookies()`, `cookies(urls)`, `clearCookies()` | `context.setCookies()`, `context.cookies(urls)`, `context.clearCookies()` |
@@ -303,7 +307,7 @@ Playwright.
 | Playwright | Use hoje |
 | --- | --- |
 | `locator.and()`, `filter({ visible })` | Um seletor de `screen.locator`, ou uma consulta de `screen` dentro do escopo |
-| `locator.evaluate()`, `expect(locator).toHaveClass()`, `toHaveCSS()`, `dispatchEvent()` | `screen.evaluate(fn, selector)`; `expect(screen).toHaveClass(locator, cls)` |
+| `locator.evaluate()`, `toHaveCSS()`, `dispatchEvent()` | `screen.evaluate(fn, selector)` |
 | `selectOption([...])`, `hover({ position })` | `screen.evaluate` para uma seleção múltipla; `screen.mouse` com `boundingBox()` |
 
 </Accordion>
@@ -325,7 +329,6 @@ Playwright.
 | `page.on('request')`, `response.ok()` | Espere uma requisição com `context.waitForRequest` ou `context.waitForResponse`. Para observar todas as requisições, registre `route.request` em um handler de `context.route` e chame `route.fallback()`. Para `response.ok()`, use `expect(response).toBeOK()` ou verifique `response.status` |
 | `route.fulfill({ response })`, `route.abort(code)`, `route.fetch(options)`, `request.postDataJSON()` | Passe `status`, `headers` e `body` de `route.fetch()` para `route.fulfill()`. Para `postDataJSON()`, leia `postData` no `WebRequest`: `undefined` quando não há corpo, onde o Playwright retorna `null`; aplique `JSON.parse` para JSON e `Object.fromEntries(new URLSearchParams(postData))` para um formulário |
 | `page.addLocatorHandler()` | Feche o overlay em `beforeEach`, ou defina o cookie de consentimento do overlay com `context.setCookies` |
-| `page.on('console')`, `page.on('pageerror')` | Um `context.addInitScript` que registra em um array de `window` |
 | `setGeolocation()`, `grantPermissions()` | Um stub com `context.addInitScript`; `app.permissions` no alvo |
 | `ignoreHTTPSErrors`, `proxy`, `channel`, `launchOptions` | Sirva o app por `http`; inicie o navegador você mesmo e conecte-se com `web({ connect })` |
 
@@ -421,9 +424,10 @@ Playwright.
 - Sessões duram uma execução. `test.setup` salva o estado com um nome e
   `{ session }` restaura esse estado. O arquivo é criptografado e apagado na
   limpeza, então não existe um `.auth/user.json` para reutilizar.
-- Os testes não recebem um `Page` bruto, porque nada feito nele é registrado,
-  ocultado ou mascarado. `surfaceOf(engine)` serve para
-  [executores personalizados](/executors#driving-the-page-yourself), não para código de teste.
+- Os testes não recebem um `Page` bruto diretamente, porque as chamadas do
+  Playwright nele não são registradas, ocultadas nem mascaradas. Use
+  [`surfaceOf(context)`](/reference/web#surfaceof) só como um último recurso
+  explícito, vinculado a um `context` web específico.
 
 ## Padrões diferentes
 
@@ -455,14 +459,14 @@ configuração e um teste de exemplo.
 | `page.waitForURL(re)` | `screen.waitForURL(re)`. Uma string é uma URL absoluta: reescreva um glob ou um caminho como um `RegExp` |
 | `page.waitForFunction(fn, arg)` | `await expect.poll(() => screen.evaluate(fn, arg)).toBeTruthy()` |
 | `expect(page).toHaveURL(url)`, `toHaveTitle(title)` | `expect(screen).toHaveURL(url)`, `toHaveTitle(title)` |
-| `expect(locator).toHaveClass(cls)` | `expect(screen).toHaveClass(locator, cls)` |
+| `expect(locator).toHaveClass(cls)` | `expect(locator).toHaveClass(cls)` |
 | `expect(locator).toHaveCSS(name, value)` | `expect.poll` sobre `screen.evaluate()` com `getComputedStyle` |
 | `electronApp.waitForEvent('window')` | `const settings = await context.waitForScreen(() => screen.getByRole('button', 'Open').tap())`, depois `settings.getByRole(...)`. `screen` fica na primeira janela. Para uma janela que o app abre por conta própria, `const settings = await context.waitForScreen({ title: 'Settings' })` |
 | `page.on('dialog')` | `await context.onDialog('accept')`, `'dismiss'` ou um handler |
 | `page.waitForEvent('close')` | `await expect.poll(() => window.isClosed()).toBe(true)` |
 | `page.getByRole`, `getByLabel`, `getByTestId`, `locator(css)` | `screen.getByRole`, `getByLabel`, `getByTestId` e `screen.locator(css)`, que aceita só CSS: sem `text=`, `:has-text()`, `:visible` ou `>>`. Use `.filter({ hasText })` e `.filter({ has })` |
 | Uma consulta por um elemento atrás de um modal aberto | `getByText`, `getByTestId` ou `screen.locator(css)`: a página atrás de um modal é `inert`, e `getByRole` e `getByLabel` deixam de fora uma subárvore inerte. O elemento pode ser lido, e `tap()` ou `fill()` nele falha |
-| `page.on('console')`, `electronApp.on('console')` | As mensagens ficam registradas no trace do teste, na seção App log, com as linhas do processo principal prefixadas por `[main]`. Um teste não consegue ler essas mensagens |
+| `page.on('console')`, `page.on('pageerror')`, `electronApp.on('console')` | Use [`app.logs`](/reference/app#logs) e [`app.errors`](/reference/app#errors) em todas as janelas, ou [`screen.logs` e `screen.errors`](/reference/context#screen-logs-and-screen-errors) para uma janela. As linhas de console do processo principal aparecem em `app.logs` com o prefixo `[main] ` |
 | `electronApp.close()` | Nada: todo teste termina com o app encerrado |
 
 ## Próximos passos

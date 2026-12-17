@@ -48,6 +48,39 @@ When the API writes state after it answers, use
 [`expect.poll`](/reference/expect#polling-a-value) to read again until a
 matcher passes.
 
+## Query parameters, forms, and uploads
+
+`params` adds query parameters to the URL. `body` takes text, a multipart
+form, a form, a `Blob`, or bytes. Forms set their own content type.
+Node.js sets the content type for text. Bun 1.4.3 leaves it unset.
+A `Blob` sends its `type`. Bytes have no content type unless you set one in `headers`.
+
+```ts title="tests/reports-api.e2e.ts"
+import { test, expect } from 'e2e';
+
+test('attaches a report to an open order', async ({ request }) => {
+  const orders = await request.get('/api/orders', { params: { status: 'open', page: 1 } });
+  const [order] = await orders.json<{ id: number }[]>();
+
+  const upload = new FormData();
+  upload.append('report', new Blob(['id,total\n1,42\n'], { type: 'text/csv' }), 'report.csv');
+  const attached = await request.post(`/api/orders/${order!.id}/reports`, { body: upload });
+  expect(attached).toBeOK();
+});
+```
+
+For a form post, pass a `URLSearchParams` as `body`. A step's label never
+shows the query, so a token in `params` stays out of the report. See
+[`request` options](/reference/request#options) for every body type.
+
+For a call that only sets state up, check it with
+[`toBeOK`](/reference/expect#tobeok), so a setup the server refused fails
+there and not at a later step:
+
+```ts
+expect(await request.post('/api/orders', { json: order })).toBeOK();
+```
+
 ## Signed-in requests
 
 `request` does not send the browser's cookies. To call the API as the user
@@ -84,16 +117,15 @@ import { defineEngine } from 'e2e/engine';
 const empty = defineEngine({ name: 'empty', version: '1.0.0', platform: 'none' });
 
 export default {
-  targets: [{ name: 'api', engine: empty }],
+  targets: [{ name: 'api', engine: empty, app: { url: 'http://localhost:3000' } }],
 } satisfies E2EConfig;
 ```
 
-This target has no app to open. Pass an absolute URL to `request`, for
-example from an environment variable:
+`app.url` and [`app.command`](/reference/config#command) work as on any
+target: e2e starts the command, waits for the URL, and resolves `request`
+paths against it. Without `app.url`, pass an absolute URL to `request`.
 
-```ts
-const response = await request.get(`${process.env.API_URL}/api/users`);
-```
+This target has no screen, so `app.open()` and `screen` fail.
 
 ## Next
 

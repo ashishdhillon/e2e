@@ -13,6 +13,12 @@ vi.mock('../../src/browser-connection.ts', async (importOriginal) => ({
     dispose = async () => undefined;
   },
 }));
+// Chromium launches and attaches over CDP of its own, without the Playwright connection.
+vi.mock('../../src/chromium/launch.ts', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/chromium/launch.ts')>()),
+  launchChromium: () => acquire(),
+  connectChromium: () => acquire(),
+}));
 vi.mock('../../src/install.ts', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../src/install.ts')>()),
   missingBrowserLibraries,

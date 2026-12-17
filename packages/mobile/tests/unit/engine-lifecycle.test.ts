@@ -436,6 +436,19 @@ describe('lifecycle', () => {
     }
   });
 
+  it('takes coordinates on Android only, as dp or px', () => {
+    for (const [coordinates, shown] of [['DP', '"DP"'], ['pt', '"pt"'], [true, 'true'], [null, 'null']] as const) {
+      expect(() => harness({ platform: 'android', coordinates } as never)).toThrowError(
+        expect.objectContaining({ code: 'INVALID_CONFIG', message: `mobile: \`coordinates\` must be 'dp' or 'px', got ${shown}` }),
+      );
+    }
+    for (const coordinates of ['dp', 'px'] as const) {
+      expect(() => harness({ platform: 'ios', coordinates })).toThrowError(
+        expect.objectContaining({ code: 'INVALID_CONFIG', message: 'mobile: `coordinates` is Android only; iOS always uses points, so leave it out' }),
+      );
+    }
+  });
+
   it('keeps worker slots reserved and rechecks dedicated clients before each device acquisition', async () => {
     const booted = (id: string) => ({ platform: 'ios', id, name: id, booted: true });
     const h = harness({ device: undefined });

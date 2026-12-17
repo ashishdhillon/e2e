@@ -12,9 +12,8 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { EngineError, type NodeRef, type ScrollEdge } from '@e2e-dev/core/engine';
 import { CLOSED_SHADOW_ROOTS_INIT_SCRIPT } from '../../src/closed-shadow.ts';
 import { scrollToEdge } from '../../src/scroll-to.ts';
-import type { PlaywrightSurface } from '../../src/surface.ts';
-import { appAt, call, openHandle, startWorker, type OpenedHandle } from '../helpers/harness.ts';
-import type { WebWorker } from '../../src/worker.ts';
+import { selectorNode } from '../../src/locators.ts';
+import { appAt, call, openHandle, startWorker, testPage, type OpenedHandle, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
 
 let browser: Browser;
 let page: Page;
@@ -252,12 +251,12 @@ describe('scrollTo out of budget', () => {
   });
 });
 
-describe('scrollTo through the engine', () => {
+describe('scrolling through the engine', () => {
   let server: Server;
   let origin: string;
-  let worker: WebWorker | undefined;
+  let worker: AnyWorker | undefined;
   let opened: OpenedHandle | undefined;
-  let handle: PlaywrightSurface;
+  let handle: AnySurface;
   const ENDLESS = `<!doctype html><div data-testid="feed">${ROWS}</div>
     <script>addEventListener('scroll', () => document.body.insertAdjacentHTML('beforeend', '<p style="height: 400px">More</p>'));</script>`;
   const operation = (timeoutMs = 1_000) => call({ timeoutMs });
@@ -279,6 +278,62 @@ describe('scrollTo through the engine', () => {
     await worker?.dispose({ signal: AbortSignal.timeout(30_000) });
     server.closeAllConnections();
     await new Promise((resolve) => server.close(resolve));
+  });
+
+  it('pages without measuring non-clipping wrappers on every swipe', async () => {
+    const shown = await testPage(handle);
+    await shown.setContent(`<!doctype html><main><div id="list" style="height:320px;overflow:auto">${ROWS}</div></main>
+      <script>
+        const list = document.getElementById('list');
+        list.onscroll = () => requestAnimationFrame(() => {
+          list.dataset.first = list.children[Math.floor(list.scrollTop / 40)].textContent;
+        });
+      </script>`);
+    const [list] = await handle.locate(selectorNode('#list'), operation());
+    await shown.evaluate(() => {
+      const wrapper = document.querySelector('main')!;
+      const read = wrapper.getBoundingClientRect.bind(wrapper);
+      wrapper.getBoundingClientRect = () => {
+        wrapper.dataset.measured = 'yes';
+        return read();
+      };
+    });
+    for (const row of ['Row 7', 'Row 13', 'Row 19']) {
+      await handle.perform(list!.ref, { kind: 'swipe', direction: 'down', momentum: 'slow' }, operation());
+      expect(await shown.evaluate(() => document.getElementById('list')!.dataset.first)).toBe(row);
+    }
+    expect(await shown.evaluate(() => document.querySelector('main')!.dataset.measured ?? 'no')).toBe('no');
+  });
+
+  it('still scrolls an absolute list into view through a scaled clipping ancestor', async () => {
+    const shown = await testPage(handle);
+    await shown.setContent(`<!doctype html><div id="outer" style="height:280px;overflow:hidden;transform:scale(.8);transform-origin:top left">
+      <main style="position:relative;height:540px">
+        <div id="list" style="position:absolute;top:300px;left:0;right:0;height:240px;overflow:auto">${ROWS}</div>
+      </main>
+      </div>`);
+    const [list] = await handle.locate(selectorNode('#list'), operation());
+    // The relative wrapper does not clip, but makes the static outer box clip this absolute list.
+    expect((await handle.measureViewportIntersection(list!.ref, operation())).ratio).toBe(0);
+    await handle.perform(list!.ref, { kind: 'swipe', direction: 'down', momentum: 'slow' }, operation());
+    expect(await shown.evaluate(() => document.getElementById('outer')!.scrollTop)).toBe(260);
+    expect(await shown.evaluate(() => document.getElementById('list')!.scrollTop)).toBe(144);
+  });
+
+  it.each([['visible clip', 0], ['clip', 62]] as const)('centers an overflowing list only if the wrapper clips it (%s)', async (overflow, outerTop) => {
+    const shown = await testPage(handle);
+    await shown.setContent(`<!doctype html><div id="outer" style="height:480px;overflow:auto">
+      <div style="height:170px"></div>
+      <div style="width:200px;height:240px;border:12px solid;overflow:${overflow}">
+        <div id="list" style="width:260px;height:240px;overflow:auto">${ROWS}</div>
+      </div>
+      <div style="height:400px"></div>
+    </div>`);
+    const [list] = await handle.locate(selectorNode('#list'), operation());
+    await handle.perform(list!.ref, { kind: 'swipe', direction: 'down', momentum: 'slow' }, operation());
+    // Centering moves the pane by 170 + 12 + 120 - 240 pixels, including the wrapper's border.
+    expect(await shown.evaluate(() => document.getElementById('outer')!.scrollTop)).toBe(outerTop);
+    expect(await shown.evaluate(() => document.getElementById('list')!.scrollTop)).toBe(180);
   });
 
   it.each(['screen', 'locator'] as const)('keeps the reason an endless feed ran out of budget on the %s form', async (form) => {

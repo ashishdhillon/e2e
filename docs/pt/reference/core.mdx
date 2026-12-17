@@ -3,17 +3,17 @@ title: "@e2e-dev/core"
 description: "Referência da API de @e2e-dev/core, com launch, contextos, armazenamento, segredos e agentes, para um programa que controla um navegador, um dispositivo ou um app para Mac sem o runner de testes."
 ---
 
-`@e2e-dev/core` é a API de um programa que controla um navegador, um dispositivo
-ou um app para Mac sem um runner de testes em volta. `launch` retorna um
-contexto, o `create()` de um contexto abre outros, e `context.agent` age sobre
-um deles. O [guia](/core) mostra cada um em uso.
+`launch()` abre um contexto para o seu script. Para compartilhar uma engine
+entre vários contextos, passe [`prepare(engine)`](#prepare) para `launch()`.
+Veja o [guia](/core) para exemplos com navegadores, dispositivos e outros
+runners de testes.
 
 ```ts title="prices.ts"
 import { launch } from '@e2e-dev/core';
 import { web } from '@e2e-dev/web/engine';
 
 await using context = await launch(web(), { app: { url: 'https://shop.example.com' } });
-await context.app.open('/products/A-1001');
+await context.screen.navigate('/products/A-1001');
 console.log(await context.screen.getByTestId('sale-price').textContent());
 ```
 
@@ -23,7 +23,7 @@ console.log(await context.screen.getByTestId('sale-price').textContent());
 
 | Importação | De |
 | --- | --- |
-| [`launch`](#launch), [`secrets`](#secrets), `isE2EError` | `@e2e-dev/core` |
+| [`launch`](#launch), [`prepare`](#prepare), [`secrets`](#secrets), `isE2EError` | `@e2e-dev/core` |
 | `defineTool`, `defineExecutor`, `builtInAgent` | `@e2e-dev/core/agent` |
 | `web` | `@e2e-dev/web/engine` |
 | `mobile` | `@e2e-dev/mobile/engine` |
@@ -38,19 +38,19 @@ console.log(await context.screen.getByTestId('sale-price').textContent());
 | Função | Retorna |
 | --- | --- |
 | [`launch`](#launch) | `Promise<Context>` |
+| [`prepare`](#prepare) | `PreparedEngine` |
 | [`secrets`](#secrets) | `{ get(name): Secret }` |
 
 #### `launch`
 
-Prepara uma engine, inicia um worker nela e retorna o primeiro contexto.
-A primeira inicialização de `web()` baixa um navegador.
+`launch(engine, options)` retorna um contexto. Uma inicialização direta é dona
+da própria engine. Passe uma [engine preparada](#prepare) para reutilizá-la
+entre inicializações. A primeira inicialização de `web()` baixa um navegador,
+se necessário.
 
-`launch()` roda de forma independente do runner de testes, mesmo dentro de um
-teste do `e2e`. O runner não fecha mais o contexto nem inclui os passos, as
-capturas de tela ou os vídeos do contexto no relatório do teste. Use
-`await using` ou chame `await context.close()`. Para limpeza e relatório
-automáticos, chame [`context.create()`](/reference/context#create) na fixture
-`context` do teste.
+Mesmo dentro de um teste do `e2e`, é você quem fecha cada contexto iniciado.
+Para ter limpeza automática e os passos, as capturas de tela e os vídeos no
+relatório, use a [fixture `launch`](/reference/context#launch) do teste.
 
 ```ts
 await using context = await launch(web(), {
@@ -63,6 +63,8 @@ await using context = await launch(web(), {
 
 | Opção | Tipo | Padrão |
 | --- | --- | --- |
+| `name` | `string` | sem nome |
+| `overrides` | objeto específico da engine | padrões da engine |
 | [`app`](#app) | `AppConfig` | - |
 | `secrets` | `SecretsConfig` | - |
 | `storage` | `Blob` | - |
@@ -75,12 +77,30 @@ await using context = await launch(web(), {
 | `cwd` | `string` | `process.cwd()` |
 | [`onEvent`](#onevent) | `(event: SessionEvent) => void` | - |
 
+Um `name` estável separa as gravações de replay por fluxo. Use de 1 a 64 letras
+ASCII, dígitos, sublinhados, pontos ou hifens. Use pelo menos um caractere que
+não seja um ponto. Sem o nome, a chave de replay usada é `default`.
+
+Passe um objeto JSON simples em `overrides` para mudar as configurações de um
+só cliente. O TypeScript infere da engine os campos permitidos. Use
+`EngineOverridesOf<E>` de `@e2e-dev/core` para tipar uma função auxiliar. O core
+omite as propriedades definidas como `undefined` e recusa entradas `undefined`
+em arrays.
+
+- [`@e2e-dev/web`](/reference/web#per-context-options) aceita `viewport`,
+  `locale`, `timezoneId` e, para navegadores locais, `dedicatedProcess`. O
+  replay usa as configurações efetivas. Por exemplo, definir o mesmo viewport em
+  `web()` ou em `overrides` usa as mesmas gravações. Você pode restaurar, em um
+  viewport diferente, um armazenamento salvo. Contextos persistentes de
+  navegador recusam `locale` e `timezoneId`.
+- [`@e2e-dev/mobile`](/reference/mobile#device-option) aceita `device` para um
+  dispositivo local.
 - `secrets`: valores por nome, cada um com 6 caracteres ou mais, ou funções
   que retornam um valor, como `config.secrets` os aceita. Leia um com
   [`secrets.get(name)`](#secrets). Um valor passado aqui prevalece sobre uma
   variável `E2E_SECRET_<NAME>`. Uma entrada `undefined` lê essa variável.
 - `storage`: o que [`context.storage.get()`](#storage) leu em um contexto da
-  mesma engine e do mesmo app, restaurado no primeiro contexto. O mesmo objeto
+  mesma engine e do mesmo app, restaurado no novo contexto. O mesmo objeto
   `Blob`, no mesmo processo, é verificado como [`storage.set`](#storage) o
   verifica.
 - `agents`: os agentes que [`context.agent`](#agent) roda, como uma
@@ -93,42 +113,50 @@ await using context = await launch(web(), {
   [Reproduza passos gravados](/core#replay-recorded-steps).
 - `headed`: mostra a janela do navegador, ou traz um app desktop para a frente
   quando ele abre. Um dispositivo ignora essa opção.
-- `signal`: cancela a inicialização e todos os contextos e operações dela.
-- `artifactsDir`: onde ficam as capturas de tela, os downloads e as
-  gravações, resolvido a partir de `cwd`. O diretório padrão é apagado quando
-  o primeiro contexto é fechado.
-- `cwd`: a base a partir da qual os caminhos de upload, `artifactsDir` e o
-  diretório de cache são resolvidos.
-- `onEvent`: o que aconteceu fora das operações, em qualquer contexto da
-  inicialização. Veja [`onEvent`](#onevent).
+- Passe um `AbortSignal` como `signal` para cancelar a abertura e as operações
+  deste contexto. O cancelamento espera a inicialização pendente terminar e
+  qualquer handle retornado fechar. Cada espera tem o próprio tempo limite de
+  limpeza. Os outros contextos continuam abertos. Feche qualquer contexto que
+  você já recebeu.
+- `artifactsDir` guarda as capturas de tela, os downloads e as gravações.
+  Fechar a engine remove o diretório temporário dela. Um diretório que você
+  especifica é mantido.
+- `cwd` define a base dos caminhos de upload, de `artifactsDir` e do diretório
+  de cache.
+- [`onEvent`](#onevent) recebe eventos de todos os contextos da engine.
 
-`launch` não instala handlers de sinal: feche o contexto no seu próprio
-handler de `SIGINT`.
+`launch` não instala handlers de sinal. Para o Ctrl-C, aborte o sinal no seu
+próprio handler de `SIGINT` e feche cada contexto com `await using` ou em um
+`finally`.
 
 | Lança | Quando |
 | --- | --- |
-| `INVALID_ARGUMENT` | O primeiro argumento não é uma engine, uma opção é desconhecida, `storage` não é um `Blob`, `signal` não é um `AbortSignal`, ou `app` tem `command`, `readyUrl` ou `environment`. |
+| `INVALID_ARGUMENT` | Uma engine ou um nome inválido, uma opção desconhecida, `overrides` inválido ou que não é JSON, `storage` ou `signal` inválido, ou `app` com `command`, `readyUrl` ou `environment`. Uma inicialização em uma engine preparada também recusa configurações que pertencem a `prepare()`. |
+| `POLICY_DENIED` | `overrides` contém um `Secret`. |
+| `CANCELLED` | O sinal abortou ou a engine preparada está fechada. |
+| `UNSUPPORTED_CAPABILITY` | A engine não consegue abrir outro contexto junto com os que estão abertos. |
+| `ENGINE_FAILURE` | Um slot de runtime está temporariamente ocupado, ou uma reserva cancelada ainda está sendo liberada. Se a limpeza falhou ou uma inicialização atingiu o tempo limite enquanto abria um contexto, descarte a engine preparada e prepare outra. |
 | `SESSION_MISMATCH` | `storage` é um `Blob` que este processo leu em outra engine, outra versão de engine ou outro app. |
 | `SESSION_EXPIRED` | `storage` é um `Blob` que este processo leu e cujo armazenamento expirou. |
 | `SESSION_INVALID` | `storage` não contém nenhum armazenamento escrito pela engine. |
-| `INVALID_CONFIG` | A engine recusa o app: `web()` sem `app.url`, `mobile()` ou `desktop()` sem `app.bundleId` ou `app.appPath`, `desktop()` com `app.url`, `app.permissions` ou um `app.appPath` que não é um bundle `.app`, ou uma chave de `app` que a engine não aceita. |
+| `INVALID_CONFIG` | A engine recusa o app, como `web()` sem `app.url`, `mobile()` ou `desktop()` sem `app.bundleId` ou `app.appPath`, `desktop()` com `app.url`, `app.permissions` ou um `app.appPath` que não é um `.app` do macOS ou um `.exe` do Windows, ou uma chave de `app` que a engine não aceita. |
 
 <a id="app" />
 
 ##### `app`
 
-O que `app.open()` abre em um navegador, ou o que é iniciado em um dispositivo
-ou em um Mac.
+O que `screen.navigate()` abre em um navegador, ou o que é iniciado em um
+dispositivo ou em um computador.
 
 | Campo | Para | Significado |
 | --- | --- | --- |
-| `url` | `web()` | A URL do app. `app.open(path)` resolve o caminho em relação a ela. |
+| `url` | `web()` | A URL do app. `screen.navigate(path)` resolve o caminho em relação a ela. |
 | `basicAuth` | `web()` | Credenciais HTTP Basic para a origem de `url`. Veja a [configuração](/reference/config#basicauth). |
 | `bundleId` | `mobile()`, `desktop()` | O app instalado que será iniciado. |
-| `appPath` | `mobile()`, `desktop()` | O build do app contra o qual o programa roda, um `.app` ou um `.apk` (`desktop()` aceita só um `.app`). Veja a [configuração](/reference/config#apppath). |
-| `linkBase` | `mobile()` | A base à qual `app.open(path)` junta o caminho, abrindo o resultado como link. Veja a [configuração](/reference/config#linkbase). |
+| `appPath` | `mobile()`, `desktop()`, `electron()` | Um build mobile, um `.app` do macOS ou um `.exe` do Windows no desktop, ou o diretório ou arquivo de entrada de um app Electron. Veja a [configuração](/reference/config#apppath). |
+| `linkBase` | `mobile()` | A base à qual `screen.navigate(path)` junta o caminho, abrindo o resultado como link. Veja a [configuração](/reference/config#linkbase). |
 | `identity` | todos | O nome do app para gravações. Padrão: para uma `url` HTTP(S), a origem e o caminho base dela; para um valor `file:` em `url`, a URL do arquivo; sem `url`, `bundleId`, senão `appPath`. Veja a [configuração](/reference/config#identity). |
-| `launchArguments` | `mobile()`, `desktop()` | Os argumentos de inicialização do app, uma lista ou um objeto. Veja a [configuração](/reference/config#launcharguments). |
+| `launchArguments` | `mobile()`, `desktop()`, `electron()` | Os argumentos de inicialização do app. O Electron aceita uma lista de strings. Veja a [configuração](/reference/config#launcharguments). |
 | `permissions` | `web()`, `mobile()` | Permissões a conceder ou negar, ou `'all'` para conceder todas as que a engine consegue. Veja a [configuração](/reference/config#permissions). |
 
 <a id="timeout" />
@@ -141,30 +169,29 @@ O tempo limite padrão de uma operação, em milissegundos. Sem ele:
 | Operação | Padrão |
 | --- | --- |
 | Uma ação, uma espera ou uma leitura | 30000 |
-| `app.open()`, `app.restart()`, `context.storage.*` | 120000 |
-| A inicialização do app | 60000 |
+| `app.open()`, `screen.navigate()`, `context.storage.*` | 120000 |
+| A inicialização da engine em `launch()` | 60000 |
 | Um passo do agente | 120000, ou o `timeout` da própria chamada |
 
-`timeout` define as três primeiras linhas. A inicialização do app não consome
-nada do tempo limite de uma operação nem de um passo do agente. Não há prazo
-de contexto.
+`timeout` define as três primeiras linhas. Passe um
+inteiro de 1 a 2.147.483.647 milissegundos. Não há prazo de contexto.
 
 <a id="onevent" />
 
 ##### `onEvent`
 
-O que aconteceu fora das operações, em qualquer contexto da inicialização,
-como um `SessionEvent`, exportado de `@e2e-dev/core`:
+O listener recebe um `SessionEvent` para cada atividade fora das operações, em
+qualquer contexto que compartilha a engine. Importe o tipo de `@e2e-dev/core`.
 
 | `type` | Campos | Significado |
 | --- | --- | --- |
 | `notice` | `message` | Progresso, como o download de um navegador ou a reserva de um dispositivo. Os segredos são ocultados. |
-| `console` | `level`, `text` | Uma linha do console do app. |
-| `pageError` | `text` | Um erro que nada no app capturou. |
+| `console` | `level`, `text`, `location?`, `traceOnly?` | Uma linha do console do app. |
+| `pageError` | `text`, `error?`, `traceOnly?` | Um erro não capturado, com o nome, a mensagem e a stack dele quando disponíveis. |
 | `network` | `method`, `url`, `status?`, `error?` | Uma requisição que falhou ou recebeu uma resposta com status de erro. |
 | `system` | `level`, `text` | Uma linha do sistema em que o app roda, como um crash. |
 | `navigation` | `line` | Para onde o app foi por conta própria. |
-| `error` | `error` | Uma falha em um caminho que nenhuma chamada aguardava, como um handler de rota que lança um erro. O `close()` do contexto também falha com ela, e não a próxima chamada. |
+| `error` | `error` | Uma falha em um caminho que nenhuma chamada aguardava, como um handler de rota que lança um erro. O `dispose()` do contexto também falha com ela, e não a próxima chamada. |
 
 Todo evento chega com os segredos ocultados, entre eles a senha de
 `app.basicAuth`. Um `error` chega como uma cópia do erro, com a mensagem e a
@@ -180,6 +207,44 @@ await using context = await launch(web(), {
   },
 });
 ```
+
+<a id="newsession" />
+<a id="create" />
+
+#### `prepare`
+
+`prepare(engine, options?)` retorna um `PreparedEngine` de forma síncrona. O
+primeiro `launch()` inicia a engine. Se a inicialização falhar, feche a engine
+preparada e chame `prepare()` de novo. Por padrão, os contextos locais de
+`web()` compartilham um processo de navegador e têm cookies e local storage
+separados.
+
+```ts
+import { launch, prepare } from '@e2e-dev/core';
+import { web } from '@e2e-dev/web/engine';
+
+const app = { url: 'https://shop.example.com' };
+await using browser = prepare(web(), { app });
+await using alice = await launch(browser, { name: 'alice' });
+await using bob = await launch(browser, { name: 'bob', overrides: { locale: 'de-DE' } });
+```
+
+`launch(browser, client)` aceita só `name`, `storage`, `signal` e `overrides`
+(`ContextOptions`). Passe todas as outras [opções de inicialização](#launch),
+incluindo `app`, `agents` e `headed`, uma só vez para `prepare()`
+(`PrepareOptions`).
+A primeira inicialização resolve essas configurações para todos os clientes.
+Para mudá-las, prepare outra engine.
+
+Uma engine preparada continua aberta entre inicializações, mesmo depois que
+todos os contextos dela fecham. `await browser.dispose()` fecha os contextos
+que restarem e libera a engine. Use `await using` para a limpeza automática,
+inclusive quando uma de várias inicializações paralelas falha.
+
+| Lança | Quando |
+| --- | --- |
+| `INVALID_ARGUMENT` | O primeiro argumento não é uma engine, ou as configurações incluem uma opção de cliente ou desconhecida. |
+| `AggregateError` | `dispose()` encontra falhas de limpeza, incluindo as deixadas por uma inicialização que falhou. |
 
 <a id="secret" />
 
@@ -197,15 +262,14 @@ await context.screen.getByLabel('Password').fill(secrets.get('SHOP_PASSWORD'));
 
 ### Contexto
 
-`launch()` e `create()` retornam um `Context<Engine>`. O TypeScript infere a
-engine, então `launch(web())` oferece `context.cookies()` e
-`launch(mobile(...))` oferece `context.setLocale()`. Importe `Context` de
-`@e2e-dev/core` para uma função auxiliar que funcione com qualquer engine, ou
-use `Context<WebEngine>` para uma que precise de métodos do navegador.
+`launch()` retorna um `Context<Engine>`. O TypeScript infere a engine, então
+`launch(web())` oferece `context.cookies()` e `launch(mobile(...))` oferece
+`context.setLocale()`. Importe `Context` de `@e2e-dev/core` para uma função
+auxiliar que funcione com qualquer engine, ou use `Context<WebEngine>` para uma
+que precise de métodos do navegador.
 
-A [fixture de teste](/reference/context#types) usa `Context` de `e2e`. Ela tem
-`name` e `target`, e o `create()` dela recebe um nome obrigatório e uma sessão
-salva opcional. Só os contextos inicializados expõem `storage`.
+A [fixture de teste](/reference/context#types) usa `Context` de `e2e`. Ela
+adiciona `name` e `target` a cada contexto.
 
 | Membro | Retorna |
 | --- | --- |
@@ -215,8 +279,7 @@ salva opcional. Só os contextos inicializados expõem `storage`.
 | `platform` | `string` |
 | `metadata` | o da engine |
 | [`storage`](#storage) | `ContextStorage` |
-| [`create`](#create) | `Promise<Context>` |
-| [`close`](#dispose) | `Promise<void>` |
+| [`dispose`](#dispose) | `Promise<void>` |
 
 - `platform` é `web`, `ios`, `android` ou o rótulo próprio de uma engine
   personalizada.
@@ -237,21 +300,21 @@ As chamadas usam `default`, a menos que você selecione outro agente. Um agente
 embutido sem modelo lança `MODEL_UNAVAILABLE`.
 
 ```ts
-await using root = await launch(web(), {
+await using cart = await launch(web(), {
+  name: 'add-to-cart',
   app: { url },
   agents: { shopper: { model } },
   cache: 'read-write',
 });
-await using cart = await root.create({ name: 'add-to-cart' });
-await cart.app.open('/products/A-1001');
+await cart.screen.navigate('/products/A-1001');
 await cart.agent.act('Add the item to the cart', { agent: 'shopper' });
 await cart.screen.getByText('View cart').waitFor();
 ```
 
 <a id="createagent" />
 
-Mova as opções de `createAgent` para `launch({ agents })` e defina `cache` em
-`launch`. Troque, em `act`, o `cacheKey` por um `name` de contexto.
+Mova as opções de `createAgent` para `launch(engine, { agents })` e
+defina `cache` em `launch`. Troque, em `act`, o `cacheKey` por um `name` de contexto.
 
 <a id="sessionstate" />
 <a id="savestate" />
@@ -269,11 +332,11 @@ storage em um navegador.
 | `set(storage)` | `Promise<void>` |
 | `clear()` | `Promise<void>` |
 
-`set` substitui todo o armazenamento pelo que `get()` retornou, e `clear` o
-esvazia. Abra o app de novo com `app.open()` depois de qualquer um dos dois. O
-blob contém credenciais em texto puro: mantenha-o fora de logs e do controle de
-versão. Restaurado no mesmo processo, o mesmo objeto `Blob` que `get()` retornou
-tem ocultados os valores dos segredos do contexto que o leu, e é recusado com
+`set` fecha o app, se ele estiver rodando, e substitui todo o armazenamento pelo
+que `get()` retornou, e `clear` fecha o app e esvazia o armazenamento. O app
+continua fechado: abra-o de novo com `app.open()`. O blob contém credenciais em
+texto puro: mantenha-o fora de logs e do controle de versão. Restaurado no mesmo
+processo, o mesmo objeto `Blob` que `get()` retornou tem ocultados os valores dos segredos do contexto que o leu, e é recusado com
 `SESSION_MISMATCH` por um contexto de outra engine, outra versão de engine ou
 outro app, e com `SESSION_EXPIRED` quando o armazenamento que ele contém expira.
 Uma cópia (`blob.slice()`, `new Blob([blob])`) ou bytes lidos do disco não
@@ -288,49 +351,20 @@ const storage = await context.storage.get();
 await using next = await launch(web(), { app, storage });
 ```
 
-<a id="newsession" />
-
-#### `create`
-
-Abre outro contexto no mesmo worker, com armazenamento próprio: um segundo
-usuário. Qualquer quantidade pode ficar aberta ao mesmo tempo, em uma engine
-que consegue abrir mais de um.
-
-```ts
-await using second = await context.create({ storage, signal: AbortSignal.timeout(60_000) });
-```
-
-| Opção | Tipo | Padrão |
-| --- | --- | --- |
-| `name` | `string` | sem nome |
-| `storage` | `Blob` | - |
-| `signal` | `AbortSignal` | - |
-
-`ContextOptions.name` separa as gravações por fluxo. Use de 1 a 64 letras
-ASCII, dígitos, sublinhados, pontos ou hifens. Nomes formados só por pontos e
-os nomes `default` e `video` são reservados, sem diferenciar maiúsculas de
-minúsculas. O contexto raiz e os contextos sem nome compartilham o escopo de
-replay padrão.
-
-| Lança | Quando |
-| --- | --- |
-| `INVALID_ARGUMENT` | Uma opção é desconhecida, `name` não é um nome que `context.create()` aceita, `storage` não é um `Blob`, ou `signal` não é um `AbortSignal`. |
-| `SESSION_MISMATCH` | `storage` é um `Blob` que este processo leu em outra engine, outra versão de engine ou outro app. |
-| `SESSION_EXPIRED` | `storage` é um `Blob` que este processo leu e cujo armazenamento expirou. |
-| `SESSION_INVALID` | `storage` não contém nenhum armazenamento escrito pela engine. |
-| `CANCELLED` | O contexto em que `create()` foi chamado, ou o que `launch` retornou, está fechado, ou um `signal` abortou. |
-| `UNSUPPORTED_CAPABILITY` | A engine não consegue abrir outro contexto além dos que estão abertos. |
-
 <a id="dispose" />
 
-#### `close`
+#### `dispose`
 
-Encerra o contexto e cancela as chamadas que ainda estão rodando nele: cada
-uma falha como `CANCELLED`, assim como toda operação depois. No contexto que
-`launch` retornou, o método fecha todo contexto que `create()` abriu, depois a
-engine. Uma segunda chamada não faz nada. Um contexto é descartável:
-`await using` chama `close()`. Uma limpeza que falha lança um
-`AggregateError` com as falhas.
+`await context.dispose()` fecha este contexto. As chamadas em andamento nele e
+as operações posteriores falham com `CANCELLED`. Uma inicialização direta também
+libera a engine dela. Uma [engine preparada](#prepare) e os outros contextos
+dela continuam abertos.
+
+`await using` chama `dispose()` no fim do bloco. Chamadas repetidas retornam a
+mesma promise. Se a limpeza falha, `dispose()` é rejeitado com um
+`AggregateError`. Tanto um `dispose()` explícito quanto o descarte no fim do
+bloco informam a falha. Se uma inicialização direta e a limpeza dela falham,
+`launch()` informa as duas falhas em um `AggregateError`.
 
 #### `cache`
 

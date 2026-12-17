@@ -281,46 +281,20 @@ uma ferramenta com outro nome, uma ferramenta de `extend({ tools })`, uma
 chamada simples a `ctx.budgets.runTool` ou qualquer outra ferramenta adicionada
 a `createToolLoopExecutor`. Um agente com um executor personalizado não tem
 `tools` configuradas, então só as ferramentas de `agent.act` podem
-corresponder. Versões anteriores deixavam uma lacuna só para chamadas com
-`mutates: true` e reproduziam por inteiro os passos com ferramentas
-personalizadas do loop. As entradas são indexadas pelo agente configurado e
-pelo contexto dele, não pelo executor, então trocar o executor de um agente
-mantém as entradas desse agente.
+corresponder. As entradas são indexadas pelo agente configurado e pelo contexto
+dele, não pelo executor, então trocar o executor de um agente mantém as
+entradas desse agente.
 
 ## Controlando a página por conta própria
 
-Na engine web, `surfaceOf(handle)` de `@e2e-dev/web` dá a você a `Page` e o
-`BrowserContext` da tentativa atual. Os dois acessores lançam `INVALID_STATE`
-fora de uma tentativa ativa ou em um handle em que nenhum alvo roda, e
-`page()` também quando nenhuma página está aberta.
+Use `ctx.actions` em um executor personalizado. O `ctx` dele descreve o passo
+do agente e não expõe uma página do Playwright.
 
-```ts
-import type { E2EConfig, StepExecutor } from 'e2e';
-import { web, surfaceOf } from '@e2e-dev/web';
-
-const engine = web();
-const own: StepExecutor = {
-  name: 'own-tools',
-  version: '1',
-  cache: 'off',
-  async runStep(ctx) {
-    const page = surfaceOf(engine)!.page();   // the page screen.navigate() opened
-    await ctx.budgets.runTool({ name: 'click', mutates: true }, () =>
-      page.getByRole('button', { name: 'Save' }).click(),
-    );
-    return { status: 'passed', summary: 'saved' };
-  },
-};
-
-export default {
-  targets: [{ engine, app: { url: 'http://localhost:3000' } }],
-  agents: { default: { executor: own } },
-} satisfies E2EConfig;
-```
-
-Chamadas diretas ao Playwright pulam a autorização de ações e o cache de
-replay, e não deixam artefatos. O prazo do passo e o registro do veredito
-continuam valendo.
+Para acessar o Playwright diretamente em um teste, passe o `context` do teste
+para [`surfaceOf(context)`](/reference/web#surfaceof). Uma engine pode atender
+vários contextos ao mesmo tempo, então a engine sozinha não consegue
+identificar a página certa. Chamadas diretas ao Playwright pulam a autorização
+de ações e o replay.
 
 ## Chaves de provedor
 

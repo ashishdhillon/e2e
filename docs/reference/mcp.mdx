@@ -281,7 +281,7 @@ call {tool: "run_code", args: {code: "const rows = screen.getByRole('listitem');
 
 | Input | Does |
 | --- | --- |
-| `code` | The body of an async function. `screen`, `app`, `expect`, `credentials`, `secrets`, `services`, `console`, and `context` with the engine's members flat on it (`context.cookies()`, `context.setLocale()`) are in scope, in a session attached to a held test too. |
+| `code` | The body of an async function. `screen`, `app`, `request`, `expect`, `credentials`, `secrets`, `services`, `console`, and `context` with the engine's members flat on it (`context.cookies()`, `context.setLocale()`) are in scope, in a session attached to a held test too. |
 | `timeout` | Optional. How long each action, matcher, `screen.navigate()`, and `screen.back()` waits by default, in ms, 1 through 120000. |
 
 ```txt
@@ -309,7 +309,9 @@ Test lines: 2, 1 failed.
 - `return` a JSON value to get it back. `console.log` lines come back too.
 - A line that fails throws the error a test gets, with its `code`. Uncaught,
   it stops the code and the result is an error result. The app stays where
-  the passing lines left it.
+  the lines that ran left it. A line that failed may have acted before it
+  failed: a `request` call that timed out may have reached the server, so
+  check the app before you send a write again.
 - `await` each line. Lines without `await` don't run in order, so a read
   can finish before the tap above it. A failure nothing awaited, a promise
   the code left to reject, or an error a `setTimeout` callback throws fails
@@ -317,7 +319,9 @@ Test lines: 2, 1 failed.
   the server's log.
 - Code still running after the call returns, such as an async function the
   code started and didn't await, keeps acting on the app. Those actions are
-  not in the result or the draft.
+  not in the result or the draft. Await the entire chain, for example
+  `await request.get('/first').then(() => request.post('/second'))`.
+  Without `await`, the POST can reach the server without appearing in `test_lines`.
 - `expect.soft` keeps its failures for the end of the call, which then fails
   with them.
 - The result lists the lines that ran. A read shows its value there when the
@@ -330,9 +334,13 @@ Test lines: 2, 1 failed.
   returns without a promise, such as `app.logs.subscribe()`, leaves no line, so
   add it to the test yourself. A subscription the code makes ends when the
   call returns. An object a call
-  resolves with, such as a new tab, gets a `const` line that names it. A
-  line that passes a function the server calls, such as a route handler, is
-  drafted with the function's text and a comment: declare the variables it
+  resolves with, such as a new tab or a `request` call's response, gets a
+  `const` line that names it, and that response's `json()`, `text()`, and
+  `body()` are reads. An argument a line can't write, such as a `FormData`,
+  bytes, a `Map`, or a one-shot header iterator, is drafted as an expression
+  that throws when the test runs and names what to build. A line that
+  passes a function the server calls, such as a route handler, is drafted with
+  the function's text and a comment: declare the variables it
   uses in the test. A passing `expect(value)` leaves no line.
 - Each action or matcher on `screen`, `screen.navigate()`, and
   `screen.back()` waits `timeout` by default. A `timeout` in a line's own
@@ -344,6 +352,7 @@ Test lines: 2, 1 failed.
   follow the same rule. Members with a `lifecycle` budget keep their test
   timeouts, as do `app.open()`, `app.close()`, and `context.storage`. Members
   with a `test` budget share the call's 5-minute limit.
+  A `request` call waits for `actionTimeout` or its own `timeout`.
 - `await import()` takes a Node built-in or a file's absolute path. A
   relative path resolves from e2e's own install, not the project.
 - The whole call may run 5 minutes, the lines it left running included. Code that never yields, such as
@@ -384,7 +393,18 @@ Test line: await screen.getByRole("button", "Sign in").tap();
 - The locator comes from the target as the newest observation listed it,
   before the action runs. It is the first of role and name, label,
   placeholder, text, and test id that matches the target and nothing else
-  on the live screen, as [`locate`](#locate) would report it.
+  in the target's document. [`locate`](#locate) searches the main document.
+- For a control inside an observed web iframe, the line starts with
+  [`screen.frameLocator(...)`](/reference/web#framelocator), once per frame.
+  Import `test` from `@e2e-dev/web` for the typed web screen.
+  A comment flags a frame selected by position. If a selector is redacted,
+  an iframe sits in a shadow root, or the engine can't verify the path,
+  the action still runs. MCP reports `No test line` and leaves a comment
+  in the draft.
+- Inside a frame, `type_secret`, `upload`, and typing a configured username
+  with `type` or `type_at` leave only a comment in the draft. The action
+  still runs. On replay, the same frame selector could send credentials,
+  secrets, or files to a different site.
 - A locator that also matches other nodes is narrowed: to nodes that render
   (`{ visible: true }`), then under a container
   (`getByRole("listitem").filter({ hasText: "Offer B" })`), then by position
@@ -401,17 +421,18 @@ Test line: await screen.getByRole("button", "Sign in").tap();
 | --- | --- |
 | Opening the session, without [`test`](#running-a-test) | `screen.navigate(path)` for an explicit path or the configured web URL. A `file:` app uses a path relative to its configured file. A pinned app starts with `app.open()`. |
 | `tap`, `double_tap`, `long_press`, `right_click`, `hover` | `tap()`, `doubleTap()`, `longPress()`, `secondaryTap()`, `hover()`, with any `modifiers` |
-| `type` into a node | `fill(value)`; a credential's username as `credentials.user(name).username` |
-| `type_secret` | `fill(credentials.user(name).password)` or `fill(secrets.get(name))`, never the value |
+| `type` into a node | `fill(value)` for ordinary text. A configured username uses `credentials.user(name).username` outside frames only. |
+| `type_secret` | `fill(credentials.user(name).password)` or `fill(secrets.get(name))` outside frames, never the value |
 | `press` on a node, once | `press(key)` |
 | `select`, `check` | `selectOption(label)`, `check()` or `uncheck()` |
-| `drag`, `upload` | `dragTo(locator)`, `setInputFiles(files)` |
+| `drag` | `dragTo(locator)` |
+| `upload` | `setInputFiles(files)` outside frames |
 | `scroll_to` a node | `scrollIntoView()` |
 | `navigate`, `back` | `screen.navigate(url)`, with a URL on the app's origin as its path. The draft includes `screen.back()` when the engine supports it in tests. |
-| `tap_at` where the engine takes a bare point | `screen.tapAt({ x, y })` in the viewport's CSS pixels, with a comment that a point holds only while the layout does |
+| `tap_at` where the engine takes a bare point | `screen.tapAt({ x, y })` in the viewport's logical unit (CSS pixels on web, points on iOS and macOS, [dp](/reference/mobile#coordinates) by default on Android), with a comment that a point holds only while the layout does |
 | `tap_at`, `hover_at`, `type_at`, `press_at`, `select_at` on the listed control under the point | The control's line, as for `tap`, `hover`, `type`, `press`, and `select` by id |
 | `drag_at` between two listed controls | `dragTo(locator)` |
-| `swipe_at` | `screen.swipe({ from, to })` in the viewport's pixels, with the same comment |
+| `swipe_at` | `screen.swipe({ from, to })` in the same logical unit, with the same comment |
 
 No line: `type` or `press` with no target, `press` with `times` over 1,
 `scroll`, `scroll_to` a text, `dismiss_keyboard`, `resize_viewport` (set the
@@ -585,10 +606,11 @@ writes your package manager's command: `npx e2e mcp`, `pnpm exec e2e mcp`,
   in a terminal with `EBADDEVENGINES`, the project's `devEngines` pins
   another package manager. Register that manager's command, such as
   `pnpm exec e2e mcp`.
-- **Services.** The first session on a config file that sees a
-  [service](/services) starts it, and the last of those sessions to close
-  stops it. An app command that read a service keeps it running until the
-  command stops.
+- **Services.** A [service](/services) starts when the first session on a config
+  file that uses it opens, and stops once every session and app command using it
+  have stopped. A session uses the services its target sees and any services
+  they [need](/reference/config#services). A service keeps running while another
+  running service needs it, so every service stops before the services it needs.
 
 The server is also listed in the
 [MCP Registry](https://registry.modelcontextprotocol.io) as
@@ -753,7 +775,9 @@ the attempt, `start_recording` returns an error with the run's video
 directory.
 
 Use `close_session` to detach and leave the test held. The reply includes
-the path of any recording saved on detach.
+the path of any recording saved on detach. If the run does not acknowledge
+the detach within 60 seconds, `close_session` fails with `NO_SESSION` and
+the session still closes.
 
 Press Enter or run `npx e2e run --step next` to resume the test and end the
 attachment right away. Any recording still running saves in the background.
@@ -765,7 +789,9 @@ as a normal session's code does, so a desktop window's `activate()` there
 changes the window the test reads after it resumes. It shares the held
 test's `app.logs` and `app.errors`, so your code sees entries logged before
 the hold, and the test sees entries logged during your call after it
-resumes.
+resumes. Its `request` is the
+built-in one, even when the held test overrides `request` with
+`test.extend()`: the code's calls are the session's, not the test's.
 
 The report and trace record the test's own steps. App logs and screen
 updates from an attached call can appear in the trace if they arrive after
@@ -821,8 +847,15 @@ On screen, closest to what the locator asked for:
   passes. A failure evicts the entries no check confirmed. The cache settles
   when the body ends, so an `afterEach` check confirms nothing.
   [`cache.strict`](/reference/config#cache) holds as in a run.
-- **Not part of it.** No test result, report, or trace page. Retries, and the
-  test's `trace` and `video` modes, don't apply. The failure screenshot and
+- **App errors.** With [`failOnAppError`](/reference/config#failonapperror)
+  on for the test, an error the app threw that nothing caught fails it when
+  the body ends. Once the test passed, `close_session` reports what the app
+  threw after that, while the session's tools drove it or during teardown,
+  as a `Cleanup (afterEach): APP_ERROR` line. The clients the test left open
+  stay open until then, and close before that check.
+- **Not part of it.** No test result, report, trace page, or
+  [app log file](/reference/config#app-log-files). Retries, and the test's
+  `trace` and `video` modes, don't apply. The failure screenshot and
   `screen-at-failure.txt` land in the session's artifacts directory.
 - **Screenshots.** Each session counts as a run of its own for
   `toHaveScreenshot`: a baseline one session writes is compared against in
@@ -837,6 +870,7 @@ On screen, closest to what the locator asked for:
 | `NO_TESTS` | `test` selects no runnable test. The message names the cause, as for `e2e run`. |
 | `TEST_AMBIGUOUS` | `test` selects several tests. The message lists them as `file:line`. |
 | `SESSION_TEST_UNSUPPORTED` | The test is in a serial group, needs a setup test through `session` or `sessions`, or runs as several agents. |
+| `UNSUPPORTED_CAPABILITY` | `failOnAppError` is on for the test and the session doesn't report errors. The session closes before the test runs. |
 | `COLLECTION_ERROR` | A test file fails to collect, as for `e2e run`. |
 
 ## Running tests beside a session
@@ -906,9 +940,10 @@ and passes its id to every `tools`, `call`, and `close_session`.
 
 | Code | When |
 | --- | --- |
-| `0` | The client disconnects, with or without a session open, or a signal ends it. |
+| `0` | The client disconnects, with or without a session open, or a first signal shuts it down cleanly. |
 | `1` | An uncaught error shuts the server down. |
 | `2` | The command line is invalid. |
+| `130` | A second `SIGINT` or `SIGTERM` interrupts shutdown after killing managed app process groups. |
 | The error's [category code](/reference/cli#exit-codes) | A startup failure. |
 
 Config and engine failures come back as tool errors with the same codes the

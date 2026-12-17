@@ -10,7 +10,7 @@ import { readRecordedModel } from '../cache/trace-fields.ts';
 import { bound } from '../internal/text.ts';
 import { markAbandonedRejection, relocateStack } from '../internal/abandoned.ts';
 import { withAiTraceStep } from '../internal/ai-trace.ts';
-import { asEngineError, classifyError, redactErrorDetails, serializeError, TestError, withHint, type SerializedError } from '../internal/errors.ts';
+import { asEngineError, classifyError, serializeError, TestError, withHint, type E2EError, type SerializedError } from '../internal/errors.ts';
 import { timestamp } from '../internal/ids.ts';
 import { abortError, cancelledError, withAbort } from '../internal/time.ts';
 import { sourceLocation, type SourceLocation } from '../internal/source.ts';
@@ -21,7 +21,8 @@ import type { AppEvent } from '../engine/surface.ts';
 import { MAX_EVENT_DETAIL_CHARS, type STEP_KINDS, type StepEvent } from './step-event.ts';
 import { compareScreens, type ScreenText, type StepScreen } from './step-screens.ts';
 import { readSignal } from './operation-scope.ts';
-import { processSecrets, registerProviderKeys } from './secrecy.ts';
+import { processSecrets, redactError, registerProviderKeys } from './secrecy.ts';
+import { redactedCopy } from './redact-opening.ts';
 import { AppLogStore } from './log-stream.ts';
 
 export { MAX_EVENT_DETAIL_CHARS, type StepEvent };
@@ -282,26 +283,6 @@ function failedStatus(error: { readonly code: string }, cause: unknown): StepRec
   return isAgentError(cause) && cause.blocked ? 'blocked' : 'failed';
 }
 
-/** How many causes down a thrown error is redacted; a chain is rarely three deep. */
-const MAX_REDACTED_CAUSES = 8;
-
-/** Replaces secret values in the message, stack, and details of a thrown error and of the causes under it, keeping each error's identity. */
-function redactErrorInPlace(thrown: unknown, redact: (text: string) => string): void {
-  let error: unknown = thrown;
-  for (let depth = 0; error instanceof Error && depth < MAX_REDACTED_CAUSES; depth += 1) {
-    try {
-      error.message = redact(error.message);
-      if (error.stack !== undefined) error.stack = redact(error.stack);
-      // An agent error keeps its message twice: as `message` and as `explanation`.
-      if (isAgentError(error)) (error as { explanation: string }).explanation = redact(error.explanation);
-      redactErrorDetails(error, redact);
-    } catch {
-      // A frozen error keeps its text; nothing more can be done to it here.
-    }
-    error = error.cause;
-  }
-}
-
 /**
  * A failed model call, rebuilt as this copy's own agent error with its code,
  * its `blocked` flag, and its text redacted, and no cause. Whoever catches a
@@ -317,9 +298,11 @@ function modelFailure(cause: unknown, redact: (text: string) => string): AgentEr
   }
   const error = new AgentError(cause.code, redact(cause.explanation), {
     blocked: cause.blocked,
-    ...(cause.screenshot === undefined ? {} : { screenshot: cause.screenshot }),
+    ...(cause.screenshot === undefined ? {} : { screenshot: redact(cause.screenshot) }),
   });
-  if (cause.stack !== undefined) error.stack = redact(cause.stack);
+  // The constructor captured a stack of its own that no redactor has seen, so a stackless failure stays stackless.
+  if (typeof cause.stack === 'string') error.stack = redact(cause.stack);
+  else delete error.stack;
   return error;
 }
 
@@ -332,13 +315,16 @@ export interface StepRecorderOptions {
   readonly projectRoot?: string;
   /** Replaces secret values in a step's label, and in its error's message and details, before the record keeps them. */
   readonly redact?: (text: string) => string;
+  /** `redact` for text cut at a length limit (`SecretLedger.redactCut`), such as an app log field; `redact` without it. */
+  readonly redactCut?: (text: string) => string;
   /** Cuts every running step when it aborts: the step fails with the signal's error and its body is abandoned. */
   readonly signal?: AbortSignal;
   /**
    * Throws a failed step's error classified and redacted, as its record
-   * keeps it: a program with no report around it reads the thrown error
-   * itself, so it must carry a `code`, and an engine's message quotes the
-   * screen. Off in a run, whose report classifies and redacts.
+   * keeps it, and rebuilt without its cause: a program with no report around
+   * it reads the thrown error itself, so it must carry a `code`, and an
+   * engine's message quotes the screen. Off in a run, whose report
+   * classifies and redacts.
    */
   readonly redactThrown?: boolean;
   /**
@@ -476,6 +462,46 @@ export interface StepGroupOptions {
   readonly signal?: AbortSignal;
 }
 
+/**
+ * The line each failed step reported, by the value it threw on. A step that
+ * fails later with the same value replaces the line: an error a test caught
+ * and threw again elsewhere failed there, not where it first did.
+ */
+class FailedSources {
+  /** Held weakly: a recorder that outlives its steps must not keep what they threw. */
+  private readonly objects = new WeakMap<object, SourceLocation>();
+  /** A string or another primitive has no identity to hold, so it is matched by value, and only as what was thrown. */
+  private readonly primitives = new Map<unknown, SourceLocation>();
+
+  /** Has `thrown` carry `source`, in place of any line it carried before. */
+  set(thrown: unknown, source: SourceLocation): void {
+    if (isWeakKey(thrown)) this.objects.set(thrown, source);
+    else this.primitives.set(thrown, source);
+  }
+
+  /**
+   * The line reported for `thrown`, or for the error it wraps as its `cause`.
+   * A cause that is a string or another primitive names no step: an error
+   * made anywhere with an equal value would take the line of a step it never
+   * ran in, over the line its own stack names.
+   */
+  get(thrown: unknown): SourceLocation | undefined {
+    const own = this.of(thrown);
+    if (own !== undefined || !isWeakKey(thrown) || !('cause' in thrown)) return own;
+    return isWeakKey(thrown.cause) ? this.objects.get(thrown.cause) : undefined;
+  }
+
+  /** The line reported for `thrown` itself. */
+  private of(thrown: unknown): SourceLocation | undefined {
+    return isWeakKey(thrown) ? this.objects.get(thrown) : this.primitives.get(thrown);
+  }
+}
+
+/** Whether `value` has an identity a `WeakMap` can key on. */
+function isWeakKey(value: unknown): value is object {
+  return (typeof value === 'object' && value !== null) || typeof value === 'function';
+}
+
 /** What the recorder keeps about one step while its body runs; dropped whole when the body ends. */
 interface ActiveStep {
   readonly record: StepRecord;
@@ -495,6 +521,8 @@ interface ActiveStep {
   named?: { readonly reason: Error; readonly error: Error };
   /** The last screen the step saw, read only when it ends. */
   seenScreen?: () => ScreenText | undefined;
+  /** The lines the steps that failed inside it reported: the one this step reports when it fails with what one of them threw. */
+  failedInside?: FailedSources;
 }
 
 /** A running `test.step`. */
@@ -568,6 +596,7 @@ export class StepRecorder {
   /** The root step sources are read against. */
   readonly projectRoot: string | undefined;
   private readonly redact: ((text: string) => string) | undefined;
+  private readonly redactCut: ((text: string) => string) | undefined;
   private readonly signal: AbortSignal | undefined;
   private readonly redactThrown: boolean;
   private retainSteps: number | undefined;
@@ -580,6 +609,8 @@ export class StepRecorder {
   private readonly actor: string | undefined;
   /** Set once the attempt settled without this context: a call made later is refused, not filed. */
   private cut = false;
+  /** The lines this attempt's failed steps reported, a context's included: what `sourceOf` reads. */
+  private readonly failed = new FailedSources();
 
   constructor(
     private readonly idPrefix: string,
@@ -592,10 +623,14 @@ export class StepRecorder {
     this.onProgress = options.onProgress;
     this.projectRoot = options.projectRoot;
     this.redact = options.redact;
+    this.redactCut = options.redactCut ?? options.redact;
     this.signal = options.signal;
     this.redactThrown = options.redactThrown === true;
     this.hold = options.hold;
-    this.appLogs = options.appLogs ?? new AppLogStore((text) => this.redactText(text));
+    this.appLogs = options.appLogs ?? new AppLogStore(
+      (text) => this.redactText(text),
+      (text) => this.redactCut?.(text) ?? text,
+    );
   }
 
   /** Names what times the running phase out, until the returned function is called. One at a time: a phase has one timeout. */
@@ -614,13 +649,14 @@ export class StepRecorder {
    * steps before its own stays the context's. Its prose is redacted by
    * `redact`, then by this recorder: either may know a value the other does not.
    */
-  forContext(actor: string, options: Pick<StepRecorderOptions, 'redact' | 'signal'>): StepRecorder {
-    const { redact } = options;
+  forContext(actor: string, options: Pick<StepRecorderOptions, 'redact' | 'redactCut' | 'signal'>): StepRecorder {
+    const { redact, redactCut = redact } = options;
     return new StepRecorder(
       this.idPrefix,
       {
         maxEventsPerStep: this.maxEventsPerStep,
         redact: (text) => this.redactText(redact?.(text) ?? text),
+        redactCut: (text) => this.redactCut?.(redactCut?.(text) ?? text) ?? text,
         ...(this.onProgress === undefined ? {} : { onProgress: this.onProgress }),
         ...(this.projectRoot === undefined ? {} : { projectRoot: this.projectRoot }),
         ...(options.signal === undefined ? {} : { signal: options.signal }),
@@ -648,9 +684,29 @@ export class StepRecorder {
     }
   }
 
+  /**
+   * The line the step that failed with `thrown`, or with the value `thrown`
+   * wraps, reported. The attempt that fails with it reports the same line,
+   * whatever its stack kept and whether or not it is an error at all.
+   */
+  sourceOf(thrown: unknown): SourceLocation | undefined {
+    return this.failed.get(thrown);
+  }
+
   /** Replaces secret values in text the way every record is redacted; identity without a redactor. */
   redactText(text: string): string {
     return this.redact?.(text) ?? text;
+  }
+
+  /** Window reads leave no step record, but their failures still reach the caller. */
+  async unrecorded<T>(read: () => Promise<T>): Promise<T> {
+    try {
+      return await read();
+    } catch (cause) {
+      if (!this.redactThrown) throw cause;
+      registerProviderKeys(process.env);
+      throw redactedCopy(cause, this.redact ?? redactError);
+    }
   }
 
   /** Whether a step is still executing. */
@@ -758,7 +814,12 @@ export class StepRecorder {
       if (options.passesThrough?.(thrown) !== true) {
         const error = classifyError(thrown);
         record.status = failedStatus(error, thrown);
-        if (!step.rethrown.has(thrown)) record.error = serializeError(error, { projectRoot: this.projectRoot, redact: this.redact });
+        if (!step.rethrown.has(thrown)) {
+          this.recordError(step, error, thrown, thrown);
+        } else if (record.status !== 'cancelled') {
+          const inner = step.failedInside?.get(thrown);
+          if (inner !== undefined) this.carry(step, thrown, inner);
+        }
       }
       step.group?.rethrown.add(thrown);
       throw thrown;
@@ -967,6 +1028,43 @@ export class StepRecorder {
     return signals.length > 1 ? AbortSignal.any(signals) : signals[0];
   }
 
+  /**
+   * Records `error` on the step it failed. Its line is the one a step that
+   * failed inside this one reported for `caught`, what the body threw: the
+   * innermost call is the one that failed. Else it is the first project line
+   * of a stack, else the step's own call. `onward`, the value the step throws
+   * on, carries the line to the steps around this one and to the attempt, so
+   * whichever fails with it next reports the same line. A line is never read
+   * from a step that ran elsewhere: one error can fail two steps in turn. A
+   * cut step did not fail: the timeout or interrupt that cut it gets no line.
+   */
+  private recordError(step: ActiveStep, error: E2EError, caught: unknown, onward: unknown): void {
+    const { record } = step;
+    const failed = record.status !== 'cancelled';
+    record.error = serializeError(error, {
+      projectRoot: this.projectRoot,
+      redact: this.redact,
+      ...(failed ? { stepSource: step.failedInside?.get(caught), callSite: record.source } : {}),
+    });
+    const { source } = record.error;
+    if (!failed || source === undefined) return;
+    this.carry(step, onward, source);
+    this.report.failed.set(onward, source);
+  }
+
+  /**
+   * Has the steps `step` failed inside report `source` when they fail with
+   * `thrown` in turn: its `test.step`, the call it ran in on its own context,
+   * and the call of the test's own that a made context's call ran in, such as
+   * an agent action. That call would report its own line otherwise, and hand
+   * it to the attempt in place of this one.
+   */
+  private carry(step: ActiveStep, thrown: unknown, source: SourceLocation): void {
+    for (const around of new Set([step.group, this.currentStep(), this.report.currentStep()])) {
+      if (around !== undefined) (around.failedInside ??= new FailedSources()).set(thrown, source);
+    }
+  }
+
   private async execute<T>(step: ActiveStep, body: () => Promise<T>, options: StepRunOptions): Promise<T> {
     const { record } = step;
     const startedMs = Date.now();
@@ -1002,13 +1100,15 @@ export class StepRecorder {
       const cut = failed.code !== 'CANCELLED' && this.phaseTimeout?.timeOutIfDue() === true ? cancelledError(failure ?? cause) : undefined;
       const error = cut ?? failed;
       record.status = failedStatus(error, cause);
-      record.error = serializeError(error, { projectRoot: this.projectRoot, redact: this.redact });
       // A test catching a handle failure must see the same public code as the step report.
-      const onward = cut ?? failure ?? (this.redactThrown || asEngineError(cause) !== undefined ? error : cause);
+      // A cut is built here with a stack of its own, so it is copied even over a model failure that is already redacted.
+      const onward = this.redactThrown && (failure === undefined || cut !== undefined)
+        ? redactedCopy(cut ?? cause, this.redact ?? redactError)
+        : cut ?? failure ?? (asEngineError(cause) !== undefined ? error : cause);
+      this.recordError(step, error, cause, onward);
       if (reading?.aborted === true && (error.code === 'CANCELLED' || thrown === reading.reason)) {
         markAbandonedRejection(onward);
       }
-      if (failure === undefined && this.redactThrown && this.redact !== undefined) redactErrorInPlace(error, this.redact);
       step.group?.rethrown.add(onward);
       throw onward;
     } finally {

@@ -848,6 +848,8 @@ describe('deterministic actions', () => {
     await refusedWith(refuse({ width: 390, height: 500 }, { x: 603, y: 1800 }), undefined, ownHint);
     await refusedWith(refuse({ width: 390, height: 844 }, { x: 201, y: 5000 }), undefined, ownHint);
     await refusedWith(refuse({ width: 844, height: 390 }, { x: 201, y: 610 }), undefined, ownHint);
+    // A viewport under a point narrower than the screen is another screen in points.
+    await refusedWith(refuse({ width: 389.5, height: 500 }, { x: 201, y: 610 }), undefined, ownHint);
   });
 
   it('refuses the agent node swipe on a capture without the window origin', async () => {

@@ -502,11 +502,13 @@ const header = await screen.screenshot({ clip: { x: 0, y: 0, width: 1280, height
 - `fullPage` captures the whole scrollable page. It needs an engine that
   can capture beyond the viewport: the web and Electron engines can, the
   mobile and desktop engines can't.
-- `clip` keeps one rectangle in CSS pixels, measured from the viewport's
-  top-left corner, or from the page's with `fullPage`. The part outside the
-  screenshot is left out. A clip of the viewport needs no flag: e2e cuts it
-  from the engine's screenshot at the screenshot's own density, on any engine
-  that observes and writes PNG screenshots.
+- `clip` keeps one rectangle in the viewport's logical unit (CSS pixels on
+  the web, points on iOS and macOS, dp on Android unless
+  [`coordinates: 'px'`](/reference/mobile#coordinates) is set), measured from
+  the viewport's top-left corner, or from the page's with `fullPage`. The
+  part outside the screenshot is left out. A clip of the viewport needs no
+  flag: e2e cuts it from the engine's screenshot, on any engine that observes
+  and writes PNG screenshots.
 - The file is an attempt artifact under `screenshots/`. The report records
   the path relative to the artifact root.
 - The `list` reporter's summary names up to 10 files in a `Screenshots` row,
@@ -608,10 +610,10 @@ await screen.tapAt({ x: map.x + 360, y: map.y + 70 });
 await screen.tapAt({ x: '50%', y: '50%' });
 ```
 
-- Each coordinate is CSS pixels from the viewport's top-left corner, the
-  space `boundingBox()` reports in, or a
-  percentage of the viewport from `'0%'` through `'100%'`, rounded to the
-  nearest pixel (`'100%'` is the last one). They may mix: `{ x: '50%', y: 120 }`.
+- Each coordinate is a number from the viewport's top-left corner in the
+  same unit as [`boundingBox()`](#boundingbox), or a percentage of the
+  viewport from `'0%'` through `'100%'`, rounded to a whole unit (`'100%'`
+  is the last one). They may mix: `{ x: '50%', y: 120 }`.
 - Nothing is resolved or waited for; the page decides what the tap lands on.
 - Uses `config.actionTimeout`.
 - Prefer a locator when the tree lists the control, since a point moves with
@@ -640,7 +642,8 @@ doubleTapAt(point: ScreenPoint, options?: ActionOptions): Promise<void>;
 await screen.doubleTapAt({ x: 120, y: 240 }, { timeout: 1_000 });
 ```
 
-- Takes a `ScreenPoint`, pixels or percentages, as [`tapAt`](#screen-tapat) does.
+- Takes a `ScreenPoint` of numbers or percentages, in the same unit as
+  [`tapAt`](#screen-tapat).
 - The page or device decides what receives the gesture. On web, this sends a primary-button double-click.
 - On a device, this sends two presses at the point, as `doubleTap()` does on a node. See [Known device limitations](/mobile#known-device-limitations) for their timing on iOS.
 - Defaults to `config.actionTimeout`.
@@ -686,8 +689,8 @@ points: a touch swipe on a device, a pointer drag on a document platform.
 Use it to reveal a row action, dismiss a sheet, or drag a card between
 columns.
 
-- `from` and `to` are `ScreenPoint`s, pixels or percentages, as
-  [`tapAt`](#screen-tapat) takes.
+- `from` and `to` are `ScreenPoint`s of numbers or percentages, in the same
+  unit as [`tapAt`](#screen-tapat).
 - `duration` is how long the gesture takes, an integer from 16 through
   10000 ms. Omitted, it is the engine's default.
 
@@ -1060,7 +1063,7 @@ await screen.getByText('Shipping address').tap({ count: 3 });
   `Alt`, `Meta`, or `ControlOrMeta` (Control on Windows and Linux, Meta on
   macOS). The browser engine holds them.
 - `position`: an offset from the node's top-left corner, inside its border,
-  in CSS pixels. Without it the platform picks the point, usually the node's
+  in the same unit as [`boundingBox()`](#boundingbox). Without it the platform picks the point, usually the node's
   center. The engine scrolls the node into view when it lists
   `scrollIntoView`. The platform's other actionability checks (enabled, not
   covered) do not run.
@@ -1552,10 +1555,15 @@ boundingBox(): Promise<{ x: number; y: number; width: number; height: number } |
 const map = (await screen.getByRole('image', 'Map').boundingBox())!;
 ```
 
-The box is relative to the viewport, in CSS pixels, and on a device in points (physical pixels on
-Android). It is `null` for a node that lays out no box
-(`display: none` on it or an ancestor). A `visibility: hidden` node keeps
-its box.
+The box is relative to the viewport, in CSS pixels on the web, points on iOS
+and macOS, and density-independent pixels (dp) on Android by default, or
+physical pixels with [`coordinates: 'px'`](/reference/mobile#coordinates). On
+Android in dp, a box can differ from the layout's dp value by a fraction of a
+dp because Android reports whole physical pixels (for example, 100.19 for a
+100 dp height at density 2.625). Compare Android sizes with a tolerance such as
+`toBeCloseTo(value, 0)`. It is `null` for a node that lays out no box
+(`display: none` on it or an ancestor). A `visibility: hidden` node keeps its
+box.
 
 #### `screenshot`
 

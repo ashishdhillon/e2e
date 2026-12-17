@@ -4,13 +4,10 @@
  * every clipping ancestor, a scroll container or a frame included, cut it.
  */
 
-import type { Page } from 'playwright-core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { LocatorExpression, NodeRef } from '@e2e-dev/core/engine';
-import { surfaceOf, web } from '../../src/index.ts';
-import type { PlaywrightSurface } from '../../src/surface.ts';
-import { appAt, call, openHandle, startWorker, type OpenedHandle } from '../helpers/harness.ts';
-import type { WebWorker } from '../../src/worker.ts';
+import { web } from '../../src/index.ts';
+import { testPage, type TestPage, appAt, call, openHandle, startWorker, type OpenedHandle, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
 
 const BOX = 'position: absolute; width: 100px; height: 100px';
 
@@ -37,12 +34,12 @@ const DOCUMENT = `
 
 describe('viewport intersection on the web engine', () => {
   const engine = web({});
-  let worker: WebWorker;
+  let worker: AnyWorker;
   let opened: OpenedHandle;
-  let handle: PlaywrightSurface;
+  let handle: AnySurface;
   const signal = new AbortController().signal;
   const operation = call({ signal, timeoutMs: 5_000 });
-  let page: Page;
+  let page: TestPage;
 
   /** The one element `selector` names, inside `frame` when given. */
   async function locate(selector: string, frame?: string): Promise<NodeRef> {
@@ -60,9 +57,8 @@ describe('viewport intersection on the web engine', () => {
     opened = await openHandle(worker);
     handle = opened.handle;
     await handle.navigate({ url: 'about:blank' }, operation);
-    page = surfaceOf(handle)!.page();
+    page = await testPage(handle);
     await page.setContent(DOCUMENT);
-    await page.frameLocator('#frame').locator('#framed').waitFor({ state: 'attached' });
   });
 
   afterAll(async () => {
@@ -96,7 +92,7 @@ describe('viewport intersection on the web engine', () => {
     expect(await handle.measureViewportIntersection(below, operation)).toEqual({ intersects: true, ratio: 1 });
     await page.evaluate(() => window.scrollTo(0, 0));
 
-    await page.locator('#below').evaluate((element) => element.remove());
+    await page.evaluate(() => document.getElementById('below')!.remove());
     await expect(handle.measureViewportIntersection(below, operation)).rejects.toMatchObject({ code: 'NODE_STALE' });
   });
 

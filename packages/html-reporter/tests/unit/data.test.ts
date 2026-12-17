@@ -173,22 +173,27 @@ describe('videos of a test that drove a second session', () => {
     redaction: 'incomplete', producer: { kind: 'attempt' }, ...(actor === undefined ? {} : { actor }),
   });
   const step = (startedAt: string, actor?: string): Step => ({ startedAt, ...(actor === undefined ? {} : { actor }) }) as Step;
-  // The test's own video in two parts, and the session's video recorded while the first part ran.
-  const videos = timedVideos([video('video', at(0)), video('launch-1', at(2), 'launch-1'), video('video-part2', at(10))], { mode: 'link', base: 'results' });
+  const videos = timedVideos([video('video', at(0)), video('video-part2', at(10)), video('launch-1', at(2), 'launch-1')], { mode: 'link', base: 'results' });
 
-  it('ends each recording where the next of its own session begins', () => {
-    expect(videos.map((each) => [each.artifact.id, each.endsAt])).toEqual([
-      ['video', Date.parse(at(10))],
-      ['launch-1', Infinity],
-      ['video-part2', Infinity],
-    ]);
+  it('switches parts at the exact start of the next recording in the same session', () => {
+    expect(videoPosition(step(at(5)), videos)).toEqual({ video: 0, seconds: 5 });
+    expect(videoPosition(step(at(10)), videos)).toEqual({ video: 2, seconds: 0 });
+    expect(videoPosition(step(at(12)), videos)).toEqual({ video: 2, seconds: 2 });
   });
 
-  it('places a step in the recording of the session it ran on', () => {
-    expect(videoPosition(step(at(5)), videos)).toEqual({ video: 0, seconds: 5 });
-    expect(videoPosition(step(at(5), 'launch-1'), videos)).toEqual({ video: 1, seconds: 3 });
-    expect(videoPosition(step(at(12)), videos)).toEqual({ video: 2, seconds: 2 });
-    // Before its session's recording began, at that recording's start; a session with no recording, nowhere.
+  it('keeps seeking in the other session across the switch', () => {
+    expect(videoPosition(step(at(2), 'launch-1'), videos)).toEqual({ video: 1, seconds: 0 });
+    expect(videoPosition(step(at(12), 'launch-1'), videos)).toEqual({ video: 1, seconds: 10 });
+  });
+
+  it('uses the last part in artifact order when two parts start together', () => {
+    const tied = timedVideos([video('video', at(2)), video('video-part2', at(2))], { mode: 'link', base: 'results' });
+    expect(videoPosition(step(at(1)), tied)).toEqual({ video: 0, seconds: 0 });
+    expect(videoPosition(step(at(2)), tied)).toEqual({ video: 1, seconds: 0 });
+    expect(videoPosition(step(at(3)), tied)).toEqual({ video: 1, seconds: 1 });
+  });
+
+  it('clamps early steps to the first recording of their session, if any', () => {
     expect(videoPosition(step(at(1), 'launch-1'), videos)).toEqual({ video: 1, seconds: 0 });
     expect(videoPosition(step(at(5), 'launch-2'), videos)).toBeUndefined();
   });

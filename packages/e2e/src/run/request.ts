@@ -1,17 +1,20 @@
 /** The `request` fixture: HTTP calls from a test, each one a step bounded by the test's budget. */
 
 import { validateHeaderName, validateHeaderValue } from 'node:http';
+import { isArrayBuffer } from 'node:util/types';
 import { ConfigurationError, errorMessage, messageWithCauses, TestError } from '@e2e-dev/core/lib/internal/errors';
 import { validateJsonValue } from '@e2e-dev/core/lib/internal/json-value';
 import { isPlainObject, rejectUnknownOptions } from '@e2e-dev/core/lib/internal/options';
 import { MAX_TIMER_MS, stepTimeout, withAbort, withScopedBudget } from '@e2e-dev/core/lib/internal/time';
 import type { NormalizedBaseUrl } from '@e2e-dev/core/lib/internal/urls';
+import { isSecret } from '@e2e-dev/core/lib/secrets';
 import type { APIRequest, APIRequestFetchOptions, APIRequestOptions, WebResponse } from '@e2e-dev/core/lib/types';
 import type { ClientEnvironment } from '@e2e-dev/core/lib/run/client';
+import { isOkStatus } from './http-status.ts';
 
 /** What one call runs under, read when the call starts. */
 export interface RequestWiring {
-  readonly environment: ClientEnvironment;
+  readonly environment: Pick<ClientEnvironment, 'steps' | 'budget'> & { readonly target: Pick<ClientEnvironment['target'], 'app'> };
   /** The action timeout in milliseconds, read when each call starts. */
   readonly actionTimeout: () => number;
 }
@@ -33,7 +36,7 @@ export function createRequest(wiring: RequestWiring): APIRequest {
 
 /** One call, checked before it is sent: its step label, and what goes out or why it cannot. */
 type Prepared = { readonly label: string } & (
-  | { readonly url: URL; readonly init: RequestInit; readonly timeoutMs: number | undefined }
+  | { readonly url: URL; readonly init: RequestInit; readonly timeoutMs: number | undefined; readonly signal: AbortSignal | undefined }
   | { readonly refused: unknown }
 );
 
@@ -54,7 +57,7 @@ function send(
   const prepared = prepare(api, readMethod, input, options, environment.target.app.base);
   return environment.steps.run('resource', api, prepared.label, () => {
     if ('refused' in prepared) return Promise.reject(prepared.refused);
-    const { url, init, label } = prepared;
+    const { url, init, label, signal: caller } = prepared;
     const timeoutMs = prepared.timeoutMs ?? wiring.actionTimeout();
     const { signal } = environment.budget;
     return withAbort(
@@ -62,7 +65,7 @@ function send(
         timeoutMs,
         signal,
         () => new TestError('ACTION_FAILED', `${label} exceeded its timeout of ${timeoutMs}ms`),
-        (scoped) => exchange(url, init, label, scoped),
+        (scoped) => exchange(url, init, label, scoped, caller),
       ),
       signal,
       () => new TestError('CANCELLED', `${label} cancelled`),
@@ -70,7 +73,7 @@ function send(
   });
 }
 
-/** Checks the method and URL of one call, then its options. */
+/** Checks the method and URL of one call, then its options. The label is the URL as written: `params` never reach it. */
 function prepare(
   api: string,
   readMethod: () => string,
@@ -89,7 +92,13 @@ function prepare(
   const label = `${method} ${shownUrl(url, base)}`;
   try {
     const init = requestInit(api, method, options);
-    return { label, url, init, timeoutMs: requestTimeout(options?.timeout, api) };
+    return {
+      label,
+      url: withParams(url, options?.params),
+      init,
+      timeoutMs: requestTimeout(options?.timeout, api),
+      signal: requestSignal(options?.signal),
+    };
   } catch (refused) {
     return { label, refused };
   }
@@ -104,17 +113,50 @@ function requestTimeout(timeout: unknown, api: string): number | undefined {
   return own;
 }
 
-/** The fetch and the body read, both under `signal`; a network failure is `ACTION_FAILED` naming the call. */
-async function exchange(url: URL, init: RequestInit, label: string, signal: AbortSignal): Promise<WebResponse> {
+/** A call's own `signal`, which must be an `AbortSignal`: `AbortSignal.any` throws on anything else. */
+function requestSignal(signal: unknown): AbortSignal | undefined {
+  if (signal === undefined) return undefined;
+  if (!(signal instanceof AbortSignal)) throw new TestError('INVALID_ARGUMENT', 'request: signal must be an AbortSignal');
+  return signal;
+}
+
+/**
+ * The fetch and the body read, both under `scoped`, the timeout's and the
+ * budget's signal, and under the caller's own when the call has one. A
+ * network failure is `ACTION_FAILED` naming the call, and so is the caller's
+ * abort, whose reason is the caller's own and is carried nowhere.
+ */
+async function exchange(url: URL, init: RequestInit, label: string, scoped: AbortSignal, caller: AbortSignal | undefined): Promise<WebResponse> {
   try {
-    const response = await fetch(url, { ...init, signal });
+    // A call aborted before it starts is refused before a form is encoded for it.
+    const signal = caller === undefined ? scoped : AbortSignal.any([scoped, caller]);
+    signal.throwIfAborted();
+    const sent = init.body instanceof FormData ? await encodedForm(init, init.body, signal) : init;
+    const response = await fetch(url, { ...sent, signal });
     const body = new Uint8Array(await response.arrayBuffer());
     return webResponse(response, body, label);
   } catch (cause) {
-    // An abort is the budget's or the timeout's: the wrappers above report it.
-    if (signal.aborted) throw cause;
+    // An abort of the scope is the budget's or the timeout's: the wrappers above report it, also when the caller aborted too.
+    if (scoped.aborted) throw cause;
+    if (caller?.aborted === true) throw new TestError('ACTION_FAILED', `${label} was aborted by its signal`);
     throw new TestError('ACTION_FAILED', `${label} failed: ${networkReason(cause)}`, { cause });
   }
+}
+
+/**
+ * `init` with its multipart form encoded once, as bytes under the content type
+ * that names their boundary. Node 22 and 24's fetch encodes a `FormData` again
+ * to follow a 307 or 308, with a new boundary under the first one's content
+ * type, so the server could not read the parts.
+ */
+async function encodedForm(init: RequestInit, form: FormData, signal: AbortSignal): Promise<RequestInit> {
+  const encoded = new Response(form);
+  const headers = new Headers(init.headers);
+  const type = encoded.headers.get('content-type');
+  if (type !== null) headers.set('content-type', type);
+  // blob() alone cannot be interrupted while the encoder waits on a file.
+  const stream = encoded.body!.pipeThrough(new TransformStream(), { signal });
+  return { ...init, headers, body: await new Response(stream).blob() };
 }
 
 /** Why fetch failed: undici's `fetch failed` and its causes, an `AggregateError`'s per-address failures included. */
@@ -190,20 +232,104 @@ function shownUrl(url: URL, base: NormalizedBaseUrl | undefined): string {
   return url.origin === base?.origin ? url.pathname : `${url.origin}${url.pathname}`;
 }
 
+/**
+ * `url` with `params` after the query it already has. The query is joined as
+ * text: `URL.searchParams` would write the existing one again, `%20` as `+`
+ * and a bare `flag` as `flag=`. A query string is joined as text too, as
+ * Playwright joins one, after one leading `?` is dropped: `%20` and `+` stay,
+ * while `URL` still percent-encodes a space, a `#`, a quote, an angle bracket,
+ * or a non-ASCII character and drops a tab or a newline. No refusal quotes a value.
+ */
+function withParams(url: URL, params: unknown): URL {
+  if (params === undefined) return url;
+  const query = typeof params === 'string' ? params.replace(/^\?/, '') : encodedParams(params);
+  // URL.search discards tabs and line breaks but encodes spaces. Skip the separator only when nothing survives.
+  if (/^[\t\r\n]*$/.test(query)) return url;
+  const sent = new URL(url);
+  // The `?` is written out: the `search` setter drops one leading `?`, which would otherwise eat one the params begin with only when the URL had no query.
+  // A query that already ends in `&` gets no second one.
+  sent.search = url.search === '' ? `?${query}` : url.search.endsWith('&') ? `${url.search}${query}` : `${url.search}&${query}`;
+  return sent;
+}
+
+/** The query an object or a `URLSearchParams` of params spells. A `Secret` handle is a plain object, so it is refused before its own keys are read as params. */
+function encodedParams(params: unknown): string {
+  if (isSecret(params)) throw new ConfigurationError('POLICY_DENIED', 'request: params must not be a Secret');
+  if (!(params instanceof URLSearchParams) && !isPlainObject(params)) {
+    throw new TestError('INVALID_ARGUMENT', 'request: params must be an object of names to string, number, or boolean values, a URLSearchParams, or a query string');
+  }
+  const added = new URLSearchParams();
+  for (const [name, value] of params instanceof URLSearchParams ? params : Object.entries(params)) {
+    if (isSecret(value)) throw new ConfigurationError('POLICY_DENIED', 'request: params must not contain a Secret');
+    if (typeof value !== 'string' && typeof value !== 'boolean' && !(typeof value === 'number' && Number.isFinite(value))) {
+      throw new TestError('INVALID_ARGUMENT', `request: param "${name}" must be a string, a finite number, or a boolean`);
+    }
+    added.append(name, String(value));
+  }
+  return added.toString();
+}
+
 /** The options every method takes; `request.fetch` takes `method` too. */
-const OPTION_KEYS = ['headers', 'json', 'body', 'timeout', 'redirect'] as const;
+const OPTION_KEYS = ['headers', 'params', 'json', 'body', 'timeout', 'redirect', 'signal'] as const;
+
+const HEADERS_SHAPE = 'request: headers must be a plain object, a Headers, or an iterable of [name, value] entries';
+
+/** Read at most three items so a malformed pair cannot hang the request. */
+function headerPair(entry: unknown): readonly [string, unknown] {
+  if (typeof entry !== 'object' || entry === null || !(Symbol.iterator in entry)) throw new TestError('INVALID_ARGUMENT', HEADERS_SHAPE);
+  const items: unknown[] = [];
+  for (const item of entry as Iterable<unknown>) {
+    if (items.length === 2) throw new TestError('INVALID_ARGUMENT', HEADERS_SHAPE);
+    items.push(item);
+  }
+  if (items.length !== 2 || typeof items[0] !== 'string') throw new TestError('INVALID_ARGUMENT', HEADERS_SHAPE);
+  return [items[0], items[1]];
+}
+
+/** Prefer the iterator even on a plain object. A foreign Headers implements the same protocol. */
+function* headerEntries(given: unknown): Generator<readonly [string, unknown]> {
+  if (given === undefined) return;
+  if (isSecret(given)) throw new ConfigurationError('POLICY_DENIED', 'request: headers must not be a Secret');
+  if (typeof given !== 'object' || given === null) throw new TestError('INVALID_ARGUMENT', HEADERS_SHAPE);
+  try {
+    if (Symbol.iterator in given) {
+      // Convert before advancing. The next iteration may mutate a value the previous pair used.
+      for (const entry of given as Iterable<unknown>) yield headerPair(entry);
+      return;
+    }
+    if (isPlainObject(given)) {
+      for (const key of Object.keys(given)) yield [key, given[key]];
+      return;
+    }
+  } catch {
+    // An iterator or getter can throw a message containing a credential.
+  }
+  throw new TestError('INVALID_ARGUMENT', HEADERS_SHAPE);
+}
+
+/** Convert once, then validate exactly the string that will be sent. */
+function appendHeader(headers: Headers, name: string, value: unknown): void {
+  if (isSecret(value)) throw new TestError('INVALID_ARGUMENT', `request: header "${name}" must not be a Secret`);
+  try {
+    validateHeaderName(name);
+    // String(symbol) would succeed, unlike Fetch's ByteString conversion.
+    if (typeof value === 'symbol') throw new TypeError();
+    const text = String(value);
+    validateHeaderValue(name, text);
+    headers.append(name, text);
+  } catch {
+    // The value is not quoted: it may be a credential.
+    throw new TestError('INVALID_ARGUMENT', `request: header "${name}" has an invalid name or value`);
+  }
+}
 
 /** The fetch init for one call: its method, headers, body, and redirect mode. An option it does not know is refused, never dropped. */
 function requestInit(api: string, method: string, options: APIRequestOptions | undefined): RequestInit {
   rejectUnknownOptions(api, options, api === 'request.fetch' ? [...OPTION_KEYS, 'method'] : OPTION_KEYS);
-  const given: unknown = options?.headers;
-  if (given !== undefined && !isPlainObject(given)) {
-    throw new TestError('INVALID_ARGUMENT', 'request: headers must be an object of header names to string values');
-  }
   const headers = new Headers();
   let acceptEncodingName: string | undefined;
-  for (const [name, value] of Object.entries(given ?? {})) {
-    if (typeof value !== 'string') throw new TestError('INVALID_ARGUMENT', `request: header "${name}" must be a string`);
+  let connectionName: string | undefined;
+  for (const [name, value] of headerEntries(options?.headers)) {
     const lower = name.toLowerCase();
     if (OVERWRITTEN_HEADERS.has(lower)) {
       throw new TestError('INVALID_ARGUMENT', `request: header "${name}" is set by fetch itself; leave it out`);
@@ -211,18 +337,13 @@ function requestInit(api: string, method: string, options: APIRequestOptions | u
     if (UNSENDABLE_HEADERS.has(lower)) {
       throw new TestError('INVALID_ARGUMENT', `request: header "${name}" cannot be sent with fetch; leave it out`);
     }
-    if (lower === 'connection' && !CONNECTION_VALUES.has(value.trim().toLowerCase())) {
-      throw new TestError('INVALID_ARGUMENT', `request: header "${name}" must be close or keep-alive; fetch manages the connection`);
-    }
+    if (lower === 'connection') connectionName = name;
     if (lower === 'accept-encoding') acceptEncodingName = name;
-    try {
-      validateHeaderName(name);
-      validateHeaderValue(name, value);
-      headers.set(name, value);
-    } catch {
-      // The value is not quoted: it may be a credential.
-      throw new TestError('INVALID_ARGUMENT', `request: header "${name}" has an invalid name or value`);
-    }
+    appendHeader(headers, name, value);
+  }
+  // Read as fetch sends it: a repeated `connection` is one value, which lists more than one.
+  if (connectionName !== undefined && !CONNECTION_VALUES.has((headers.get('connection') ?? '').trim().toLowerCase())) {
+    throw new TestError('INVALID_ARGUMENT', `request: header "${connectionName}" must be close or keep-alive; fetch manages the connection`);
   }
   if (acceptEncodingName !== undefined && headers.has('range')) {
     throw new TestError(
@@ -252,20 +373,54 @@ function requestRedirect(redirect: unknown): RequestRedirect | undefined {
   return redirect as RequestRedirect;
 }
 
+/** What one call sends as its body: text, a multipart form, or bytes. */
+type SentBody = string | FormData | Blob | Uint8Array<ArrayBuffer>;
+
 /** The body of one call: `json` serialized, else `body` as given; content-type defaults to JSON for `json`. */
-function requestBody(options: APIRequestOptions | undefined, headers: Headers): string | undefined {
+function requestBody(options: APIRequestOptions | undefined, headers: Headers): SentBody | undefined {
   const json: unknown = options?.json;
-  const raw = options?.body;
+  const raw: unknown = options?.body;
   if (json !== undefined && raw !== undefined) throw new TestError('INVALID_ARGUMENT', 'request: pass json or body, not both');
-  if (raw !== undefined) {
-    if (typeof raw !== 'string') throw new TestError('INVALID_ARGUMENT', 'request: body must be a string');
-    return raw;
-  }
+  if (raw !== undefined) return rawBody(raw, headers);
   if (json === undefined) return undefined;
   validateJsonValue(json, 'request: json');
   const text = JSON.stringify(json);
   if (!headers.has('content-type')) headers.set('content-type', 'application/json');
   return text;
+}
+
+/**
+ * `body` as fetch takes it, held as it is when the call is made: the fetch
+ * starts a turn later, so a form or bytes the test changes meanwhile would go
+ * out changed. A `Blob` cannot change. Fetch names the content type of a
+ * form, a multipart form, and a `Blob` with a type; text is `text/plain` and
+ * bytes have none.
+ */
+function rawBody(raw: unknown, headers: Headers): SentBody {
+  if (typeof raw === 'string') return raw;
+  if (isSecret(raw)) throw new ConfigurationError('POLICY_DENIED', 'request: body must not be a Secret');
+  if (raw instanceof URLSearchParams) {
+    if (!headers.has('content-type')) headers.set('content-type', 'application/x-www-form-urlencoded;charset=UTF-8');
+    return raw.toString();
+  }
+  if (raw instanceof FormData) {
+    // Fetch keeps a content type the call names and leaves the boundary it generated out of it, so no server could read the parts.
+    if (headers.has('content-type')) {
+      throw new TestError('INVALID_ARGUMENT', 'request: header "content-type" cannot be set with a FormData body; fetch writes it with the multipart boundary');
+    }
+    const form = new FormData();
+    for (const [name, value] of raw) form.append(name, value);
+    return form;
+  }
+  if (raw instanceof Blob) return raw;
+  try {
+    // Not `instanceof`: an ArrayBuffer made in another realm, such as a vm context, is bytes too.
+    if (isArrayBuffer(raw)) return new Uint8Array(raw.slice(0));
+    if (ArrayBuffer.isView(raw)) return new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength).slice();
+  } catch {
+    throw new TestError('INVALID_ARGUMENT', 'request: body bytes cannot be read; their buffer was detached');
+  }
+  throw new TestError('INVALID_ARGUMENT', 'request: body must be a string, a URLSearchParams, a FormData, a Blob, an ArrayBuffer, a typed array, or a DataView');
 }
 
 /**
@@ -292,6 +447,8 @@ function webResponse(response: Response, body: Uint8Array, label: string): WebRe
   return {
     url: response.url,
     status: response.status,
+    ok: isOkStatus(response.status),
+    statusText: response.statusText,
     headers,
     body: async () => Buffer.from(body),
     text: async () => text(),

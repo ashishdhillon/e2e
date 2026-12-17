@@ -3,6 +3,18 @@
 import { constant, type PageRenderer } from './page.ts';
 
 export const FRAME_PAGES: Record<string, PageRenderer> = {
+  '/frame-upload': constant(`<!doctype html>
+<iframe name="attachments" srcdoc="
+  <input type=file aria-label=Attach onchange='this.nextElementSibling.textContent = this.files[0].name'>
+  <output></output>
+"></iframe>`),
+  '/frame-login': constant(`<!doctype html>
+<iframe name="login" srcdoc="
+  <input aria-label=Username oninput='this.nextElementSibling.hidden = !this.value'>
+  <output hidden>Username entered</output>
+  <input type=password aria-label=Password oninput='this.nextElementSibling.hidden = !this.value'>
+  <output hidden>Password entered</output>
+"></iframe>`),
   '/frame': constant(`<!doctype html>
 <html>
 <head><title>Frame host</title></head>
@@ -16,7 +28,7 @@ export const FRAME_PAGES: Record<string, PageRenderer> = {
 <head><title>Nested frame host</title></head>
 <body>
   <h1>Nested frame host</h1>
-  <iframe id="outer" src="/frame" title="outer"></iframe>
+  <iframe id="outer" name="checkout" src="/frame" title="outer"></iframe>
 </body>
 </html>`),
   '/child': constant(`<!doctype html>

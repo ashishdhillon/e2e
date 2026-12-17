@@ -179,6 +179,45 @@ describe('context device members', () => {
       expect(h.fake.methods().filter((method) => method === 'capture.screenshot')).toHaveLength(screenshotsBeforeRotation);
     });
 
+    it('returns a fractional iOS viewport in points as the device reports it, unrounded', async () => {
+      const h = harness();
+      // An iPad app window resized in Stage Manager can measure a fraction of a point.
+      h.fake.respond('capture.snapshot', () => ({ ...SETTINGS_SNAPSHOT, viewport: { width: 507.5, height: 694.5 } }));
+      await openHandle(h);
+
+      expect(await screenFor(h).viewport()).toEqual({ width: 507.5, height: 694.5 });
+    });
+
+    it('returns the Android viewport in whole dp', async () => {
+      const h = harness({ platform: 'android' });
+      h.fake.respond('capture.snapshot', () => ({
+        nodes: [{ ref: 'e1', index: 0, depth: 0, type: 'android.widget.FrameLayout', rect: { x: 0, y: 0, width: 1080 / 2.625, height: 2400 / 2.625 } }],
+        viewport: { width: 1080 / 2.625, height: 2400 / 2.625 },
+        coordinates: { unit: 'dp' as const, pixelDensity: 2.625 },
+      }));
+      await openHandle(h);
+
+      expect(await screenFor(h).viewport()).toEqual({ width: 411, height: 914 });
+    });
+
+    it('adopts a rotated Android window that leaves out a system bar, which the whole-display screenshot does not match', async () => {
+      const h = harness({ platform: 'android' });
+      const window = (width: number, height: number) => ({
+        nodes: [{ ref: 'e1', index: 0, depth: 0, type: 'android.widget.FrameLayout', rect: { x: 0, y: 0, width, height } }],
+        viewport: { width, height },
+        coordinates: { unit: 'dp' as const, pixelDensity: 2.625 },
+      });
+      h.fake.respond('capture.snapshot', () => window(411, 890));
+      // Under dp the screenshot reports the whole display, the navigation bar included.
+      h.fake.respond('capture.screenshot', () => ({ logicalWidth: 411, logicalHeight: 914 }));
+      await openHandle(h);
+      const screen = screenFor(h);
+      expect(await screen.viewport()).toEqual({ width: 411, height: 890 });
+      h.fake.respond('capture.snapshot', () => window(914, 387));
+
+      expect(await screen.viewport()).toEqual({ width: 914, height: 387 });
+    });
+
     it.each([
       { logicalWidth: 390, logicalHeight: 844, width: 1170, height: 2532, pixelDensity: 3 },
       { width: 1170, height: 2532, pixelDensity: 3 },

@@ -299,6 +299,16 @@ describe('run_code recorder', () => {
     expect(sources(recorder.outcomes)).toEqual(['await services["my-mail"].createInbox();', 'await page.use(services["my-mail"].regions["eu-west"]);']);
   });
 
+  it('spells a key named __proto__ as a computed key, so the drafted object still has it as its own', async () => {
+    const recorder = recording();
+    const page = recorder.wrap({ use: (_value: object) => Promise.resolve() }, 'page');
+    await page.use(Object.fromEntries([['__proto__', 'first']]));
+    const [source] = sources(recorder.outcomes);
+    expect(source).toBe("await page.use({ ['__proto__']: 'first' });");
+    const drafted = new Function(`return ${source!.slice('await page.use('.length, -');'.length)};`)() as object;
+    expect(Object.hasOwn(drafted, '__proto__')).toBe(true);
+  });
+
   it("writes a credential's username by its name", async () => {
     const recorder = new Recorder((text) => text, () => 1, (text) => (text === 'ada@example.com' ? "credentials.user('admin').username" : undefined));
     await recorder.wrap(fakeScreen(), 'screen', true).getByRole('textbox').fill('ada@example.com');
@@ -350,6 +360,23 @@ describe('run_code recorder', () => {
     expect([held(1), String(held), held.length]).toEqual([2, '(value) => value + 1', 1]);
     expect(recorder.textOf(wrapped)).toBe('feed');
     expect(recorder.textOf(feed)).toBeUndefined();
+  });
+
+  it('keeps a call chained with then or catch sequential in the draft', async () => {
+    const recorder = recording();
+    const request = recorder.wrap({
+      get: () => Promise.resolve(),
+      post: () => Promise.resolve(),
+      fail: () => Promise.reject(new Error('offline')),
+    }, 'request');
+    await request.get().then(() => request.post());
+    await request.fail().catch(() => request.post());
+    expect(sources(recorder.outcomes)).toEqual([
+      'await request.get();',
+      'await request.post();',
+      'failed: await request.fail();',
+      'await request.post();',
+    ]);
   });
 
   it('writes lines in the order the code made them, and says which ran alongside another', async () => {

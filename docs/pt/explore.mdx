@@ -281,13 +281,15 @@ e só o relata como bug quando o teste falha.
   de tokens, o custo e a duração.
 - Não altere dados em um site compartilhado ou de produção.
 
-O agente faz o resto da configuração, como as contas pré-carregadas e o
-login, a partir da skill.
+O agente cuida do resto da configuração (como as contas pré-carregadas e o
+login) usando a skill `e2e` e o arquivo `node_modules/e2e/docs/explore.mdx`,
+que vem no pacote.
 
 ### Instale a skill
 
-O agente de código roda o bug bash a partir da [skill `e2e`](/coding-agents),
-que o `e2e init` instala. Para instalá-la sem o `init`:
+Instale a [skill `e2e`](/coding-agents) para que o agente de código siga o
+fluxo do bug bash (o `e2e init` a instala automaticamente). Para instalá-la sem
+o `init`:
 
 <CodeGroup>
 ```bash npm
@@ -342,8 +344,6 @@ tem a captura de tela e o vídeo do explorador quando a engine os grava.
 O vídeo não é mascarado. Se o explorador digitou uma senha, confira o vídeo
 antes de compartilhá-lo.
 </Warning>
-
-Para ler o procedimento completo, rode `npx e2e guide bug-bash`.
 
 ### Testes de reprodução
 

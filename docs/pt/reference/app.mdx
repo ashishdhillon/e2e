@@ -1,286 +1,330 @@
 ---
 title: app
-description: "Referência da API da fixture app, em todas as plataformas, que abre, reinicia e redefine o app em teste e faz capturas de tela e gravações."
+description: "Referência da API da fixture app no e2e: abra, feche e reinicie o app em teste."
 "og:image": "https://e2e.com/docs/images/og/reference/app.png?v=0b63e99aab"
 "twitter:image": "https://e2e.com/docs/images/og/reference/app.png?v=0b63e99aab"
 ---
 
-A fixture `app` abre, reinicia e redefine o app em teste, e faz capturas de
-tela e gravações. Ela está disponível em todo alvo. Um método que a engine não consegue
-realizar falha com `UNSUPPORTED_CAPABILITY`.
+A fixture `app` é o app em teste no [`context`](/reference/context) do teste:
+as abas de um navegador na web, o app fixado em um dispositivo, no Electron ou
+no desktop. Nada o abre por conta própria: um teste chama `app.open()`, ou
+`screen.navigate()`, antes de ler uma tela ou agir sobre ela. `app.logs` e
+`app.errors` coletam a saída do console e os erros não capturados de todas as
+telas do app.
+Para uma única aba ou janela, use
+[`screen.logs` e `screen.errors`](/reference/context#screen-logs-and-screen-errors).
 
-Em uma engine com abas ou janelas, `open`, `back` e `screenshot` agem sobre
-a [primeira tela](/reference/context#which-screen-a-call-goes-to), a que
-`screen` lê, seja qual for a aba ou a janela ativa.
-
-```ts title="tests/billing.e2e.ts"
+```ts title="tests/settings.e2e.ts"
 import { expect, test } from 'e2e';
 
-test('billing page', async ({ app, screen }) => {
-  await app.open('/settings/billing');
-  await expect(screen.getByRole('heading', { name: 'Billing' })).toBeVisible();
-  await app.screenshot('billing');
+test('settings open', async ({ app, screen }) => {
+  await app.open();
+  await screen.getByRole('link', 'Settings').tap();
+  await expect(screen.getByRole('heading', 'Settings')).toBeVisible();
 });
 ```
+
+A fixture `app` e `context.app` são o mesmo objeto.
+Veja [Migração a partir da 0.26](#migration) para os métodos removidos.
 
 ## Referência
 
 | Membro | Retorna |
 | --- | --- |
-| [`baseUrl`](#baseurl) | `string \| undefined` |
 | [`open`](#open) | `Promise<void>` |
-| [`restart`](#restart) | `Promise<void>` |
-| [`clearState`](#clearstate) | `Promise<void>` |
-| [`back`](#back) | `Promise<void>` |
-| [`screenshot`](#screenshot) | `Promise<string>` |
-| [`startRecording`](#startrecording) | `Promise<void>` |
-| [`stopRecording`](#stoprecording) | `Promise<[RecordedVideo, ...RecordedVideo[]]>` |
-
-`open`, `restart` e `clearState` são limitados por `timeout`. Os outros
-são limitados por `actionTimeout`. Os dois vêm da
-[configuração](/reference/config): o padrão de `timeout` é 120000 ms e o de
-`actionTimeout` é 30000 ms. O tempo limite restante do teste limita os dois. Os
-métodos de `app` não aceitam uma opção de tempo limite por chamada.
-
-### `baseUrl`
-
-A URL base resolvida do app do alvo.
-
-```ts
-const health = await fetch(`${app.baseUrl}/api/health`);
-```
-
-- O valor não termina em barra, então `${app.baseUrl}/path` fica com uma única
-  barra na junção.
-- Quando `app.url` declara a porta `0`, `baseUrl` traz a porta que a execução
-  atribuiu.
-- Em um alvo que não declara `app.url`, o valor é `undefined`. Com `test`
-  de `@e2e-dev/web`, o tipo é `string`: um alvo `web()` sempre declara
-  `app.url`.
+| [`close`](#close) | `Promise<void>` |
+| [`logs`](#logs) | `LogStream<LogEntry>` |
+| [`errors`](#errors) | `LogStream<AppError>` |
+| [os membros da engine](#engine-members) | os da engine |
 
 ### `open`
 
-Abre o app: a URL declarada, um caminho relativo a ela ou qualquer URL
-`http(s)` absoluta.
+Abre o app. Na web, a primeira chamada abre `app.url`. Chamá-lo de novo ativa
+a primeira aba e mantém a URL atual dela. Para ir à página inicial, chame
+`screen.navigate('/')`.
+
+No mobile, [`app.open({ app })`](/reference/mobile#open) abre outro app
+instalado só naquela chamada. Um `app.open()` simples traz o app fixado para a
+frente.
+No Electron e no desktop, ele retorna sem mudar o foco se o app já estiver
+rodando.
 
 ```ts
-await app.open(); // the target's app.url
-await app.open('/settings/billing'); // a path relative to app.url
-await app.open('https://example.com/login'); // any http(s) URL
-```
-
-Em um alvo de dispositivo, que não tem URL, `open()` inicia o app fixado do zero.
-Um caminho abre como um link no app quando o alvo declara
-[`app.linkBase`](/reference/config#linkbase), e resulta em `APP_URL_REQUIRED`
-sem essa chave. Um link absoluto em `http:`, `https:` ou no próprio esquema da
-base de link abre como foi passado; abra qualquer outro link com
-[`context.openLink`](/reference/mobile#openlink).
-
-| Lança | Quando |
-| --- | --- |
-| `APP_URL_REQUIRED` | Um caminho, em um alvo que não declara `app.url` (ou, em um dispositivo, não declara `app.linkBase`). |
-| `POLICY_DENIED` | Uma URL cujo esquema não é `http:` nem `https:`. `about:blank` é permitida. Em um alvo cujo [`app.url` é um arquivo](/reference/config#a-file-as-the-app), uma URL `file:` fora do diretório desse arquivo, ou que indique um diretório. Em um dispositivo, um link em qualquer esquema que não seja `http:`, `https:` nem o esquema de `app.linkBase`. |
-| `APP_UNREACHABLE` | Não foi possível alcançar a URL do app. |
-| `ACTION_FAILED` | A operação falhou ou excedeu o tempo limite. |
-| `UNSUPPORTED_CAPABILITY` | Não há `session.open` em um alvo com URL, ou não há `session.restart` em um alvo sem URL. Em um dispositivo sem `app.bundleId`, também quando o build do alvo ainda não foi instalado ([mobile](/reference/mobile#the-app-under-test)). |
-
-### `restart`
-
-Recria o contexto de execução e mantém o estado persistido. Depois, reabre
-o app na URL base quando o alvo declara uma.
-
-```ts
-await app.restart();
-```
-
-| Lança | Quando |
-| --- | --- |
-| `ACTION_FAILED`, `ENGINE_FAILURE` | A operação ou a engine falhou. |
-| `UNSUPPORTED_CAPABILITY` | Não há `session.restart`, ou, em um dispositivo sem `app.bundleId`, o build ainda não foi instalado. |
-
-### `clearState`
-
-Limpa o estado persistido do cliente e recria o contexto de execução. Depois,
-reabre o app na URL base quando o alvo declara uma.
-
-```ts
-test.beforeEach(async ({ app }) => {
-  await app.clearState();
-});
-```
-
-| Lança | Quando |
-| --- | --- |
-| `ACTION_FAILED`, `ENGINE_FAILURE` | A operação ou a engine falhou. |
-| `UNSUPPORTED_CAPABILITY` | Não há `session.reset`, ou, em um dispositivo sem `app.bundleId`, o build ainda não foi instalado. |
-
-<Warning>
-`clearState` dentro de um grupo serial destrói o estado compartilhado de que o
-grupo depende. Em vez disso, use-o no `beforeEach` de um grupo comum.
-</Warning>
-
-### `back`
-
-Volta uma vez.
-
-```ts
-await app.back();
-```
-
-| Lança | Quando |
-| --- | --- |
-| `APP_NOT_OPEN` | `app.open()` ainda não rodou, ou a engine informou um estado inválido. |
-| `ACTION_FAILED` | A operação falhou ou excedeu o tempo limite, ou a aba ou janela não tem página para a qual voltar. |
-| `UNSUPPORTED_CAPABILITY` | Não há `session.back`. |
-
-### `screenshot`
-
-Faz uma captura de tela de evidência, com dados sensíveis ocultados, e retorna
-o caminho do arquivo: do viewport, da página inteira ou de uma parte de um dos
-dois.
-
-```ts
-const shot = await app.screenshot('after-checkout');
-const page = await app.screenshot('receipt', { fullPage: true });
-const header = await app.screenshot({ clip: { x: 0, y: 0, width: 1280, height: 80 } });
+await app.open();
+await app.open({ restart: true }); // start the running app fresh, data kept
+await app.open({ timeout: 60_000 }); // default: the config's timeout
 ```
 
 | Opção | Tipo | Padrão |
 | --- | --- | --- |
-| `fullPage` | `boolean` | `false` |
-| `clip` | `{ x, y, width, height }` | - |
+| `restart` | `boolean` | `false` |
+| `timeout` | `number` | o [`timeout`](/reference/config#timeout) da configuração |
 
-- `fullPage` captura a página rolável inteira. A opção precisa de uma engine
-  que consiga capturar além do viewport: as engines web e Electron conseguem,
-  as engines mobile e desktop não.
-- `clip` mantém um retângulo em pixels CSS, medido a partir do canto superior
-  esquerdo do viewport, ou da página com `fullPage`. A parte fora da captura
-  de tela fica de fora. Um recorte do viewport não precisa de flag: o e2e o
-  recorta da captura de tela da engine na densidade da própria captura, em
-  qualquer engine que observa e salva capturas de tela em PNG.
-
-- O arquivo é um artefato da tentativa em `screenshots/`. O caminho retornado é
-  absoluto. O relatório registra o caminho relativo à raiz dos artefatos.
-- O resumo do reporter `list` lista até 10 arquivos em uma linha `Screenshots`
-  e depois conta o restante. A linha também traz os arquivos de
-  [`locator.screenshot`](/reference/screen#screenshot).
-- `label` dá nome ao passo e entra no nome do arquivo.
-- Uma captura de tela feita enquanto a página navega registra o documento
-  exibido no momento.
+- `restart: true` começa do zero com os mesmos dados. Na web, substitui todas
+  as abas por uma só em `app.url`, no mesmo contexto de navegador. As outras
+  engines encerram o app e o iniciam de novo.
+- As engines aceitam opções próprias além dessas: o mobile,
+  [`launchArguments` e `permissions`](/reference/mobile#app); o Electron,
+  [`launchArguments`, `env` e `cwd`](/reference/electron#app). Elas se aplicam
+  a uma inicialização, então passá-las com o app rodando e sem `restart: true`
+  resulta em `INVALID_ARGUMENT`.
+- Para abrir um caminho na web, ou um link em um dispositivo, chame
+  [`screen.navigate()`](/reference/screen#screen-navigate) em vez disso. Esse
+  método também abre o app.
 
 | Lança | Quando |
 | --- | --- |
-| `INVALID_ARGUMENT` | Uma opção desconhecida, um `clip` que não é um retângulo de tamanho positivo, ou um `clip` sem nada dentro do viewport ou da página. |
-| `UNSUPPORTED_CAPABILITY` | A engine não faz capturas de tela, `fullPage` em uma engine que não consegue capturar além do viewport, `clip` em uma engine sem `observe` ou cuja captura de tela não é PNG, ou, no Electron, uma página inteira com mais de 16.384 pixels de imagem em um dos lados (recorte a captura). |
-| `POLICY_DENIED` | No iOS e no Android, um campo seguro na tela não informa os limites (a área) a mascarar. |
-| `ENGINE_FAILURE` | A captura falhou. |
+| `INVALID_ARGUMENT` | Um caminho, uma opção desconhecida, ou opções de inicialização com o app rodando e sem `restart: true`. |
+| `APP_URL_REQUIRED` | Em um navegador, não há `app.url` para abrir. |
+| `APP_UNREACHABLE` | Em um navegador, nada respondeu em `app.url`. |
+| `ACTION_FAILED`, `ENGINE_FAILURE` | A operação ou a engine falhou. |
+| `UNSUPPORTED_CAPABILITY` | Em um dispositivo sem `app.bundleId`, o build ainda não foi instalado ([mobile](/reference/mobile#the-app-under-test)). |
 
-<Note>
-A captura de tela mascara só os campos seguros, inclusive depois do
-preenchimento de um `Secret`. Um segredo que o app mostra em qualquer outro
-lugar aparece na imagem. Veja
-[capturas de tela após o preenchimento de um segredo](/reference/security#screenshots-after-a-secret-fill).
-</Note>
+### `close`
 
-### `startRecording`
-
-Começa a gravar a tela, até `stopRecording`.
+Fecha o app e mantém o contexto. O próximo `app.open()` o inicia do zero.
 
 ```ts
-test('the dialog slides in', { video: 'off' }, async ({ app, screen }) => {
-  await app.open();
-  await app.startRecording({ name: 'dialog' });
-  await screen.getByRole('button', 'Open').tap();
-  await expect(screen.getByRole('dialog')).toBeVisible();
-  const [video] = await app.stopRecording();
+await app.close();
+await app.open(); // a fresh start, storage kept
+```
+
+| Engine | `close()` |
+| --- | --- |
+| `web()` | Fecha todas as abas. Cookies, armazenamento, rotas, handlers de diálogo e scripts de inicialização permanecem. `screen.navigate()` reabre a mesma `screen`. |
+| `mobile()` | Finaliza o app fixado, mesmo que outro app esteja na frente. Os dados do app fixado permanecem. |
+| `electron()` | Encerra o app. O `userDataDir` dele permanece. |
+| `desktop()` | Encerra o app. |
+
+- Aceita `{ timeout }`.
+- Fechar um app que não está aberto não faz nada.
+- Depois disso, leituras e ações da tela falham com `APP_NOT_OPEN` até o app
+  abrir de novo. Na web, `screen.isClosed()` é `true`.
+
+| Lança | Quando |
+| --- | --- |
+| `ACTION_FAILED`, `ENGINE_FAILURE` | A operação ou a engine falhou. |
+| `UNSUPPORTED_CAPABILITY` | A engine não consegue fechar o app ou, no desktop, o app é uma cópia à qual a sessão se conectou. |
+
+### `logs`
+
+Coleta a saída do console do app durante a tentativa, em todas as abas ou
+janelas, da mais antiga para a mais recente.
+
+```ts
+await screen.navigate('/checkout');
+const afterOpen = app.logs.watch();
+
+await screen.getByRole('button', 'Place order').tap();
+await expect(screen.getByText('Order placed')).toBeVisible();
+
+const errors = (await afterOpen.snapshot()).filter((entry) => entry.level === 'error');
+expect(errors).toEqual([]);
+```
+
+Um `LogStream<T>` tem três métodos:
+
+- `snapshot()` retorna um novo array com todas as entradas do fluxo até o
+  momento, da mais antiga para a mais recente. Cada chamada registra um passo
+  `app.logs.snapshot`.
+- `watch()` retorna um novo fluxo que coleta só as entradas que chegam depois
+  da chamada.
+- `subscribe(listener, { signal }?)` chama `listener` com cada entrada do
+  fluxo, da mais antiga para a mais recente, e depois com cada nova entrada
+  assim que ela chega. A inscrição termina quando você chama a função
+  retornada, quando `signal` é abortado ou quando a tentativa termina. As
+  entradas existentes chegam logo depois que `subscribe()` retorna, então o
+  listener pode chamar a função retornada já na primeira entrada. Todo listener
+  recebe as entradas na ordem em que o fluxo as guarda, mesmo quando um
+  listener escreve no log. Chame `watch().subscribe(...)` para receber só as
+  entradas novas. O e2e ignora o erro que `listener` lança ou com que a
+  promise dele é rejeitada, então um listener que falha não bloqueia as
+  próximas entradas nem faz a tentativa falhar.
+
+```ts
+const warnings: string[] = [];
+const stop = app.logs.subscribe((entry) => {
+  if (entry.level === 'warning') warnings.push(entry.text);
 });
+
+await screen.getByRole('button', 'Sync').tap();
+await expect(screen.getByText('Synced')).toBeVisible();
+stop();
+expect(warnings).toEqual([]);
 ```
 
-- Uma gravação por vez. Defina `video: 'off'` no teste: iniciar uma gravação
-  falha enquanto o [vídeo](/reference/config#video) do teste grava. Isso
-  inclui `--video`, `retain-on-failure` e as novas tentativas que
-  `on-first-retry` grava.
-- `name` é o radical do nome do arquivo, `recording` por padrão.
-- Uma gravação ainda em andamento quando o teste termina é encerrada e mantida.
-- Como o vídeo do teste, uma gravação não mascara nada.
+Comportamento:
 
-| Lança | Quando |
-| --- | --- |
-| `UNSUPPORTED_CAPABILITY` | O vídeo do teste está gravando, ou a engine não grava vídeo. |
-| `INVALID_ARGUMENT` | Outra gravação está em andamento. |
+- Coleta entradas de todas as abas e janelas do contexto atual, incluindo as
+  fechadas, ao longo de navegações, `app.open({ restart: true })`,
+  `app.close()` e `context.storage.clear()`. Para uma única aba ou janela, use
+  [`screen.logs`](/reference/context#screen-logs-and-screen-errors).
+- Antes de `app.open()`, `snapshot()` retorna `[]` em vez de lançar
+  `APP_NOT_OPEN`.
+- Mantém até 500 entradas `error` e `warning` e 500 entradas `info` e `debug`.
+  Acima de cada limite, descarta a entrada mais antiga daquele grupo, para que
+  uma saída verbosa nunca elimine um erro.
+- `at` é o timestamp ISO 8601 de quando o e2e recebeu a entrada. `location`
+  guarda a `url` de origem (uma URL, um caminho de arquivo ou um nome de
+  runtime como `node:...`) e os números de `line` e `column`, a partir de 1,
+  quando disponíveis.
+- O e2e oculta os segredos da tentativa em `text` e `location.url` na chegada,
+  em cada chamada de `snapshot()` e antes de passar uma entrada a um listener
+  de `subscribe()`, o que abrange os segredos que o teste conhece mais tarde.
+- O e2e corta na chegada, depois da primeira ocultação, qualquer `text` ou
+  `location.url` com mais de 65.536 caracteres, de modo que o valor termine em
+  `…[cut: <n> more characters]` e tenha no máximo 65.536 caracteres.
+  Segredos conhecidos mais tarde só são encontrados se aparecerem inteiros
+  antes do corte.
+- Cada tentativa, nova tentativa, membro de um grupo serial e contexto aberto
+  pela [fixture `launch`](/reference/context#launch) começa com um fluxo vazio.
+- As entradas chegam de forma assíncrona. Espere a mudança esperada na UI, ou
+  use [`expect.poll`](/reference/expect#polling-a-value), antes de chamar
+  `snapshot()`.
+- Veja [Logs do console e erros](/reference/web#console-logs-and-errors) para o
+  comportamento específico dos navegadores. No Electron, `app.logs` também
+  inclui a saída do console do processo principal com o prefixo `[main] `, e
+  `app.errors` inclui as quedas do renderer. Veja
+  [Logs do console e erros no Electron](/reference/electron#console-logs-and-errors).
 
-### `stopRecording`
+### `errors`
 
-Encerra a gravação e retorna os vídeos, na ordem de reprodução.
+Coleta os erros não capturados e as rejeições de promise não tratadas do app
+durante a tentativa, em todas as abas ou janelas, do mais antigo para o mais
+recente.
 
 ```ts
-const [video] = await app.stopRecording();
-if ('path' in video) console.log(video.path);
+await screen.navigate('/checkout');
+await screen.getByRole('button', 'Place order').tap();
+await expect(screen.getByText('Order placed')).toBeVisible();
+expect(await app.errors.snapshot()).toEqual([]);
 ```
 
-- Um vídeo é um arquivo (`path`, absoluto) na pasta `recordings/` da tentativa,
-  com o nome `001-<name>.<ext>`, ou uma `url` quando um navegador ou
-  dispositivo hospedado mantém a gravação.
-- Há um único vídeo. Já o screencast da web gera um por página exibida:
-  um novo começa quando a aba ativa muda ou a página é substituída
-  (`app.restart()`, `app.clearState()`).
-- Cada vídeo tem `startedAt`, um timestamp ISO de quando começou a ser
-  gravado. Um vídeo `url` é uma URL `http(s)` com um `mediaType`:
-  `video/mp4`, ou `text/html` para uma página de player.
-- No trace, o passo traz um link para cada vídeo.
+- Tem o mesmo comportamento de `snapshot()`, `watch()` e `subscribe()`, a mesma
+  ocultação de segredos e o mesmo início vazio a cada tentativa que
+  [`logs`](#logs).
+- Mantém até 500 erros e descarta o mais antigo acima desse limite.
+- O e2e oculta os segredos em `name`, `message` e `stack`, e corta cada campo
+  em 65.536 caracteres da mesma forma que o `text` de uma entrada de log. Sem
+  valor, `name` ou `stack` fica `''` por padrão.
+- Erros não capturados não fazem um teste falhar por si só. Faça uma asserção
+  de que `await app.errors.snapshot()` está vazio se quiser que o teste falhe
+  por causa deles.
+
+`logs` e `errors` lançam:
 
 | Lança | Quando |
 | --- | --- |
-| `INVALID_ARGUMENT` | Nenhuma gravação está em andamento. |
-| `ENGINE_FAILURE` | A engine não gerou nenhum vídeo. |
+| `UNSUPPORTED_CAPABILITY` | A engine do alvo não suporta `app.logs` ou `app.errors` (como `@e2e-dev/mobile` e `@e2e-dev/desktop`). |
+| `INVALID_ARGUMENT` | Você passa um argumento para `snapshot()` ou `watch()`, ou passa para `subscribe()` um listener que não é uma função, uma opção desconhecida ou um `signal` que não é um `AbortSignal`. |
+
+<a id="baseurl" />
+
+### Membros da engine
+
+O que a engine do alvo adiciona a `app`:
+
+| Engine | Membros | Referência |
+| --- | --- | --- |
+| `web()` | `baseUrl` | [web](/reference/web#app) |
+| `mobile()` | `install`, `uninstall`, `isInstalled` | [mobile](/reference/mobile#app) |
+| `electron()` | `userDataDir`, `evaluate`, `menu` | [Electron](/reference/electron#app) |
+
+`app.baseUrl` é o `app.url` do alvo com a porta da execução e sem barra no
+final, para requisições feitas fora do navegador:
+
+```ts
+const health = await request.get(`${app.baseUrl}/api/health`);
+```
+
+## Quando o app não está aberto
+
+Toda leitura e toda ação da tela, em toda engine, falham na hora com
+`APP_NOT_OPEN` antes do primeiro `app.open()` ou `screen.navigate()` e depois
+de `app.close()`.
+`context.storage.clear()` e `context.storage.set()` fecham um app que está
+rodando e o deixam fechado, então chame `app.open()` depois deles.
+
+```ts
+await context.storage.clear();
+await app.open();
+```
+
+<a id="restart" />
+<a id="clearstate" />
+<a id="back" />
+<a id="screenshot" />
+<a id="startrecording" />
+<a id="stoprecording" />
+
+<a id="deprecated-members" />
+
+## Migração
+
+No `e2e` 0.27.0, `app.open()` recebe opções. Passar um caminho em tempo de
+execução lança `INVALID_ARGUMENT`. O Electron e o desktop rejeitam
+`screen.navigate()` com `UNSUPPORTED_CAPABILITY`. O desktop também rejeita
+`screen.back()`.
+
+Em um navegador, `screen` permanece na primeira aba. Para outra aba, chame
+`navigate()` ou `back()` na tela retornada por `context.waitForScreen()` ou
+`context.newScreen()`, ou escolha uma de `context.screens()`.
+
+| Removido de `App` | Substituto |
+| --- | --- |
+| `app.open(path)` (a aba ativa em um navegador) | [`screen.navigate(path)`](/reference/screen#screen-navigate) na web e no mobile. |
+| `app.restart()` | `app.open({ restart: true })` |
+| `app.clearState()` | [`context.storage.clear()`](/reference/context#storage), depois `app.open()` |
+| `app.back()` (a aba ativa em um navegador) | [`screen.back()`](/reference/screen#screen-back) na web, no Electron e no mobile. |
+| `app.screenshot()` | [`screen.screenshot()`](/reference/screen#screen-screenshot) |
+| `app.startRecording()` | [`screen.startRecording()`](/reference/screen#screen-startrecording) |
+| `app.stopRecording()` | [`screen.stopRecording()`](/reference/screen#screen-stoprecording) |
+| `app.baseUrl` | Só em `WebApp`. Importe `test` de `@e2e-dev/web` ou use `createTest(config)`. |
 
 ## Tipos
 
 ```ts
-export interface App {
-  readonly baseUrl: string | undefined;
-  open(path?: string): Promise<void>;
-  restart(): Promise<void>;
-  clearState(): Promise<void>;
-  back(): Promise<void>;
-  screenshot(label?: string, options?: AppScreenshotOptions): Promise<string>;
-  screenshot(options: AppScreenshotOptions): Promise<string>;
-  startRecording(options?: RecordingOptions): Promise<void>;
-  stopRecording(): Promise<readonly [RecordedVideo, ...RecordedVideo[]]>;
+export interface AppOpenOptions {
+  readonly restart?: boolean;
+  readonly timeout?: number;
 }
 
-export interface ScreenshotClip {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
+export interface App<OpenOptions extends AppOpenOptions = AppOpenOptions> {
+  open(options?: OpenOptions): Promise<void>;
+  close(options?: ActionOptions): Promise<void>;
+  readonly logs: LogStream<LogEntry>;
+  readonly errors: LogStream<AppError>;
 }
 
-export interface AppScreenshotOptions {
-  fullPage?: boolean;
-  clip?: ScreenshotClip;
-}
+export type LogLevel = 'error' | 'warning' | 'info' | 'debug';
 
-export interface RecordingOptions {
-  readonly name?: string;
-}
-
-export type RecordedVideo = RecordedVideoFile | RecordedVideoLink;
-
-export interface RecordedVideoFile {
-  readonly path: string;
-  readonly startedAt: string;
-}
-
-export interface RecordedVideoLink {
+export interface LogLocation {
   readonly url: string;
-  readonly mediaType: string;
-  readonly startedAt: string;
+  readonly line?: number;
+  readonly column?: number;
+}
+
+export interface LogEntry {
+  readonly at: string;
+  readonly level: LogLevel;
+  readonly text: string;
+  readonly location?: LogLocation;
+}
+
+export interface AppError {
+  readonly at: string;
+  readonly name: string;
+  readonly message: string;
+  readonly stack: string;
+}
+
+export interface LogStream<T> {
+  snapshot(): Promise<readonly T[]>;
+  watch(): LogStream<T>;
+  subscribe(listener: (entry: T) => void, options?: { readonly signal?: AbortSignal }): () => void;
 }
 ```
 
-## Relacionados
-
-As operações exclusivas do navegador ficam na fixture
-[`browser`](/reference/web), e as operações de dispositivo, em
-[`device`](/reference/mobile).
+Os pacotes das engines exportam `WebApp`, `MobileApp`, `ElectronApp` e
+`DesktopApp`. Os de mobile e Electron também exportam `MobileAppOpenOptions` e
+`ElectronAppOpenOptions`.

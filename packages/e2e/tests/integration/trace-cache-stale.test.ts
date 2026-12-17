@@ -87,4 +87,79 @@ describe('cached action on a stale node', () => {
       project.cleanup();
     }
   }, 60_000);
+
+  // The drag case retries through the drop target's lookup, which the stale source's relocation never checks.
+  it.each(['tap', 'drag', 'drag with reused destination id'])('keeps a placeholder the recording did not capture on retry for %s', async (action) => {
+    const project = createProject({ 'tests/move.e2e.ts': SUITE });
+    const field: ScriptedNode = { id: 'original', role: 'textbox', name: 'Address' };
+    const status: ScriptedNode = { id: 'status', role: 'status', name: 'Result', text: 'Ready' };
+    const attempts: string[] = [];
+    const calls: string[][] = [];
+    const replacementId = action === 'drag with reused destination id' ? 'original' : 'replacement';
+    let replacementPlaceholder: string | undefined;
+    const fake = createFakeEngine({
+      actions: ['tap', 'dragTo'],
+      scene: () => [{ id: 'card', role: 'button', name: 'Card' }, field, status],
+      perform(ref, operation) {
+        attempts.push(operation.kind === 'dragTo' ? operation.target.id : ref.id);
+        if (replacementPlaceholder !== undefined && attempts.length === 1) {
+          field.id = replacementId;
+          field.attributes = { placeholder: replacementPlaceholder };
+          throw new EngineError('NODE_STALE', 'remounted', { retryable: true });
+        }
+        status.text = 'Moved';
+      },
+    });
+    const executor: StepExecutor = {
+      name: 'move',
+      async runStep(context) {
+        calls.push([...attempts]);
+        if (replacementPlaceholder === undefined) {
+          await context.observe();
+          if (action === 'tap') await context.actions.tap({ id: field.id });
+          else await context.actions.drag({ id: 'card' }, { id: field.id });
+        } else {
+          status.text = 'Moved';
+        }
+        return { status: 'passed', summary: 'moved' };
+      },
+    };
+    const config = {
+      targets: [{ name: 'fake', engine: fake.engine, app: FAKE_APP }],
+      agents: { default: { executor } },
+      cache: 'read-write' as const,
+    };
+    const act = async (strictCache: boolean) => {
+      const outcome = await runExisting(project, { config, runOptions: { strictCache } });
+      return resultByTitle(outcome, 'move').attempts[0]!.steps.find((entry) => entry.api === 'agent.act')!;
+    };
+    const replay = async (placeholder: string, strictCache: boolean) => {
+      replacementPlaceholder = placeholder;
+      field.id = 'original';
+      field.attributes = { placeholder: 'Billing address' };
+      status.text = 'Ready';
+      attempts.length = 0;
+      calls.length = 0;
+      return act(strictCache);
+    };
+    try {
+      // Recorded before the app gave the field a placeholder.
+      expect((await act(false)).cache?.write).toBe('saved');
+      expect((await replay('Billing address', true)).cache?.mode).toBe('self-finalized');
+      expect(attempts).toEqual(['original', replacementId]);
+      expect(calls).toEqual([]);
+
+      const step = await replay('Shipping address', true);
+      expect(attempts).toEqual(['original']);
+      expect(step.error?.code).toBe('REPLAY_STALE');
+      expect(calls).toEqual([]);
+
+      const normal = await replay('Shipping address', false);
+      expect(attempts).toEqual(['original']);
+      expect(calls).toEqual([['original']]);
+      expect(normal.cache).toMatchObject({ mode: 'missed', replayedActions: 0 });
+    } finally {
+      project.cleanup();
+    }
+  }, 60_000);
 });

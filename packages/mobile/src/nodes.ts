@@ -663,7 +663,9 @@ function isSystemBar(node: RawNode, screen: ViewportSize | undefined, displayOnl
   const inEdgeBand = y + height <= band || y >= screen.height - band;
   if (inEdgeBand && width < screen.width * STATUS_ICON_MAX_WIDTH_SHARE && displayOnly()) return true;
   if (height >= screen.height * SYSTEM_BAR_MAX_SHARE || width < screen.width * SYSTEM_BAR_MIN_WIDTH_SHARE) return false;
-  return y <= 0 || y + height >= screen.height;
+  // After agent-device's dp conversion, an edge-to-edge bar can end a
+  // floating-point rounding error short of the screen height.
+  return y <= 0 || y + height >= screen.height - 1e-6;
 }
 
 /**

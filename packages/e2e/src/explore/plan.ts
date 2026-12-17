@@ -1,11 +1,12 @@
 /**
  * The planner: between exploration steps, one structured model call decides
- * the next charter or finishes the run. It runs as an `agent.extract` step,
- * so it reads the current screen and the ledger of prior steps the same way
- * every judgment does, under the same budgets and repair loop.
+ * the next charter or finishes the run. It shares the observation, budgets
+ * and repair loop of `agent.extract`, but the model answers with a plan
+ * directly. A future step cannot be read off the screen.
  */
 
 import { z } from 'zod';
+import { EXPLORE_PLAN } from '@e2e-dev/core/lib/agent/protocol';
 import type { ReportExploreStep } from '../report/build.ts';
 import type { Agent } from '@e2e-dev/core/lib/types';
 import { MAX_TITLE_CHARS, type ExploreState } from './state.ts';
@@ -109,7 +110,8 @@ export interface PlanRequest {
 /** Asks the model for the next charter or the closing assessment. */
 export async function planNext(agent: Agent, state: ExploreState, request: PlanRequest): Promise<PlanDecision> {
   const schema = request.change?.skippable === true ? SKIPPABLE_PLAN_SCHEMA : PLAN_SCHEMA;
-  return repairPlan(await agent.extract(planInstruction(state, request), { schema, timeout: request.timeoutMs }));
+  const options = { schema, timeout: request.timeoutMs, [EXPLORE_PLAN]: true };
+  return repairPlan(await agent.extract(planInstruction(state, request), options));
 }
 
 /**

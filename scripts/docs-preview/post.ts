@@ -12,7 +12,7 @@
  * comment and posts nothing.
  */
 
-import { graphql, setMarkerComment } from '../review-label/github.ts';
+import { graphql, setMarkerComment } from '../github/client.ts';
 import { formatComment, MARKER, type ChangedFile, type Preview } from './comment.ts';
 
 const { PR_NUMBER, PR_SHA: sha, PREVIEW_URL: url, REQUESTED_SHA: requested, GITHUB_SERVER_URL, GITHUB_REPOSITORY, GITHUB_RUN_ID } = process.env;

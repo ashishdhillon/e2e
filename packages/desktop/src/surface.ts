@@ -36,7 +36,7 @@ import {
   type SemanticNode,
   type ViewportPoint,
 } from '@e2e-dev/core/engine';
-import { abortError, call, DriverFailure, loadNativeDriver, translate, type ActOptions, type DesktopDriver, type Envelope, type PointerTarget, type PressOptions, type RawWindow, type Reopened, type RunningCopy } from './driver.ts';
+import { abortError, call, DriverFailure, loadNativeDriver, translate, type ActOptions, type DesktopDriver, type DriverCall, type Envelope, type PointerTarget, type PressOptions, type RawWindow, type Reopened, type RunningCopy } from './driver.ts';
 import { toCombo } from './keys.ts';
 import { checkAppPath, inheritedEnv, sleep, sweepStateDirectories } from './launch-ownership.ts';
 import { desktopApp, launchArgumentList, type DesktopApp } from './app.ts';
@@ -442,15 +442,7 @@ export class DesktopSurface {
     const app = this.appProcess.appName ?? 'the app';
     let reopened: Reopened;
     try {
-      const inputId = this.requireDriver().inputId();
-      reopened = await this.input((driver, timeoutMs) => driver.reopen(copy.pid, copy.started ?? null, inputId, timeoutMs), {
-        label: `reopen ${app}`,
-        input: true,
-        signal: operation.signal,
-        timeoutMs: operation.timeoutMs,
-        // A cut-off reopen whose `open` has not run yet sends the app nothing.
-        onCutOff: () => this.driver?.cancelInput(inputId),
-      });
+      reopened = await this.input(`reopen ${app}`, operation, (driver, inputId, timeoutMs) => driver.reopen(copy.pid, copy.started ?? null, inputId, timeoutMs));
     } catch (cause) {
       if (!(cause instanceof DriverFailure)) throw cause;
       // A call that ended after `open` ran may have delivered the event, so the line never claims it did not.
@@ -513,14 +505,7 @@ export class DesktopSurface {
   async closeWindow(id: string, operation: EngineCall): Promise<void> {
     const { pid } = this.appProcess;
     if (pid === undefined) return;
-    const inputId = this.requireDriver().inputId();
-    await this.input((driver, timeoutMs) => driver.closeWindow(pid, id, inputId, timeoutMs), {
-      label: 'close window',
-      input: true,
-      signal: operation.signal,
-      timeoutMs: operation.timeoutMs,
-      onCutOff: () => this.driver?.cancelInput(inputId),
-    }).catch((cause: unknown) => {
+    await this.input('close window', operation, (driver, inputId, timeoutMs) => driver.closeWindow(pid, id, inputId, timeoutMs)).catch((cause: unknown) => {
       // Already closed: the driver found no such window, and pressed nothing. One accessibility cannot read is still open.
       if (cause instanceof DriverFailure && cause.notDelivered && cause.code === 'WINDOW_NOT_FOUND' && cause.details.kind === undefined) return;
       // The app is open and the window is there: it has no close button, or accessibility cannot reach it.
@@ -718,10 +703,7 @@ export class DesktopSurface {
       // A mask needs only what is drawn, and an item out of view is not.
       const offscreen = offscreenItems && !forMask;
       try {
-        const raw = await this.read(
-          (driver, timeoutMs) => driver.snapshot({ pid, windowId: window.id, maxDepth: this.options.maxDepth, interactive, offscreenItems: offscreen, timeoutMs }),
-          { label: 'snapshot', input: false, signal: operation.signal, timeoutMs: operation.timeoutMs },
-        );
+        const raw = await this.read('snapshot', operation, (driver, timeoutMs) => driver.snapshot({ pid, windowId: window.id, maxDepth: this.options.maxDepth, interactive, offscreenItems: offscreen, timeoutMs }));
         if (forMask) {
           let scratch = 0;
           return { ...read, failures, screen: projectSnapshot(raw, () => `mask${(scratch += 1)}`) };
@@ -744,9 +726,9 @@ export class DesktopSurface {
     // Dock icon: one with a Dock icon has a window coming, and its status items alone must not pass for its screen.
     const alone = screen === undefined && candidates.length === 0 && (!windows.some((window) => window.system === true) || !this.inDock());
     if (windowId === undefined && !forMask && (screen !== undefined || alone)) {
-      const reading = { label: 'status items', input: false as const, signal: operation.signal, timeoutMs: operation.timeoutMs };
-      const raw = await this.read((driver, timeoutMs) => driver.statusItems({ pid, maxDepth: this.options.maxDepth, interactive, offscreenItems, timeoutMs }), reading).catch((cause: unknown) => {
-        const error = translate(cause, reading.label, false);
+      const label = 'status items';
+      const raw = await this.read(label, operation, (driver, timeoutMs) => driver.statusItems({ pid, maxDepth: this.options.maxDepth, interactive, offscreenItems, timeoutMs })).catch((cause: unknown) => {
+        const error = translate(cause, label, false);
         throw screen === undefined && error instanceof EngineError && error.code === 'NODE_STALE' ? new EngineError('NODE_STALE', error.message, { retryable: true, cause: STATUS_ITEMS_UNREAD }) : error;
       });
       // An app that shows none any more has none of their identities left to keep.
@@ -794,7 +776,7 @@ export class DesktopSurface {
       return [];
     }
     try {
-      const windows = await this.read((driver) => driver.listWindows(pid), { label: 'list windows', input: false, signal: operation.signal, timeoutMs: operation.timeoutMs });
+      const windows = await this.read('list windows', operation, (driver) => driver.listWindows(pid));
       const own = windows.filter((window) => window.pid === undefined || window.pid === pid);
       this.openWindows.see(own);
       return own;
@@ -929,14 +911,7 @@ export class DesktopSurface {
 
   /** Brings a window of the app forward, and the app with it. Finding the window can wait on the app: a call given up on must not bring it forward later, over what the user or the next step is doing. */
   private async raise(pid: number, window: string, operation: EngineCall): Promise<void> {
-    const focusId = this.requireDriver().inputId();
-    await this.input((driver, timeoutMs) => driver.focusWindow(pid, window, focusId, timeoutMs), {
-      label: 'focus window',
-      input: true,
-      signal: operation.signal,
-      timeoutMs: operation.timeoutMs,
-      onCutOff: () => this.driver?.cancelInput(focusId),
-    }).catch((cause: unknown) => Promise.reject(translate(cause, 'focus window', true)));
+    await this.input('focus window', operation, (driver, inputId, timeoutMs) => driver.focusWindow(pid, window, inputId, timeoutMs)).catch((cause: unknown) => Promise.reject(translate(cause, 'focus window', true)));
   }
 
   /**
@@ -1059,7 +1034,7 @@ export class DesktopSurface {
         const combo = toCombo(action.key, this.platform);
         const window = binding.windowId;
         if (window === undefined) throw notActionable(`node ${binding.id} belongs to a status item, in no window, and a key goes through a window; fill() sets a field's text there`);
-        await this.read((driver) => driver.checkCombo(combo), { label: 'press', input: false, signal: operation.signal, timeoutMs: operation.timeoutMs }).catch((cause: unknown) => Promise.reject(translate(cause, 'press', false)));
+        await this.read('press', operation, (driver) => driver.checkCombo(combo)).catch((cause: unknown) => Promise.reject(translate(cause, 'press', false)));
         // With `physicalInput` the key goes through the real keyboard to the window in front: the control's window comes forward
         // first, so a control in a window a test made active while another held the keyboard can take focus. The checks
         // below still run before the key.
@@ -1138,15 +1113,7 @@ export class DesktopSurface {
   /** One action on a node's ref, a failure left as the driver reported it so a caller can tell what was sent. */
   private async tryRef(action: string, binding: NodeBinding, operation: EngineCall, extra: Pick<ActOptions, 'value' | 'direction' | 'pages' | 'physical'> = {}): Promise<unknown> {
     const ref = this.refOf(binding, action);
-    // Input still to send once the call is given up is never sent: the app may be another's by then, or the step over.
-    const inputId = this.requireDriver().inputId();
-    return await this.input((driver, timeoutMs) => driver.act({ ref, action, inputId, timeoutMs, ...extra }), {
-      label: action,
-      input: true,
-      signal: operation.signal,
-      timeoutMs: operation.timeoutMs,
-      onCutOff: () => this.driver?.cancelInput(inputId),
-    });
+    return await this.input(action, operation, (driver, inputId, timeoutMs) => driver.act({ ref, action, inputId, timeoutMs, ...extra }));
   }
 
   /**
@@ -1267,8 +1234,6 @@ export class DesktopSurface {
     }
     // Unrounded: the driver takes fractional points, and rounding could carry a point past the window's edge.
     const kind = action.kind;
-    // As for `tryRef`: pointer input still unsent once the call is given up is never sent.
-    const inputId = this.requireDriver().inputId();
     // The driver checks the window again after the move, before the click: a sheet or window that opens meanwhile would take it.
     const takes = {
       pid,
@@ -1277,13 +1242,7 @@ export class DesktopSurface {
       ...((sheetNow === undefined || sheetNow === UNKNOWN_SHEET ? {} : { sheetId: sheetNow }) satisfies Partial<PointerTarget>),
       ...((content ? { content } : {}) satisfies Partial<PointerTarget>),
     };
-    await this.input((driver, timeoutMs) => driver.pointer(focused.x + point.x, focused.y + point.y, kind, inputId, timeoutMs, takes), {
-      label: kind,
-      input: true,
-      signal: operation.signal,
-      timeoutMs: operation.timeoutMs,
-      onCutOff: () => this.driver?.cancelInput(inputId),
-    }).catch((cause: unknown) => Promise.reject(translate(cause, kind, true)));
+    await this.input(kind, operation, (driver, inputId, timeoutMs) => driver.pointer(focused.x + point.x, focused.y + point.y, kind, inputId, timeoutMs, takes)).catch((cause: unknown) => Promise.reject(translate(cause, kind, true)));
     await this.settle(operation);
   }
 
@@ -1393,8 +1352,6 @@ export class DesktopSurface {
     const pid = this.appProcess.pid;
     if (pid === undefined) throw invalidState('the app is not running; open it with app.open()');
     const physical = this.options.physicalInput;
-    // As for `tryRef`: a key still unsent once the call is given up is never sent.
-    const inputId = this.requireDriver().inputId();
     // The handle the call began under closed during its reads: its key, and a Paste of its text, must not reach the
     // app the next handle uses, nor a Copy fill that handle's buffer.
     if (this.handle !== owner) throw invalidState(`${label}: the context that asked for the key closed before the key went to the driver; nothing was sent`);
@@ -1405,13 +1362,7 @@ export class DesktopSurface {
         ...(this.clipboardHolder === undefined ? {} : { clipboardHolder: this.clipboardHolder }),
         ...(paste === undefined ? {} : { paste }),
       } satisfies Partial<PressOptions>;
-      const pressed = await this.input((driver, timeoutMs) => driver.press({ pid, windowId: window, combo, physical, backgroundEdits: true, inputId, timeoutMs, ...optional }), {
-        label,
-        input: true,
-        signal: operation.signal,
-        timeoutMs: operation.timeoutMs,
-        onCutOff: () => this.driver?.cancelInput(inputId),
-      });
+      const pressed = await this.input(label, operation, (driver, inputId, timeoutMs) => driver.press({ pid, windowId: window, combo, physical, backgroundEdits: true, inputId, timeoutMs, ...optional }));
       if (pressed.copied !== undefined && this.handle === owner) this.copied = pressed.copied;
     } catch (cause) {
       if (cause instanceof DriverFailure && cause.notDelivered && cause.details.cause === 'exact_window_focus_unconfirmed') {
@@ -1475,7 +1426,7 @@ export class DesktopSurface {
     const directory = await mkdtemp(path.join(this.appProcess.home ?? tmpdir(), 'shot-'));
     try {
       const file = path.join(directory, 'window.png');
-      const shot = await this.read((driver, timeoutMs) => driver.screenshot({ windowId, path: file, timeoutMs }), { label: 'screenshot', input: false, signal: operation.signal, timeoutMs: operation.timeoutMs }).catch((cause: unknown) =>
+      const shot = await this.read('screenshot', operation, (driver, timeoutMs) => driver.screenshot({ windowId, path: file, timeoutMs })).catch((cause: unknown) =>
         Promise.reject(translate(cause, 'screenshot', false)),
       );
       // The snapshot and the capture are two calls: read the window again, and withhold the image if a secure field moved, came, or went between them.
@@ -1520,16 +1471,23 @@ export class DesktopSurface {
   }
 
   /** A driver call that reads: refused once the budget is spent, its failure left untranslated for the caller. */
-  private read<T>(start: (driver: DesktopDriver, timeoutMs: number) => Promise<Envelope<T>>, options: { label: string; input: false; signal: AbortSignal; timeoutMs: number }): Promise<T> {
-    return this.driverCall(start, options);
+  private read<T>(label: string, operation: Pick<EngineCall, 'signal' | 'timeoutMs'>, start: (driver: DesktopDriver, timeoutMs: number) => Promise<Envelope<T>>): Promise<T> {
+    return this.driverCall(start, { label, input: false, signal: operation.signal, timeoutMs: operation.timeoutMs });
   }
 
-  /** A driver call that sends input: refused once the budget is spent, its failure left untranslated for the caller. */
-  private input<T>(start: (driver: DesktopDriver, timeoutMs: number) => Promise<Envelope<T>>, options: { label: string; input: true; signal: AbortSignal; timeoutMs: number; onCutOff?: () => void }): Promise<T> {
-    return this.driverCall(start, options);
+  /** Cancels input the driver has yet to send when the call ends early. The caller translates any failure. */
+  private input<T>(label: string, operation: EngineCall, start: (driver: DesktopDriver, inputId: number, timeoutMs: number) => Promise<Envelope<T>>): Promise<T> {
+    const inputId = this.requireDriver().inputId();
+    return this.driverCall((driver, timeoutMs) => start(driver, inputId, timeoutMs), {
+      label,
+      input: true,
+      signal: operation.signal,
+      timeoutMs: operation.timeoutMs,
+      onCutOff: () => this.driver?.cancelInput(inputId),
+    });
   }
 
-  private async driverCall<T>(start: (driver: DesktopDriver, timeoutMs: number) => Promise<Envelope<T>>, options: { label: string; input: boolean; signal: AbortSignal; timeoutMs: number; onCutOff?: () => void }): Promise<T> {
+  private async driverCall<T>(start: (driver: DesktopDriver, timeoutMs: number) => Promise<Envelope<T>>, options: DriverCall): Promise<T> {
     const driver = this.requireDriver();
     // Nothing is sent once the operation's budget is spent: a later step of an action never starts past the deadline.
     if (options.timeoutMs <= 0) throw new EngineError('OPERATION_TIMEOUT', `${options.label}: the operation's budget ran out before it was sent`, { retryable: false, cause: NOT_SENT });

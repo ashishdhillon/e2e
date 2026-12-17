@@ -9,9 +9,9 @@ keywords: [iOS, Android]
 `@e2e-dev/mobile` é a engine para simuladores iOS, emuladores Android e
 aparelhos conectados, controlados pelo
 [agent-device](https://github.com/callstack/agent-device). Ela adiciona métodos
-de dispositivo a `context`, como `context.setLocale()` e
-`context.installApp()`. `agent`, `app`, `screen` e `expect` funcionam como em
-qualquer lugar; esta página cobre o que é específico de um alvo de dispositivo.
+de dispositivo a `context`, como `context.setLocale()`, e instalações a `app`,
+como `app.install()`. `agent`, `screen` e `expect` funcionam como em qualquer
+lugar; esta página cobre o que é específico de um alvo de dispositivo.
 
 ```ts title="e2e.config.ts"
 import type { E2EConfig } from 'e2e';
@@ -133,24 +133,22 @@ mobile({ platform: 'ios', device: ['iPhone 17', 'iPhone 17 Pro'] });
   worker `n` controla a `n`-ésima entrada, então `workers` igual ou acima do
   tamanho do pool roda os arquivos do alvo em todos os dispositivos ao mesmo
   tempo.
-- Sem `device`, o pool é todo dispositivo inicializado da plataforma em
-  [`prepare`](#boot-and-prepare) que nenhuma outra sessão do agent-device
+- Sem `device`, o pool é todo dispositivo inicializado da plataforma no
+  [provisionamento](#boot-and-prepare) que nenhuma outra sessão do agent-device
   detém, até o número de slots da execução. Um iPhone ou iPad pareado e
   alcançável (por USB ou pela rede) conta como inicializado. Se outras sessões
-  detêm todos os inicializados, `prepare` falha.
+  detêm todos os inicializados, o provisionamento falha.
 - Sem nenhum inicializado, o agent-device faz o boot de um desligado: no iOS,
   um iPhone antes de um iPad, e um iPad antes de uma Apple TV; no Android, um
   celular ou tablet antes de uma TV; depois, o sistema operacional mais novo;
   por fim, a ordem dos nomes. Um emulador Android parado não informa a versão
   do sistema operacional, então o nome decide.
 - Um `DeviceProvider` reserva dispositivos hospedados em vez disso, um por slot
-  de worker em `prepare`, e mantém cada reserva até o fim da execução. Se
-  `prepare` falhar no meio do caminho, ele fecha as sessões que aqueceu e
-  libera todas as reservas em até 30 segundos. O erro nomeia cada reserva que
-  não conseguiu liberar e cada sessão cujo fechamento não terminou; uma sessão
-  cujo fechamento foi recusado só é nomeada quando `DeviceProvider.release()`
-  também falhou.
-- `context.closeApp()` encerra a sessão do agent-device, então outra sessão pode
+  de worker no provisionamento, e mantém cada reserva até o fim da execução. Um
+  cliente aberto em outro alvo reserva o próprio dispositivo até o descarte. Se
+  o provisionamento falhar no meio do caminho, ele fecha as sessões aquecidas e
+  libera as reservas obtidas.
+- `app.close()` encerra a sessão do agent-device, então outra sessão pode
   ficar com o dispositivo.
 - Dois workers nunca controlam o mesmo dispositivo, desde que cada entrada de
   `device` nomeie um dispositivo diferente.
@@ -163,6 +161,23 @@ mobile({ platform: 'ios', device: ['iPhone 17', 'iPhone 17 Pro'] });
   um dispositivo nomeado nem a reserva de um provedor.
 - [Dispositivos hospedados](/mobile#hosted-devices) traz o contrato
   `DeviceProvider` e um provedor de exemplo.
+
+A [fixture `launch`](/reference/context#launch) pode selecionar outro
+dispositivo local pelo nome, pelo UDID do simulador ou pelo serial do Android.
+A substituição prevalece sobre `--device` só para esse cliente.
+
+```ts
+const buyer = await launch({ name: 'buyer', overrides: { device: 'iPhone 17 Pro' } });
+await buyer.app.open();
+```
+
+Sem uma substituição, um segundo cliente no mesmo alvo usa outro dispositivo
+livre do pool configurado ou dos dispositivos inicializados. Ele mantém os
+dados de app desse dispositivo. Os dispositivos reservados para outros workers
+continuam indisponíveis em todos os alvos, mesmo enquanto um worker reinicia.
+Cada abertura de cliente verifica quais dispositivos os clientes dedicados
+ainda detêm. Abrir um cliente no mesmo alvo sem nenhum dispositivo livre, ou em
+um pool de dispositivos reservados de um provedor, falha com `UNSUPPORTED_CAPABILITY`.
 
 #### `session`
 
@@ -179,24 +194,21 @@ mobile({ platform: 'ios', session: 'checkout' }); // default: e2e
   (`e2e-h<host>-p<pid>-<run id>-t<target>-<n>` por padrão), em que `<host>`
   é um hash curto do hostname da máquina e `<target>` um hash curto do nome
   do alvo, então dois alvos mobile em uma execução nunca compartilham uma
-  sessão. Um contexto criado com [`context.create()`](/reference/context#create)
-  ao lado roda sob a sessão do worker com `-ctx-<id>` acrescentado, e pertence
-  ao próprio pid do worker.
-- Cada execução e cada host de `launch()` tem um id de execução próprio, então
-  nunca compartilham uma sessão, mesmo quando `session` está definido. Se um
+  sessão. Um cliente adicional no mesmo alvo usa o nome da sessão do worker com
+  `-ctx-<id>` acrescentado, e essa sessão pertence ao próprio pid do worker.
+- Cada execução e cada host avulso de `launch()` tem um id de execução próprio,
+  então nunca compartilham uma sessão, mesmo quando `session` está definido. Se um
   processo for encerrado à força e deixar uma sessão aberta, a próxima
   execução na mesma máquina fecha as sessões exatamente nesse formato cujo pid
   dono não existe mais. Uma sessão que outra máquina nomeou em um daemon
   compartilhado fica intocada.
-- Com o prefixo padrão de `session`, a limpeza de `e2e run` e `host.close()`
-  falham com `ENGINE_FAILURE` se o daemon local recusar fechar uma sessão
+- Com o prefixo padrão de `session`, a limpeza de `e2e run` e o descarte de um
+  host avulso falham com `ENGINE_FAILURE` se o daemon local recusar fechar uma sessão
   preparada ou se o fechamento estourar o tempo limite. O erro nomeia cada
   sessão cujo fechamento o daemon não confirmou. Rode
   `npx agent-device close --session <name>` para liberar o dispositivo dela. Com
   um prefixo personalizado ou um dispositivo reservado, uma limpeza bem-sucedida
   registra no log o nome de cada sessão cujo fechamento estourou o tempo limite.
-  Na 0.13.1, se uma sessão aquecida com o prefixo padrão ficasse aberta,
-  `host.close()` falhava e `e2e run` ignorava a sessão aberta.
 
 #### `snapshot`
 
@@ -227,7 +239,7 @@ mobile({ platform: 'ios', settle: 300 }); // default: 150
   de o agente observar de novo. `false` pula a espera.
 - Aumente o valor para dispositivos lentos ou apps que se estabilizam em
   etapas, ou reduza para `0` para manter só a primeira nova observação.
-- Os passos de um teste não esperam a estabilização, exceto `context.back()`:
+- Os passos de um teste não esperam a estabilização, exceto `screen.back()`:
   `expect` verifica o resultado deles, e [`transition`](#transition) cobre um
   controle que ainda está chegando.
 
@@ -257,7 +269,7 @@ Se o controle mudar durante a espera, a ação volta a encontrá-lo dentro do
 próprio tempo limite antes de agir.
 
 `back`, `home`, `pressRemote`, `pressButton`, `shake`, `lock`, `unlock`, `alert`,
-`dismissKeyboard`, `keyboard.type`, `keyboard.press`, `setOrientation` e `fold` em [`device`](#device) mudam a tela, então contam como ações para
+`setOrientation` e `fold` em [`context`](#device), e os métodos de `screen.keyboard` (`type`, `press` e `dismiss`) mudam a tela, então contam como ações para
 esse orçamento, como um toque. Um controle que chega com a tela que eles
 revelam aguarda o fim do orçamento antes que a próxima ação chegue a ele.
 
@@ -300,34 +312,34 @@ export default {
 ```
 
 - Um alvo de dispositivo precisa de `app.bundleId` ou `app.appPath`.
-- `app.open()` inicia o app do alvo do zero. Uma tentativa não inicia nada
-  por conta própria, então um teste começa onde o anterior deixou o app.
-- `app.open(path)` abre o caminho como um link no app quando o alvo declara
-  [`app.linkBase`](/reference/config#linkbase), e aceita como estão uma URL
-  web ou um link no próprio esquema do link base. Sem essa chave, `app.open`
-  aceita só uma URL web, e qualquer outro link passa por
-  [`context.openLink`](#openlink).
+- Nada inicia o app por conta própria: um teste chama antes
+  [`app.open()`](#open) ou [`screen.navigate(url)`](#navigate). Até lá, uma
+  leitura da tela falha com `APP_NOT_OPEN`.
+- [`screen.navigate(url)`](#navigate) abre um caminho como um link no app
+  quando o alvo declara [`app.linkBase`](/reference/config#linkbase), e um link
+  web ou um deep link como está. Ele inicia o app antes quando este teste ainda
+  não o iniciou.
 - `app.appPath` é o build contra o qual a suíte roda. A engine não instala
-  nada por conta própria: [`context.installApp()`](#installapp) instala esse
+  nada por conta própria: [`app.install()`](#install) instala esse
   build onde a suíte indicar. Um provedor de dispositivos instala o build no
   dispositivo que reserva.
-- Sem `bundleId`, o bundle id ou pacote instalado passa a ser o app que
-  `app.open()` inicia.
+- Sem `bundleId`, o bundle id ou pacote instalado passa a ser o app que o
+  teste inicia.
 - Declare uma `identity` quando o caminho do build muda a cada execução (com
   uma versão nele), para que as gravações sobrevivam à mudança de nome.
 
 | Lança | Quando |
 | --- | --- |
-| `INVALID_CONFIG` | Ao carregar a configuração: nenhum `app.bundleId` e nenhum `app.appPath`; um `app.url` (ainda não suportado); um link em `bundleId` (um teste abre um link com `context.openLink`); um nome de permissão desconhecido; um argumento de inicialização da Apple como `AppleLocale`, ou um item de lista que `am start` não consegue transportar, em um objeto em um alvo Android. |
-| `UNSUPPORTED_CAPABILITY` | `app.open()`, `app.restart()` ou `app.clearState()` antes de instalar um build em um alvo sem `app.bundleId`. Em um iPhone físico, `app.clearState()` e as inicializações que definem permissões falham antes de verificar se o app está instalado. |
-| `TEST_SETUP_FAILED` | `app.open()`, `app.restart()` ou `app.clearState()` quando o dispositivo informa que o app fixado não está instalado. Isso inclui um bundle id com pontos que não está instalado, em uma nova inicialização sem permissões em um iPhone físico, e em um simulador iOS ao limpar o estado ou definir permissões. |
-| `ENGINE_FAILURE` | Em um simulador iOS, `app.open()` e `app.restart()` iniciam um bundle id com pontos sem verificar a instalação quando não há permissões a definir. A inicialização falha se o app não estiver instalado. |
+| `INVALID_CONFIG` | Ao carregar a configuração: nenhum `app.bundleId` e nenhum `app.appPath`; um `app.url` (ainda não suportado); um link em `bundleId` (um teste abre um link com `screen.navigate`); um nome de permissão desconhecido; um argumento de inicialização da Apple como `AppleLocale`, ou um item de lista que `am start` não consegue transportar, em um objeto em um alvo Android. |
+| `UNSUPPORTED_CAPABILITY` | `app.open()` (inclusive com `restart: true`) ou `context.storage.clear()` antes de instalar um build em um alvo sem `app.bundleId`. Em um iPhone físico, `context.storage.clear()` e as inicializações que definem permissões falham antes de verificar se o app está instalado. |
+| `TEST_SETUP_FAILED` | `app.open()` (inclusive com `restart: true`) ou `context.storage.clear()` quando o dispositivo informa que o app fixado não está instalado. Isso inclui um bundle id com pontos que não está instalado, em uma reinicialização sem permissões em um iPhone físico, e em um simulador iOS ao limpar o estado ou definir permissões. |
+| `ENGINE_FAILURE` | Em um simulador iOS, `app.open()` pode iniciar um bundle id com pontos sem verificar a instalação quando não há permissões a definir. A inicialização falha se o app não estiver instalado. |
 
 #### Argumentos de inicialização e permissões
 
 `app.launchArguments` e `app.permissions` acompanham toda nova inicialização
-do app fixado: `app.open()`, `app.restart()` e `app.clearState()`, que
-redefine as permissões junto com os dados.
+do app fixado: `app.open()` e a inicialização que `screen.navigate()` faz.
+`context.storage.clear()` redefine as permissões junto com os dados.
 
 ```ts title="e2e.config.ts"
 export default {
@@ -391,28 +403,30 @@ export default {
   - Em um simulador iOS: cada serviço de privacidade que o runtime consegue
     definir, com a localização em `always`. O simulador recusa as
     notificações, então aceite esse prompt com `context.alert('accept')`.
-- [`context.openApp(app, { relaunch: true, launchArguments, permissions })`](#openapp)
-  faz o mesmo para uma única inicialização de qualquer app.
+- [`app.open({ launchArguments, permissions })`](#open) substitui os dois em uma
+  única inicialização.
 
 | Lança | Quando |
 | --- | --- |
 | `INVALID_CONFIG` | Em `app.permissions`: um nome de permissão fora de `DevicePermission` (nomeando a mais próxima quando é um provável erro de digitação), ou um estado diferente de `grant`, `deny` ou `reset`. Falha antes de qualquer comando no dispositivo. |
-| `INVALID_ARGUMENT` | O mesmo, em `context.openApp`. |
+| `INVALID_ARGUMENT` | O mesmo, em `app.open`. |
 
 #### Boot e preparação
 
-Os dispositivos fazem o boot em `prepare`, uma vez por execução e antes de a
-contagem de tempo da execução começar, então um boot a frio na CI nunca conta
-para o `launchTimeout`.
+Para cada alvo agendado, a etapa `prepare` do runner chama o
+[hook `provision()`](/reference/engine#provision) da engine para fazer o boot
+dos dispositivos antes de a contagem de tempo da execução começar. Um boot a
+frio na CI não conta para o `launchTimeout`. Um cliente aberto em outro alvo
+provisiona o próprio dispositivo durante o teste, dentro do prazo do teste.
 
-- No iOS, `prepare` inicia o runner de automação em cada dispositivo.
-- `prepare` não abre o app e o primeiro `app.open()` o inicia. Antes desse
-  primeiro `app.open()`, uma leitura da tela falha com `APP_NOT_OPEN` no iOS e
-  lê o que estiver na tela no Android.
+- No iOS, `provision()` inicia o runner de automação em cada dispositivo.
+- Chame `app.open()` no teste para iniciar o app. Uma leitura da tela antes
+  disso falha com `APP_NOT_OPEN`.
 - Em um dispositivo reutilizado, o vídeo automático pode mostrar o app
-  anterior em primeiro plano até `app.open()` rodar.
+  anterior em primeiro plano até o app abrir.
 - Um dispositivo que não consegue fazer o boot, ou um runner ocupado, travado
-  ou que estourou o próprio watchdog, encerra a execução em `prepare`.
+  ou que estourou o próprio watchdog, encerra a execução durante o
+  provisionamento inicial.
 - Um runner que não inicia por outro motivo é registrado no log e fica para a
   primeira tentativa.
 
@@ -437,25 +451,403 @@ próxima tentativa espera que eles terminem.
 
 | Membro do contrato | Em um dispositivo |
 | --- | --- |
-| `observe` | A árvore de acessibilidade com retângulos. Os tipos de elemento são mapeados para papéis conforme a lista em [Papéis](#roles); um `Switch` ou `CheckBox`, e um `RadioButton` do Android, carregam o estado `checked` que o dispositivo informa, e um `SecureTextField` ou um campo Android marcado como `password` é um `textbox` seguro. Um campo iOS mantém um valor igual ao seu rótulo (um campo sem rótulo é nomeado pelo seu texto); o eco que o Android faz do rótulo de uma text view como valor dela é descartado. O accessibility identifier (iOS) ou o resource id (Android) é o `testId` do nó. Um nó Android é nomeado pela content description que o app definiu (o `accessibilityLabel` do React Native), ou pelo seu texto, e o `text` do nó é o que ele mostra, então uma text view com rótulo ou um campo preenchido responde a `getByLabel` pelo rótulo e a `getByText` pelo texto. Os nós também carregam os atributos `label`, `resource-id`, `class` e, no Android, `content-desc` (veja [`getAttribute`](/reference/screen#getattribute)). A dica de um campo é o atributo `placeholder` dele, esteja visível ou não. O Compose Multiplatform não informa placeholder no iOS: um campo vazio acrescenta ao rótulo o texto que desenha (`Name, Ada Lovelace`) sobre um único filho `StaticText`, então esse texto é o `placeholder` do campo e o filho fica de fora. Um campo vazio não tem valor: um campo iOS cujo valor é igual ao placeholder (sem espaços nas extremidades) é lido como vazio, inclusive quando o texto foi digitado para ser exatamente igual ao placeholder. No Android, `rect` e todo ponto estão em pixels físicos da tela; a densidade de tela ainda não é aplicada. A barra de status e a barra de navegação do Android ficam de fora; o painel de notificações, os diálogos do sistema e uma notificação heads-up ou outro popup recuado das laterais permanecem. Pixels sob demanda, com os limites de todo nó seguro pintados de preto. |
-| `perform` | `tap`, `doubleTap`, `multiTap`, `longPress`, `fill`, `clear`, `hover`, `check`, `uncheck`, `press` (`Enter`, `Space`, `Backspace` ou um caractere), `swipe`, `scrollTo`, `dragTo` e `focus` em campos editáveis. `scrollTo` arrasta o nó, ou a tela na raiz, até o conteúdo deixar de mudar. Um `swipe` em um nó roda dentro da caixa do nó cortada acima do teclado virtual, como `scrollTo` faz, e falha com `ACTION_FAILED` antes de qualquer envio quando o teclado cobre o nó inteiro ou está aberto com limites desconhecidos. Um toque em um `switch` ou `checkbox` cai no controle mais interno. `check` e `uncheck` precisam de um estado `checked`. Switches informam um estado nas duas plataformas, assim como um `CheckBox` nativo do Android; um checkbox ou radio do React Native só informa um quando o app define `accessibilityState.checked`. Um controle sem estado é `UNSUPPORTED_CAPABILITY`, então toque nele em vez disso. `doubleTap` são dois toques com 284 a 285 ms de intervalo no iOS. Um detector com janela de 300 ms ou menos pode ler o par como dois toques simples. `multiTap` são `count` toques na mesma cadência de `doubleTap`, então a mesma ressalva sobre janelas curtas vale; um `count` acima de 200 é `UNSUPPORTED_CAPABILITY` antes de qualquer toque. A cerca de 285 ms por toque no iOS, 200 toques levam cerca de um minuto, mais que o tempo limite padrão de ação de 30 s, então passe um `timeout` maior para um `count` grande. `longPress` segura por um segundo, a menos que o teste passe `duration`. `blur`, `selectOption`, `setInputFiles`, `scrollIntoView` e `secondaryTap` não são declarados, nem `actions.modifiers`, então `tap`, `doubleTap` ou `multiTap` com `modifiers` é `UNSUPPORTED_CAPABILITY`. |
-| `performAt` | `tap`, `doubleTap`, `longPress` e `swipeTo` em um ponto da tela sem nó, então `screen.tapAt`, `screen.doubleTapAt`, `tap({ position })`, `screen.swipe({ from, to })` e o `tap_at` do agente alcançam um controle que a árvore não lista, e o `swipe_at` do agente roda entre dois pontos sem nó. No iOS, enquanto o teclado virtual está aberto, um `screen.swipe({ from, to })` sem `duration` precisa ficar acima dele e, quando não fica, falha com `ACTION_FAILED` antes de qualquer envio. Com `duration`, o trajeto sai como foi dado, atravessando o teclado, como precisa um teste da dispensa interativa do teclado. Sem `hover`, `secondaryTap` ou `dragTo` em um ponto, então `hover_at` precisa de um controle listado. |
+| `observe` | A árvore de acessibilidade com limites. Os tipos de elemento são mapeados para [Papéis](#roles); os accessibility identifiers do iOS e os resource ids do Android são mapeados para `testId`, e os nós expõem `label`, `placeholder`, `resource-id`, `class` e, no Android, `content-desc` por meio de [`getAttribute`](/reference/screen#getattribute). No Android, as coordenadas são pixels físicos. As capturas de tela mascaram os campos seguros. |
+| `perform` | `tap`, `doubleTap`, `multiTap` (até `count: 200`), `longPress` (1 s por padrão), `fill`, `clear`, `hover`, `check`, `uncheck` (exige um estado `checked` informado; sem ele, `UNSUPPORTED_CAPABILITY`), `press` (`Enter`, `Space`, `Backspace` ou um caractere), `swipe`, `scrollTo`, `dragTo` e `focus` em campos editáveis. Não suportados: `blur`, `selectOption`, `setInputFiles`, `scrollIntoView`, `secondaryTap` e `modifiers` de teclas. |
+| `performAt` | `tap`, `doubleTap`, `longPress` e `swipeTo` em coordenadas da tela (`screen.tapAt`, `screen.doubleTapAt`, `tap({ position })`, `screen.swipe({ from, to })`). Sem `hover`, `secondaryTap` ou `dragTo` em um ponto sem nó. |
 | `keyboard` | `type` e `press` no campo em foco, que são o `type` e o `press` do agente sem alvo e o fallback de `type_at` e `press_at`, e `dismiss`, o `dismiss_keyboard` do agente. |
-| `locate` | Toda consulta de `screen`. Consultas por texto e por rótulo respondem com a correspondência mais interna. No Android, uma consulta por test id, seja uma string ou uma RegExp, também corresponde a um resource id sem o prefixo `<package>:id/`, para qualquer pacote menos o `android` do framework, quando nada na tela corresponde ao id completo. `context.locator('id=…')` é o seletor do agent-device e recebe o id completo. |
+| `locate` | Toda consulta de `screen`. Consultas por texto e por rótulo respondem com a correspondência mais interna. No Android, uma consulta por test id, seja uma string ou uma RegExp, também corresponde a um resource id sem o prefixo `<package>:id/`, para qualquer pacote menos o `android` do framework, quando nada na tela corresponde ao id completo. `screen.locator('id=…')` é o seletor do agent-device e recebe o id completo. |
 | `validate` | Exige `app.bundleId` ou `app.appPath` e recusa `app.url` por enquanto, com uma nota sobre como alcançar esta máquina a partir do dispositivo da plataforma. |
-| `navigate`, `back`, `restart`, `reset` | `navigate` abre um link no app fixado, por trás de `app.open(path)` e da ferramenta `navigate` do agente: um caminho juntado a `app.linkBase`, ou um link em `http:`, `https:` ou no próprio esquema do link base. `app.open()` sem caminho é atendido com `restart`, a nova inicialização do app fixado, e `context.openLink(url)` abre qualquer deep link ou link web. |
+| `navigate`, `back`, `openApp`, `closeApp`, `reset` | `navigate` abre um link no app fixado. `openApp` inicia o app ou o traz para o primeiro plano. Com `{ restart: true }`, inicia um processo novo. `closeApp` encerra o app e mantém o armazenamento dele. `reset` limpa o armazenamento. |
 | `artifacts` | Capturas de tela com dados ocultados em `screenshots/NNN-<label>.png`; uma captura de tela que não pode ter os dados ocultados falha em vez de ser salva. Vídeo, quando o [modo de vídeo](/reference/config#video) da tentativa grava, como `video/video.mp4`, ou a gravação do próprio provedor de dispositivos. |
 | `location` | `<bundle id> / <screen title>`, a âncora do cache de replay. O título é o da barra de navegação no iOS e o da toolbar no Android. |
 | `storage` | Não declarado. `test.setup` e `session:` não estão disponíveis. |
 
+### App
+
+Use `app.open()` e `app.close()` para iniciar e encerrar o app fixado.
+Gerencie builds com `app.install()`, `app.uninstall()` e `app.isInstalled()`.
+
+| Membro | Retorna |
+| --- | --- |
+| [`open`](#open) | `Promise<void>` |
+| [`close`](#close) | `Promise<void>` |
+| [`install`](#install) | `Promise<InstalledApp>` |
+| [`uninstall`](#uninstall) | `Promise<boolean>` |
+| [`isInstalled`](#isinstalled) | `Promise<boolean>` |
+
+<a id="openapp" />
+
+#### `open`
+
+```ts
+open(options?: MobileAppOpenOptions): Promise<void>;
+```
+
+```ts
+await app.open();
+await app.open({ restart: true, permissions: { camera: 'deny' } });
+await app.open({ app: 'com.apple.Preferences' });
+await app.open(); // return to the pinned app
+```
+
+- A primeira chamada para um app o inicia do zero, mesmo que um teste anterior
+  o tenha deixado em execução. As chamadas seguintes o trazem para a frente
+  enquanto ele está em execução, como depois de `context.home()`.
+- `restart: true` encerra um app em execução e o inicia de novo, com os dados
+  mantidos.
+- `launchArguments` e `permissions` substituem `app.launchArguments` e
+  `app.permissions` do alvo em uma nova inicialização. Com o app em execução,
+  essas opções precisam de `restart: true`.
+- `timeout` limita a inicialização e o snapshot de acessibilidade inicial, que
+  confirma que o app pode ser lido antes de `app.open()` retornar. Sem ele, vale
+  o [`timeout`](/reference/config#timeout) da configuração. Um app cuja tela não
+  pode ser lida dentro desse orçamento faz `app.open()` falhar; erros repetidos
+  de app fora de execução deixam de ser tentados de novo depois de 10 segundos,
+  então um app que cai falha logo.
+- Para abrir um caminho ou um deep link, use `screen.navigate(path)`. Passar uma
+  string para `app.open()` lança `INVALID_ARGUMENT`.
+- Para começar com os dados limpos, chame `await context.storage.clear()` e
+  depois `await app.open()`.
+- Passe `app` como um bundle id, um pacote ou um nome de exibição para abrir
+  outro app instalado nesta chamada. A mesma regra de reinicialização vale para
+  esse app. Ele recebe só os argumentos e as permissões que você passa.
+  `app.close()`, `context.storage.clear()`, `app.install()` e um `app.open()`
+  simples continuam usando o app do alvo.
+
+| Lança | Quando |
+| --- | --- |
+| `POLICY_DENIED` | O ID do app é um link `file:`, `data:`, `javascript:`, `view-source:`, `blob:`, `filesystem:`, `intent:` ou `content:`. |
+| `INVALID_ARGUMENT` | Qualquer outro link como ID do app, opções de inicialização com o app em execução e sem `restart: true`, um nome ou estado de permissão inválido, ou [argumentos de inicialização](#launch-arguments-and-permissions) inválidos. |
+| `UNSUPPORTED_CAPABILITY` | Nenhum `app.bundleId` fixado e o build ainda não instalado, ou definir permissões em um iPhone físico. |
+| `TEST_SETUP_FAILED` | O dispositivo informa que o app não está instalado. Veja [O app em teste](#the-app-under-test) para as diferenças entre plataformas. |
+| `ENGINE_FAILURE` | Iniciar, sem verificar a instalação, um bundle ID do iOS com pontos que não está instalado, ou o dispositivo não conseguir ler uma árvore de acessibilidade utilizável depois da inicialização. |
+
+<a id="closeapp" />
+
+#### `close`
+
+```ts
+close(options?: ActionOptions): Promise<void>;
+```
+
+```ts
+await app.close();
+await app.open(); // launches fresh, on its first screen
+```
+
+- Encerra o app fixado se este contexto o iniciou, mesmo quando outro app está
+  na frente. Finaliza a sessão e mantém os dados do app.
+- Até o próximo `app.open()` ou `screen.navigate()`, uma leitura da tela e
+  [`context.foregroundApp()`](#foregroundapp) falham com `APP_NOT_OPEN`.
+
+<a id="installapp" />
+
+#### `install`
+
+```ts
+install(appPath?: string, options?: InstallAppOptions): Promise<InstalledApp>;
+```
+
+```ts
+await app.install(); // the target's app.appPath
+await app.install('./build/MyApp.app', { reinstall: true });
+await app.open({ launchArguments: ['--onboarding'] });
+```
+
+- O build é um bundle `.app` do iOS ou um `.apk` do Android.
+- A engine não instala nada por conta própria, então chame o método uma vez
+  por dispositivo em uma fixture ou em um teste, antes de `app.open()`.
+- `reinstall: true` remove o app primeiro, então o build começa sem dados;
+  uma instalação simples substitui o binário e mantém os dados do app.
+- `app` nas opções é o bundle id ou pacote do build e, por padrão, é o app
+  fixado. `reinstall` precisa de um.
+- Um daemon remoto recebe um upload quando o build existe no runner. Caso
+  contrário, ele verifica o caminho absoluto no próprio sistema de arquivos e
+  informa o erro de instalação se o build não existir.
+- O id resolvido é o bundle id ou pacote que o agent-device leu do build, ou
+  o `app` passado.
+
+| Lança | Quando |
+| --- | --- |
+| `INVALID_STATE` | Nenhum caminho foi passado e o alvo não tem `app.appPath`; ou `reinstall: true` sem `app` passado e sem app fixado (sem `app.bundleId`, build ainda não instalado). |
+| `INVALID_ARGUMENT` | O caminho explícito está vazio ou em branco, ou falta um build que precisa estar no runner. Caminhos relativos são resolvidos em relação à raiz do projeto. Falha antes de qualquer comando no dispositivo. |
+| `ENGINE_FAILURE` | O agent-device não informou nenhum id e nenhum `app` foi passado. Veja [Solução de problemas](/mobile#troubleshooting). |
+
+<a id="uninstallapp" />
+
+#### `uninstall`
+
+```ts
+uninstall(app?: string): Promise<boolean>;
+```
+
+```ts
+expect(await app.uninstall()).toBe(true);
+expect(await app.isInstalled('com.example.app')).toBe(false);
+await app.install(); // a fresh install, for a first-launch flow
+await app.open();
+```
+
+- `app` é um bundle id ou pacote; sem ele, o app fixado é removido.
+- Resolve indicando se o app estava instalado, então remover um app que não
+  está lá passa.
+- Sem `app.bundleId` no alvo, remover o build que `install` fixou desfaz a
+  fixação: iniciar o app passa a precisar de outra instalação.
+- Remover o app que está na tela deixa o dispositivo na tela inicial, e
+  localizadores resolvidos antes não apontam para nada. Instale o app de novo
+  com `app.install()` e depois `app.open()` para continuar a testá-lo.
+- A remoção permanece no dispositivo para os testes que rodam nele depois.
+  Reinstale o app antes de o teste terminar, em um bloco `finally`, ou todo
+  teste posterior nesse dispositivo que abrir o app falha ao iniciá-lo.
+
+| Lança | Quando |
+| --- | --- |
+| `APP_NOT_OPEN` | Nenhum `app` foi passado e nenhum está fixado (sem `app.bundleId`, build ainda não instalado). |
+
+<a id="isappinstalled" />
+
+#### `isInstalled`
+
+```ts
+isInstalled(app?: string): Promise<boolean>;
+```
+
+```ts
+expect(await app.isInstalled('com.example.companion')).toBe(true);
+```
+
+- `app` é um bundle id ou pacote; sem ele, o app fixado é verificado.
+- Apps do sistema contam. No Android, só contam os apps que podem ser
+  iniciados.
+- O nome de exibição do app, como o dispositivo o lista, também corresponde.
+
+| Lança | Quando |
+| --- | --- |
+| `APP_NOT_OPEN` | Nenhum `app` foi passado e nenhum está fixado. |
+
+### Tela
+
+Use `screen` para links, navegação, seletores do agent-device e o teclado
+virtual.
+
+| Membro | Retorna |
+| --- | --- |
+| [`navigate`](#navigate) | `Promise<void>` |
+| [`back`](#back) | `Promise<void>` |
+| [`locator`](#locator) | `Locator` |
+| [`viewport`](#viewport) | `Promise<ViewportSize>` |
+| [`keyboard`](#keyboard) | `MobileKeyboard` |
+| [`keyboard.dismiss`](#keyboard-dismiss) | `Promise<void>` |
+| [`keyboard.isShown`](#keyboard-isshown) | `Promise<boolean>` |
+
+Os métodos são limitados por `config.actionTimeout` e falham como os
+[métodos de dispositivo](#device).
+
+<a id="openlink" />
+
+#### `navigate`
+
+```ts
+navigate(url: string, options?: MobileNavigateOptions): Promise<void>;
+```
+
+```ts
+await screen.navigate('myapp://orders/42');
+await expect(screen.getByText('Order #42')).toBeVisible();
+```
+
+- Abre um deep link de qualquer esquema (`myapp://orders/42`), um link web
+  (`https://...`) ou um caminho acrescentado a
+  [`app.linkBase`](/reference/config#linkbase) no app da opção `app`, por padrão
+  o app fixado. No Android, sem um app, o sistema operacional encaminha o link.
+- `timeout` limita a chamada. Sem ele, vale o
+  [`timeout`](/reference/config#timeout) da configuração.
+- Quando este teste ainda não iniciou o app fixado, o método o inicia do zero
+  antes, com as permissões e os argumentos de inicialização do alvo, e depois
+  abre o link.
+- O iOS inicia o app para um link web e depois abre a URL. Um link web que o
+  app não reivindica vai para o Safari, e a próxima observação traz o app de
+  volta. O Android inicia o link nesse pacote.
+- O relatório mostra o link sem userinfo (`user:password@` ou `token@`),
+  query ou fragmento, por onde viajam um login ou o token de um link mágico.
+- O verbo `navigate` do agente aceita só `http:`, `https:` e o próprio esquema
+  do link base.
+
+| Lança | Quando |
+| --- | --- |
+| `POLICY_DENIED` | Um link `file:`, `data:`, `javascript:`, `view-source:`, `blob:`, `filesystem:`, `intent:` ou `content:`. |
+| `APP_URL_REQUIRED` | Um caminho em um alvo sem `app.linkBase`. |
+| `INVALID_ARGUMENT` | Uma string que não pode ser interpretada como URL. A mensagem não cita nenhuma parte da entrada, que pode trazer o token de um link mágico. |
+| `TEST_SETUP_FAILED` | O dispositivo informa que o app selecionado para o link não está instalado. Em um simulador iOS, o sistema operacional trata os esquemas personalizados, então abrir o link em si não verifica se o app está instalado. Em um iPhone físico, uma inicialização pelo nome de exibição faz essa verificação. |
+| `ENGINE_FAILURE` | Um link vinculado a um pacote ou bundle id com pontos que não está instalado no Android, em um simulador iOS para um link web, ou em um iPhone físico. |
+
+#### `back`
+
+```ts
+back(options?: ActionOptions): Promise<void>;
+```
+
+Navega de volta uma vez, como faz o gesto ou o botão de voltar do sistema,
+dentro do tempo limite de ação ou de `timeout`.
+
+#### `locator`
+
+```ts
+locator(selector: string): Locator;
+```
+
+```ts
+await expect(screen.locator('role=navigation-bar id=About')).toBeVisible();
+await expect(screen.locator('role=text label="iOS Version"')).toHaveText('iOS Version');
+await screen.locator('id=SW_VERSION_SPECIFIER role=button').tap();
+```
+
+Use-o para um nó que as consultas de `screen` não conseguem nomear. Ele faz
+polling e é estrito como qualquer localizador.
+
+Os termos do seletor e as regras deles são os do agent-device, os mesmos que
+`agent-device find ... list` aplica:
+
+- Termos: `id`, `role`, `text`, `label`, `value`, `appname`, `windowtitle`,
+  e as flags `visible`, `hidden`, `editable`, `selected`, `focused`,
+  `enabled`, `hittable`.
+- `role` recebe o tipo do agent-device, o papel que `agent-device snapshot`
+  imprime: `button`, `text`, `text-field`, `navigation-bar`, `scroll-area`,
+  `switch`, `image`. Não é o papel de `getByRole` (`textbox`).
+- Os termos de texto comparam sem diferenciar maiúsculas de minúsculas, depois
+  de juntar cada sequência de espaços em branco em um só espaço.
+- `visible` significa que o nó é tocável ou tem um frame não vazio; `hidden`
+  é o oposto.
+- `text` lê o primeiro rótulo, valor ou identificador não vazio.
+
+<Note>
+Uma ação em um seletor que corresponde a vários nós falha, enquanto uma ação
+do agent-device pula uma alternativa `||` ambígua.
+</Note>
+
+#### `keyboard`
+
+Entrada para o campo que estiver com o foco, sem localizador.
+
+```ts
+/**
+ * Input to whatever field holds focus, with no locator, as a person types
+ * on the soft keyboard once a field has it. Prefer `fill` and `press` on
+ * the field's locator when the tree lists it; these are for a field it
+ * leaves out, or for input after the app moved focus on its own.
+ */
+readonly keyboard: {
+  /** Types plain text into the focused field through the device's text input, never a `Secret`. */
+  type(text: string): Promise<void>;
+  /**
+   * Presses one key on the focused field: `Enter` presses the soft
+   * keyboard's return key, `Backspace` deletes the character before the cursor, and
+   * `Space` or one character is typed. Any other named key and any
+   * modifier is `UNSUPPORTED_CAPABILITY`, since agent-device sends no other
+   * key event; a string outside the key grammar is `INVALID_ARGUMENT`.
+   */
+  press(key: string): Promise<void>;
+};
+```
+
+```ts
+await screen.getByTestId('email-input').tap();
+await screen.keyboard.type('jane@example.co');
+await screen.keyboard.press('Backspace');
+await screen.keyboard.press('Enter');
+```
+
+`locator.press` aceita as mesmas teclas em um campo listado. Ele toca o campo
+primeiro quando o campo não tem foco, para qualquer campo em que `fill`
+digita, exceto um `combobox` de seleção. Um toque não dá foco a esse campo
+quando ele está desabilitado, então `press` com um caractere, `Space` ou
+`Enter` em um campo sem foco falha com `ACTION_FAILED` e não envia nada: a
+tecla cairia no campo que tivesse ficado com o foco. Pelo mesmo motivo, ele
+recusa `Backspace` em um controle que não é um `textbox`, `searchbox` ou
+`combobox` habilitado e editável. Isso inclui um elemento do iOS não classificado (papel `other`, como os campos
+do Compose Multiplatform e do Flutter são lidos), que pode ser um contêiner de
+texto, e não um campo: use `fill` ou `clear` nele.
+
+| Lança | Quando |
+| --- | --- |
+| `INVALID_ARGUMENT` | `type` recebe qualquer coisa que não seja uma string, ou `press` recebe uma string fora da [gramática de teclas](/reference/engine#keys). |
+| `ACTION_FAILED` | `locator.press` com um caractere, `Space` ou `Enter` mira um campo desabilitado que ele tocaria primeiro (qualquer campo em que `fill` digita, exceto um `combobox` de seleção) e que não tem foco. Nada é tocado nem enviado. `Backspace` ali continua `UNSUPPORTED_CAPABILITY`. |
+| `UNSUPPORTED_CAPABILITY` | `press` recebe um modificador ou uma tecla nomeada que não seja `Enter`, `Space` ou `Backspace`, como `Tab`, `Escape` ou uma seta. Ou `press` recebe `Backspace` em um dispositivo Android que um provedor de nuvem reserva pelo agent-device (BrowserStack, TestMu AI, Revyl), onde o agent-device não envia tecla de exclusão. Nada é enviado. Ou `locator.press` recebe `Backspace` em um controle que não é um campo habilitado e editável; nada é tocado nem enviado. Em um dispositivo iOS da Revyl, `type`, e `press` com um caractere, `Space` ou `Backspace`, também falham, porque a Revyl só insere texto em um ponto; nesse caso, `locator.press` já tocou o campo para dar foco a ele. |
+
+<a id="dismisskeyboard" />
+#### `keyboard.dismiss`
+
+```ts
+dismiss(options?: ActionOptions): Promise<void>;
+```
+
+```ts
+await screen.keyboard.dismiss();
+```
+
+- O Android esconde o teclado diretamente. O iOS não tem uma chamada assim,
+  então lá o método faz o que um usuário faz para tirar o teclado: um arrasto
+  curto que um contêiner de rolagem transforma em dispensa, primeiro na
+  horizontal e depois na vertical.
+- Cada arrasto começa em um ponto que nenhum controle da árvore de
+  acessibilidade cobre. Um controle que a árvore deixa de fora, como um texto
+  pressionável, ainda pode ser atingido.
+- Quando o método falha, a mensagem cita as alternativas: o controle Done ou
+  de fechar do próprio app, ou pressionar Enter no campo.
+- Não faz nada quando nenhum teclado está aberto.
+
+| Lança | Quando |
+| --- | --- |
+| `UNSUPPORTED_CAPABILITY` | Todo ponto acima do teclado (em um contêiner de rolagem, quando a tela tem um) está sobre um controle, o agent-device informa o teclado aberto sem frame e sem elemento de teclado na tela, ou o teclado continua aberto depois dos dois arrastos. |
+
+<a id="iskeyboardshown" />
+#### `keyboard.isShown`
+
+```ts
+isShown(): Promise<boolean>;
+```
+
+```ts
+await screen.getByTestId('email-input').fill('jane@example.com');
+await screen.keyboard.dismiss();
+await expect.poll(() => screen.keyboard.isShown()).toBe(false);
+```
+
+- Lê a tela como ela está agora, então, logo depois de uma ação que abre ou
+  fecha o teclado, faça polling com `expect.poll`.
+- Um polling lê de novo depois de qualquer erro. Um `ENGINE_FAILURE` some
+  quando o teclado se estabiliza; um `UNSUPPORTED_CAPABILITY` que persiste,
+  como com um provedor que não consegue ler o teclado de jeito nenhum, faz o
+  polling esperar todo o tempo limite antes de falhar.
+
+| Lança | Quando |
+| --- | --- |
+| `ENGINE_FAILURE` | A captura ainda não consegue responder, como enquanto o teclado entra ou sai deslizando ou a árvore ainda está incompleta. Leia de novo; `expect.poll` faz isso. |
+| `UNSUPPORTED_CAPABILITY` | A árvore não mostra teclado nem tecla desenhados na tela (a barra de sugestões sozinha não conta), e o agent-device não provou que o teclado está ausente: por exemplo, uma captura Android sem a janela do método de entrada, um provedor WebDriver sem verificação do teclado, ou nenhuma leitura do teclado. A mensagem diz o motivo. |
+
+#### `viewport`
+
+```ts
+viewport(): Promise<ViewportSize>;
+```
+
+`screen.viewport()` retorna `{ width, height }` no espaço de coordenadas dos toques na tela, lido de novo a cada chamada. `ViewportSize` é exportado de `@e2e-dev/mobile`.
+
+```ts
+const { width, height } = await screen.viewport();
+await screen.tapAt({ x: width / 2, y: height / 2 });
+```
+
+| Lança | Quando |
+| --- | --- |
+| `ENGINE_FAILURE` | Não é possível determinar o tamanho da tela do dispositivo. |
+
 ### Dispositivo
 
-O `context` de um alvo de dispositivo concentra o gerenciamento determinístico
-do dispositivo. Um teste chama esses métodos diretamente para preparar ou
-verificar o estado do dispositivo (a fixture `device`, obsoleta, mantém os
-mesmos membros). `context.metadata` identifica o dispositivo:
-`{ deviceId, deviceName, session }`, um UDID de simulador ou serial Android, o
-nome dele e a sessão do agent-device dele. A plataforma é `context.platform`.
+Use `context` para ler ou alterar o estado do dispositivo. `context.metadata`
+traz o UDID do simulador ou o serial do Android (`deviceId`), o nome
+(`deviceName`) e a sessão do agent-device (`session`). Leia a plataforma em
+`context.platform`.
 
 ```ts
 test('offline banner', { platforms: ['android'] }, async ({ app, screen, context }) => {
@@ -469,7 +861,6 @@ test('offline banner', { platforms: ['android'] }, async ({ app, screen, context
 | Membro | Retorna |
 | --- | --- |
 | [`unstable_raw`](#unstable_raw) | `DeviceSession` |
-| [`locator`](#locator) | `Locator` |
 | [`setNetwork`](#setnetwork) | `Promise<void>` |
 | [`setAirplaneMode`](#setairplanemode) | `Promise<void>` |
 | [`setPermission`](#setpermission) | `Promise<void>` |
@@ -481,33 +872,23 @@ test('offline banner', { platforms: ['android'] }, async ({ app, screen, context
 | [`fold`](#fold) | `Promise<void>` |
 | [`setBiometrics`](#setbiometrics) | `Promise<void>` |
 | [`enrollBiometrics`](#enrollbiometrics) | `Promise<void>` |
-| [`installApp`](#installapp) | `Promise<InstalledApp>` |
-| [`uninstallApp`](#uninstallapp) | `Promise<boolean>` |
-| [`isAppInstalled`](#isappinstalled) | `Promise<boolean>` |
-| [`openApp`](#openapp) | `Promise<void>` |
-| [`openLink`](#openlink) | `Promise<void>` |
-| [`closeApp`](#closeapp) | `Promise<void>` |
 | [`clearKeychain`](#clearkeychain) | `Promise<void>` |
 | [`foregroundApp`](#foregroundapp) | `Promise<ForegroundApp>` |
-| [`viewport`](#viewport) | `Promise<ViewportSize>` |
 | [`home`](#home) | `Promise<void>` |
-| [`back`](#back) | `Promise<void>` |
 | [`pressRemote`](#pressremote) | `Promise<void>` |
 | [`pressButton`](#pressbutton) | `Promise<void>` |
 | [`shake`](#shake) | `Promise<void>` |
 | [`lock`](#lock) | `Promise<void>` |
 | [`unlock`](#unlock) | `Promise<void>` |
+| [`isLocked`](#islocked) | `Promise<boolean>` |
 | [`alert`](#alert) | `Promise<void>` |
-| [`dismissKeyboard`](#dismisskeyboard) | `Promise<void>` |
-| [`isKeyboardShown`](#iskeyboardshown) | `Promise<boolean>` |
-| [`keyboard`](#keyboard) | `{ type, press }` |
 | [`clipboard`](#clipboard) | `Promise<string>` |
 | [`setClipboard`](#setclipboard) | `Promise<void>` |
 
 Todo método assíncrono é um passo registrado chamado `context.<method>`,
 limitado por `config.actionTimeout`. Os métodos que mudam a tela contam como
 ações para o orçamento de [`transition`](#transition); essa entrada lista
-quais são. Os tipos que as entradas usam estão em [Tipos](#device-fixture).
+quais são. Os tipos que as entradas usam estão em [Tipos](#mobile-context).
 
 | Lança | Quando |
 | --- | --- |
@@ -537,41 +918,6 @@ lança `INVALID_STATE`.
   Os argumentos delas chegam ao driver sem ocultação, e nada espera a tela se
   estabilizar depois de uma chamada.
 - É instável: pode mudar ou deixar de existir em qualquer versão.
-
-#### `locator`
-
-```ts
-locator(selector: string): Locator;
-```
-
-```ts
-await expect(context.locator('role=navigation-bar id=About')).toBeVisible();
-await expect(context.locator('role=text label="iOS Version"')).toHaveText('iOS Version');
-await context.locator('id=SW_VERSION_SPECIFIER role=button').tap();
-```
-
-Use-o para um nó que as consultas de `screen` não conseguem nomear. Ele faz
-polling e é estrito como qualquer localizador.
-
-Os termos do seletor e as regras deles são os do agent-device, os mesmos que
-`agent-device find ... list` aplica:
-
-- Termos: `id`, `role`, `text`, `label`, `value`, `appname`, `windowtitle`,
-  e as flags `visible`, `hidden`, `editable`, `selected`, `focused`,
-  `enabled`, `hittable`.
-- `role` recebe o tipo do agent-device, o papel que `agent-device snapshot`
-  imprime: `button`, `text`, `text-field`, `navigation-bar`, `scroll-area`,
-  `switch`, `image`. Não é o papel de `getByRole` (`textbox`).
-- Os termos de texto comparam sem diferenciar maiúsculas de minúsculas, depois
-  de juntar cada sequência de espaços em branco em um só espaço.
-- `visible` significa que o nó é tocável ou tem um frame não vazio; `hidden`
-  é o oposto.
-- `text` lê o primeiro rótulo, valor ou identificador não vazio.
-
-<Note>
-Uma ação em um seletor que corresponde a vários nós falha, enquanto uma ação
-do agent-device pula uma alternativa `||` ambígua.
-</Note>
 
 #### `setNetwork`
 
@@ -620,13 +966,13 @@ setPermission(permission: DevicePermission, state: PermissionState): Promise<voi
 
 ```ts
 await context.setPermission('location', 'deny');
-await app.open();
+await screen.getByText('Find stores').tap(); // the app launches here
 ```
 
 - Define uma permissão do app fixado, que não precisa estar rodando.
 - Uma mudança encerra um app em execução no iOS, e uma revogação faz o mesmo
-  no Android, então chame o método antes do `app.open()` com que um teste
-  começa.
+  no Android, então chame o método antes da primeira operação de tela do
+  teste, que inicia o app.
 
 | Lança | Quando |
 | --- | --- |
@@ -682,6 +1028,7 @@ setLocale(locale: string): Promise<void>;
 ```ts
 await context.setLocale('fr-FR');
 await app.open();
+await screen.getByText('Réglages').waitFor();
 ```
 
 - Define o idioma e a região do dispositivo inteiro, então todo app nele
@@ -691,7 +1038,7 @@ await app.open();
   região opcional: `'fr-FR'`, `'ja'`, `'zh-Hans-CN'`. O e2e escreve a tag na
   capitalização canônica, então `'fr-fr'` vira `'fr-FR'`.
 - Um app iOS lê a localidade quando é iniciado, então chame `setLocale` antes
-  de `app.open()`, ou abra o app de novo com `relaunch: true`. O Android
+  de `app.open()`, ou reabra o app com `app.open({ restart: true })`. O Android
   aplica a localidade aos apps em execução na hora.
 - Quando o teste termina, o e2e restaura a localidade que o dispositivo tinha
   antes do primeiro `setLocale` do teste, ou a redefine quando não havia
@@ -787,158 +1134,6 @@ await context.enrollBiometrics('touchid', true);
 | --- | --- |
 | `UNSUPPORTED_CAPABILITY` | Qualquer chamada no Android ou em um dispositivo iOS físico. |
 
-#### `installApp`
-
-```ts
-installApp(appPath?: string, options?: InstallAppOptions): Promise<InstalledApp>;
-```
-
-```ts
-await context.installApp(); // the target's app.appPath
-const { app } = await context.installApp('./build/MyApp.app', { reinstall: true });
-await context.openApp(app);
-```
-
-- O build é um bundle `.app` do iOS ou um `.apk` do Android.
-- A engine não instala nada por conta própria, então chame o método uma vez
-  por dispositivo em uma fixture ou em um teste.
-- `reinstall: true` remove o app primeiro, então o build começa sem dados;
-  uma instalação simples substitui o binário e mantém os dados do app.
-- `app` nas opções é o bundle id ou pacote do build e, por padrão, é o app
-  fixado. `reinstall` precisa de um.
-- Um daemon remoto recebe um upload quando o build existe no runner. Caso
-  contrário, ele verifica o caminho absoluto no próprio sistema de arquivos e
-  informa o erro de instalação se o build não existir.
-- O id resolvido é o bundle id ou pacote que o agent-device leu do build, ou
-  o `app` passado.
-
-| Lança | Quando |
-| --- | --- |
-| `INVALID_STATE` | Nenhum caminho foi passado e o alvo não tem `app.appPath`; ou `reinstall: true` sem `app` passado e sem app fixado (sem `app.bundleId`, build ainda não instalado). |
-| `INVALID_ARGUMENT` | O caminho explícito está vazio ou em branco, ou falta um build que precisa estar no runner. Caminhos relativos são resolvidos em relação à raiz do projeto. Falha antes de qualquer comando no dispositivo. |
-| `ENGINE_FAILURE` | O agent-device não informou nenhum id e nenhum `app` foi passado. Veja [Solução de problemas](/mobile#troubleshooting). |
-
-#### `uninstallApp`
-
-```ts
-uninstallApp(app?: string): Promise<boolean>;
-```
-
-```ts
-expect(await context.uninstallApp()).toBe(true);
-expect(await context.isAppInstalled('com.example.app')).toBe(false);
-await context.installApp(); // a fresh install, for a first-launch flow
-```
-
-- `app` é um bundle id ou pacote; sem ele, o app fixado é removido.
-- Resolve indicando se o app estava instalado, então remover um app que não
-  está lá passa.
-- Sem `app.bundleId` no alvo, remover o build que `installApp` fixou desfaz a
-  fixação: `app.open()` passa a precisar de outra instalação.
-- Remover o app que está na tela deixa o dispositivo na tela inicial, e
-  localizadores resolvidos antes não apontam para nada. Instale o app de novo
-  com `context.installApp()` e depois `context.openApp(app)` para continuar a
-  testá-lo.
-- A remoção permanece no dispositivo para os testes que rodam nele depois.
-  Reinstale o app antes de o teste terminar, em um bloco `finally`, ou todo
-  teste posterior nesse dispositivo que abrir o app falha em `app.open()`.
-
-| Lança | Quando |
-| --- | --- |
-| `APP_NOT_OPEN` | Nenhum `app` foi passado e nenhum está fixado (sem `app.bundleId`, build ainda não instalado). |
-
-#### `isAppInstalled`
-
-```ts
-isAppInstalled(app?: string): Promise<boolean>;
-```
-
-```ts
-expect(await context.isAppInstalled('com.example.companion')).toBe(true);
-```
-
-- `app` é um bundle id ou pacote; sem ele, o app fixado é verificado.
-- Apps do sistema contam. No Android, só contam os apps que podem ser
-  iniciados.
-- O nome de exibição do app, como o dispositivo o lista, também corresponde.
-
-| Lança | Quando |
-| --- | --- |
-| `APP_NOT_OPEN` | Nenhum `app` foi passado e nenhum está fixado. |
-
-#### `openApp`
-
-```ts
-openApp(app: string, options?: OpenAppOptions): Promise<void>;
-```
-
-```ts
-await context.openApp('Settings');
-await context.openApp('com.example.app', { relaunch: true, permissions: { camera: 'grant' } });
-await context.openApp('com.example.app', { relaunch: true, launchArguments: { AppleLocale: 'fr_FR' } });
-```
-
-- `app` é um bundle id, um pacote ou um nome de exibição.
-- `relaunch: true` encerra o app primeiro, então ele inicia do zero. Sem essa
-  opção, um app em execução é trazido para a frente como está.
-- `launchArguments` e `permissions` valem só para esta inicialização. Em uma
-  reinicialização do app fixado, essas opções substituem `app.launchArguments`
-  e `app.permissions` do alvo, que valem nos outros casos. Uma abertura sem
-  `relaunch` não recebe nenhum dos dois do alvo, só o que a chamada passa.
-
-| Lança | Quando |
-| --- | --- |
-| `POLICY_DENIED` | Um link `file:`, `data:`, `javascript:`, `view-source:`, `blob:` ou `filesystem:`. |
-| `INVALID_ARGUMENT` | Qualquer outro link, com uma mensagem que aponta para `openLink`; um nome ou estado de permissão inválido; ou `launchArguments` fora da forma declarada, ou um que o Android não consegue transportar (veja [Argumentos de inicialização e permissões](#launch-arguments-and-permissions)). |
-| `UNSUPPORTED_CAPABILITY` | Definir permissões em um iPhone físico, antes de qualquer verificação de instalação. |
-| `TEST_SETUP_FAILED` | Um pacote Android ou nome de exibição que não está instalado. Para um bundle id do iOS com pontos que não está instalado, isso vale em um simulador ao definir permissões e em um iPhone físico com `relaunch: true` e sem permissões a definir. A mensagem nomeia o app e a sessão, e o dispositivo se o alvo seleciona um. |
-| `ENGINE_FAILURE` | Um bundle id com pontos que não está instalado em um simulador iOS quando nenhuma permissão é definida, ou em um iPhone físico quando `relaunch` e as mudanças de permissão estão ambos desligados. |
-
-#### `openLink`
-
-```ts
-openLink(url: string, options?: { app?: string }): Promise<void>;
-```
-
-```ts
-await context.openLink('myapp://orders/42');
-await expect(screen.getByText('Order #42')).toBeVisible();
-```
-
-- Abre um deep link (`myapp://orders/42`) ou um link web (`https://...`) em
-  `app`, por padrão o app fixado, que a sessão observa em seguida.
-- O iOS inicia o app para um link web e depois abre a URL. Um link web que o
-  app não reivindica vai para o Safari, e a próxima observação traz o app de
-  volta. O Android inicia o link nesse pacote.
-- Sem um app, o Android encaminha o link ao app verificado como dono do link
-  ou ao navegador, e a sessão segue o pacote que o recebeu.
-- O relatório mostra o link sem userinfo (`user:password@` ou `token@`),
-  query ou fragmento, por onde viajam um login ou o token de um link mágico.
-  Uma string que não pode ser interpretada aparece como `<link>`, nunca como
-  foi digitada.
-
-| Lança | Quando |
-| --- | --- |
-| `POLICY_DENIED` | Um link `file:`, `data:`, `javascript:`, `view-source:`, `blob:` ou `filesystem:`. |
-| `INVALID_ARGUMENT` | Nenhum app no iOS. |
-| `INVALID_ARGUMENT` | Uma string que não pode ser interpretada como URL absoluta. A mensagem não cita nenhuma parte da entrada, que pode trazer o token de um link mágico na query, no caminho ou no userinfo. |
-| `TEST_SETUP_FAILED` | Uma inicialização que o agent-device tenta para o app do link (um link web no iOS, um link vinculado a um app no Android) informa que esse app não está instalado. Em um simulador iOS, um esquema personalizado é entregue ao sistema operacional em vez de iniciado como o app nomeado, então um app ausente não é informado ali; em um iPhone físico, o agent-device inicia o app nomeado com a URL, então um app ausente pelo nome de exibição é informado. Um link vinculado a um pacote ou bundle id com pontos que não está instalado é `ENGINE_FAILURE` no Android, em um simulador iOS para um link web, e em um iPhone físico. `app.open(path)` em um alvo com `app.linkBase` é um link assim. |
-
-#### `closeApp`
-
-```ts
-closeApp(): Promise<void>;
-```
-
-```ts
-await context.closeApp();
-await context.openApp('com.example.app'); // launches fresh, on its first screen
-```
-
-- Encerra o app da sessão e finaliza a sessão.
-- Até o próximo `openApp`, a tela não pode ser observada: uma consulta à tela
-  e [`foregroundApp`](#foregroundapp) falham com `APP_NOT_OPEN`.
-
 #### `clearKeychain`
 
 ```ts
@@ -947,12 +1142,12 @@ clearKeychain(): Promise<void>;
 
 ```ts
 await context.clearKeychain();
-await app.open(); // see it signed out
+await app.open({ restart: true }); // see it signed out
 ```
 
 Redefine o keychain de um simulador iOS, o de todos os apps: o que
-`app.clearState()` deixa para trás, como um token de sessão ou um login do
-Firebase.
+`context.storage.clear()` deixa para trás, como um token de sessão ou um login
+do Firebase.
 
 | Lança | Quando |
 | --- | --- |
@@ -974,24 +1169,7 @@ plano do dispositivo.
 
 | Lança | Quando |
 | --- | --- |
-| `APP_NOT_OPEN` | `closeApp` encerrou a sessão. |
-
-#### `viewport`
-
-```ts
-viewport(): Promise<ViewportSize>;
-```
-
-Retorna `{ width, height }` no espaço de coordenadas dos toques na tela, lido de novo a cada chamada. `ViewportSize` é exportado de `@e2e-dev/mobile`.
-
-```ts
-const { width, height } = await context.viewport();
-await screen.tapAt({ x: width / 2, y: height / 2 });
-```
-
-| Lança | Quando |
-| --- | --- |
-| `ENGINE_FAILURE` | Não é possível determinar o tamanho da tela do dispositivo. |
+| `APP_NOT_OPEN` | `app.close()` encerrou a sessão. |
 
 #### `home`
 
@@ -1001,16 +1179,6 @@ home(): Promise<void>;
 
 ```ts
 await context.home();
-```
-
-#### `back`
-
-```ts
-back(): Promise<void>;
-```
-
-```ts
-await context.back();
 ```
 
 #### `pressRemote`
@@ -1029,7 +1197,7 @@ A maioria dos controles remotos de Android TV tem um só botão Play, que
 alterna entre reproduzir e pausar: esse é `play-pause`. `play` é a tecla Play
 dedicada.
 
-[`RemoteKey`](#device-fixture) lista os botões. Em uma Apple TV, `back` e
+[`RemoteKey`](#mobile-context) lista os botões. Em uma Apple TV, `back` e
 `menu` são o mesmo botão do Siri Remote.
 
 | Lança | Quando |
@@ -1048,10 +1216,9 @@ await context.pressButton('volume-up');
 await expect(screen.getByRole('slider', { name: 'Media' })).toBeVisible();
 ```
 
-Resolve assim que o pressionamento é enviado, sem nível de volume nem estado
-da tela, então faça a asserção sobre o que a tela mostra em seguida. Um
-emulador ou celular Android aceita os três botões, e um iPhone ou iPad
-físico, os botões de volume.
+Resolve assim que o pressionamento é enviado, sem nível de volume nem estado da
+tela, então verifique o que a tela mostra em seguida. Um emulador ou celular
+Android aceita os três botões, e um iPhone ou iPad físico, os botões de volume.
 
 No Android, pressionar um botão de volume abre o painel de volume do sistema
 sobre o app, então a próxima leitura mostra os sliders desse painel até que
@@ -1112,7 +1279,7 @@ Para bloquear a tela por um tempo, como faz o `lock(seconds)` do Appium, espere 
 
 Em um simulador de iPhone com tela sempre ativa, como o iPhone 17 Pro, `unlock()` pode deixar a tela apagada enquanto o dispositivo informa que está desbloqueado. Toques e leituras da tela continuam funcionando, mas uma captura de tela mostra o último quadro antes de a tela apagar, e no iOS 26.5 todo `fill` posterior nesse simulador falha na releitura pelo resto da execução. Um iPhone sem tela sempre ativa, como o iPhone 16e, não é afetado.
 
-A engine nunca desbloqueia o dispositivo por você. Um teste que falha com a tela bloqueada a mantém assim para o próximo teste nesse dispositivo, então desbloqueie em um bloco `finally` ou em `afterEach`. Os dois métodos rodam na sessão do app: depois de [`closeApp`](#closeapp), eles falham com `APP_NOT_OPEN` até que `openApp` abra um app, então desbloqueie antes de fechar o app.
+A engine nunca desbloqueia o dispositivo por você. Um teste que falha com a tela bloqueada a mantém assim para o próximo teste nesse dispositivo, então desbloqueie em um bloco `finally` ou em `afterEach`. Os dois métodos rodam na sessão do app: depois de [`app.close()`](#close), eles falham com `APP_NOT_OPEN` até que `app.open()` ou `screen.navigate()` abra um app, então desbloqueie antes de fechar o app.
 
 | Lança | Quando |
 | --- | --- |
@@ -1145,6 +1312,39 @@ await context.unlock();
 | `ENGINE_FAILURE` | O dispositivo ainda informava a tela bloqueada depois do desbloqueio. |
 | `ENGINE_FAILURE` | Android 10 ou anterior, com a tela bloqueada: o agent-device não consegue ler o tipo de bloqueio (`Unable to read the screen lock type`), e nenhuma tecla é enviada. |
 
+#### `isLocked`
+
+```ts
+isLocked(): Promise<boolean>;
+```
+
+```ts
+try {
+  await context.lock();
+  expect(await context.isLocked()).toBe(true);
+} finally {
+  await context.unlock();
+}
+expect(await context.isLocked()).toBe(false);
+```
+
+- Retorna `true` quando a tela está bloqueada e `false` quando está
+  desbloqueada, lendo o estado do keyguard do Android em um celular ou tablet e
+  o estado de bloqueio do SpringBoard em um simulador iOS.
+- Não muda nada no dispositivo e não conta como uma ação para o orçamento de
+  [`transition`](#transition).
+- Retorna `false` quando nenhuma tela de bloqueio está ativa, inclusive em um
+  dispositivo Android com o bloqueio de tela definido como None ou em um
+  simulador iOS cuja tela apagou sem bloquear.
+- Roda na sessão do app, como `lock` e `unlock`: depois de
+  [`app.close()`](#close), falha com `APP_NOT_OPEN` até que `app.open()` ou
+  `screen.navigate()` abra um app.
+
+| Lança | Quando |
+| --- | --- |
+| `UNSUPPORTED_CAPABILITY` | O dispositivo não é um que o agent-device consegue bloquear (um iPhone ou iPad físico, uma Android TV ou Apple TV, ou um dispositivo que um provedor controla pelo próprio backend sem suporte a informar o estado da tela de bloqueio), ou o provedor roda um daemon do agent-device anterior ao 0.21.47. |
+| `ENGINE_FAILURE` | O dispositivo não conseguiu informar o estado de bloqueio, ou informou um estado diferente de bloqueado ou desbloqueado. |
+
 #### `alert`
 
 ```ts
@@ -1154,105 +1354,6 @@ alert(action: 'accept' | 'dismiss'): Promise<void>;
 ```ts
 await context.alert('accept');
 ```
-
-#### `dismissKeyboard`
-
-```ts
-dismissKeyboard(): Promise<void>;
-```
-
-```ts
-await context.dismissKeyboard();
-```
-
-- O Android esconde o teclado diretamente. O iOS não tem uma chamada assim,
-  então lá o método faz o que um usuário faz para tirar o teclado: um arrasto
-  curto que um contêiner de rolagem transforma em dispensa, primeiro na
-  horizontal e depois na vertical.
-- Cada arrasto começa em um ponto que nenhum controle da árvore de
-  acessibilidade cobre. Um controle que a árvore deixa de fora, como um texto
-  pressionável, ainda pode ser atingido.
-- Quando o método falha, a mensagem cita as alternativas: o controle Done ou
-  de fechar do próprio app, ou pressionar Enter no campo.
-- [`screen.keyboard.dismiss()`](/reference/screen#screen-keyboard-dismiss)
-  faz o mesmo.
-
-| Lança | Quando |
-| --- | --- |
-| `UNSUPPORTED_CAPABILITY` | Todo ponto acima do teclado (em um contêiner de rolagem, quando a tela tem um) está sobre um controle, o agent-device informa o teclado aberto sem frame e sem elemento de teclado na tela, ou o teclado continua aberto depois dos dois arrastos. |
-
-#### `isKeyboardShown`
-
-```ts
-isKeyboardShown(): Promise<boolean>;
-```
-
-```ts
-await screen.getByTestId('email-input').fill('jane@example.com');
-await context.dismissKeyboard();
-await expect.poll(() => context.isKeyboardShown()).toBe(false);
-```
-
-- Lê a tela como ela está agora, então, logo depois de uma ação que abre ou
-  fecha o teclado, faça polling com `expect.poll`.
-- Um polling lê de novo depois de qualquer erro. Um `ENGINE_FAILURE` some
-  quando o teclado se estabiliza; um `UNSUPPORTED_CAPABILITY` que persiste,
-  como com um provedor que não consegue ler o teclado de jeito nenhum, faz o
-  polling esperar todo o tempo limite antes de falhar.
-
-| Lança | Quando |
-| --- | --- |
-| `ENGINE_FAILURE` | A captura ainda não consegue responder, como enquanto o teclado entra ou sai deslizando ou a árvore ainda está incompleta. Leia de novo; `expect.poll` faz isso. |
-| `UNSUPPORTED_CAPABILITY` | A árvore não mostra teclado nem tecla desenhados na tela (a barra de sugestões sozinha não conta), e o agent-device não provou que o teclado está ausente: por exemplo, uma captura Android sem a janela do método de entrada, um provedor WebDriver sem verificação do teclado, ou nenhuma leitura do teclado. A mensagem diz o motivo. |
-
-#### `keyboard`
-
-Entrada para o campo que estiver com o foco, sem localizador.
-
-```ts
-/**
- * Input to whatever field holds focus, with no locator, as a person types
- * on the soft keyboard once a field has it. Prefer `fill` and `press` on
- * the field's locator when the tree lists it; these are for a field it
- * leaves out, or for input after the app moved focus on its own.
- */
-readonly keyboard: {
-  /** Types plain text into the focused field through the device's text input, never a `Secret`. */
-  type(text: string): Promise<void>;
-  /**
-   * Presses one key on the focused field: `Enter` presses the soft
-   * keyboard's return key, `Backspace` deletes the character before the cursor, and
-   * `Space` or one character is typed. Any other named key and any
-   * modifier is `UNSUPPORTED_CAPABILITY`, since agent-device sends no other
-   * key event; a string outside the key grammar is `INVALID_ARGUMENT`.
-   */
-  press(key: string): Promise<void>;
-};
-```
-
-```ts
-await screen.getByTestId('email-input').tap();
-await context.keyboard.type('jane@example.co');
-await context.keyboard.press('Backspace');
-await context.keyboard.press('Enter');
-```
-
-`locator.press` aceita as mesmas teclas em um campo listado. Ele toca o campo
-primeiro quando o campo não tem foco, para qualquer campo em que `fill`
-digita, exceto um `combobox` de seleção. Um toque não dá foco a esse campo
-quando ele está desabilitado, então `press` com um caractere, `Space` ou
-`Enter` em um campo sem foco falha com `ACTION_FAILED` e não envia nada: a
-tecla cairia no campo que tivesse ficado com o foco. Pelo mesmo motivo, ele
-recusa `Backspace` em um controle que não é um `textbox`, `searchbox` ou
-`combobox` habilitado e editável. Isso inclui um elemento do iOS não classificado (papel `other`, como os campos
-do Compose Multiplatform e do Flutter são lidos), que pode ser um contêiner de
-texto, e não um campo: use `fill` ou `clear` nele.
-
-| Lança | Quando |
-| --- | --- |
-| `INVALID_ARGUMENT` | `type` recebe qualquer coisa que não seja uma string, ou `press` recebe uma string fora da [gramática de teclas](/reference/engine#keys). |
-| `ACTION_FAILED` | `locator.press` com um caractere, `Space` ou `Enter` mira um campo desabilitado que ele tocaria primeiro (qualquer campo em que `fill` digita, exceto um `combobox` de seleção) e que não tem foco. Nada é tocado nem enviado. `Backspace` ali continua `UNSUPPORTED_CAPABILITY`. |
-| `UNSUPPORTED_CAPABILITY` | `press` recebe um modificador ou uma tecla nomeada que não seja `Enter`, `Space` ou `Backspace`, como `Tab`, `Escape` ou uma seta. Ou `press` recebe `Backspace` em um dispositivo Android que um provedor de nuvem reserva pelo agent-device (BrowserStack, TestMu AI, Revyl), onde o agent-device não envia tecla de exclusão. Nada é enviado. Ou `locator.press` recebe `Backspace` em um controle que não é um campo habilitado e editável; nada é tocado nem enviado. Em um dispositivo iOS da Revyl, `type`, e `press` com um caractere, `Space` ou `Backspace`, também falham, porque a Revyl só insere texto em um ponto; nesse caso, `locator.press` já tocou o campo para dar foco a ele. |
 
 #### `clipboard`
 
@@ -1296,7 +1397,7 @@ tools: mobileTools(iphone, pixel),
 
 | Ferramenta | Replay | Finalidade |
 | --- | --- | --- |
-| `open_app` | lacuna | Traz um app para o primeiro plano pelo id, opcionalmente reiniciado. Sem id, volta para o app do alvo. Um link é recusado, como em `context.openApp`. |
+| `open_app` | lacuna | Traz um app para o primeiro plano pelo id, opcionalmente reiniciado. Sem id, volta para o app do alvo. Use `screen.navigate()` para links. |
 | `alert` | lacuna | Aceita ou dispensa um alerta do sistema; prefira um botão listado, cujo toque o cache reproduz. |
 
 `tvTools(...engines)` adiciona o controle remoto da TV para engines que
@@ -1541,18 +1642,16 @@ informa, `<bundle id> / <screen title>`. Um passo gravado em
 de novo em General.
 
 ```ts
-await app.open();
 await screen.getByText('General').tap();
 await agent.act('Open About and read the iOS version');
 ```
 
 - Uma chamada a uma ferramenta do projeto que altera o estado, como `open_app`,
   encerra um replay.
-- Declare `app.bundleId` e chame `app.open()` primeiro, para que os passos
+- Declare `app.bundleId`, para que cada teste inicie o app do zero e os passos
   comecem na mesma tela.
-- Troque de app com `context.openApp()` entre os passos, não dentro de um
-  passo.
-- Um passo gravado depois de [`context.openLink`](#openlink) é reproduzido
+- Troque de app entre os passos.
+- Um passo gravado depois de [`screen.navigate(url)`](#navigate) é reproduzido
   quando o link leva de novo à mesma tela.
 
 ## Tipos
@@ -1568,11 +1667,13 @@ export type PermissionState = 'grant' | 'deny' | 'reset';
 export type LaunchPermissions = Readonly<Partial<Record<DevicePermission, PermissionState>>> | 'all';
 ```
 
-### Fixture de dispositivo
+<a id="device-fixture" />
 
-Cada membro de `Device` é declarado na entrada correspondente em
-[Dispositivo](#device). O `context` de um alvo de dispositivo
-(`MobileContext`) tem todos eles, e `metadata` como `MobileMetadata`.
+### Contexto mobile
+
+`MobileContext` inclui os [métodos de dispositivo](#device) de
+`MobileContextMembers`. Os campos `metadata`, `app` e `screen` dele têm os tipos
+`MobileMetadata`, `MobileApp` e `MobileScreen`.
 
 ```ts
 export interface MobileMetadata {
@@ -1581,10 +1682,20 @@ export interface MobileMetadata {
   readonly session: string;
 }
 
-export interface OpenAppOptions {
-  readonly relaunch?: boolean;
+export interface MobileAppOpenOptions extends AppOpenOptions {
+  readonly app?: string;
   readonly launchArguments?: LaunchArguments;
   readonly permissions?: LaunchPermissions;
+}
+
+export interface MobileApp extends App<MobileAppOpenOptions> {
+  install(appPath?: string, options?: InstallAppOptions): Promise<InstalledApp>;
+  uninstall(app?: string): Promise<boolean>;
+  isInstalled(app?: string): Promise<boolean>;
+}
+
+export interface MobileNavigateOptions extends ActionOptions {
+  readonly app?: string;
 }
 
 export type DevicePermission =
@@ -1662,18 +1773,18 @@ export interface DeviceSelection {
 | --- | --- |
 | `DeviceSession.session` | `e2e-h<host>-p<pid>-<run id>-t<target>-<worker slot>`, ou `<session>-h<host>-p<pid>-<run id>-t<target>-<worker slot>` com a opção [`session`](#session). |
 | `DeviceSession.deviceId` | Um UDID de simulador ou um serial do Android. |
-| `DeviceSession.selection` | Espalhe essa seleção em uma chamada que pode rodar antes de `app.open()`. |
+| `DeviceSession.selection` | Espalhe essa seleção em uma chamada que pode rodar antes da inicialização do app. |
 | `DeviceSelection` | A plataforma e, depois, um entre `device` (um nome), `udid` (um UDID de simulador) ou `serial` (um serial do Android). |
 
 ### Tipos exportados
 
-`MobileEngine`, `MobileOptions`, `MobilePlatform`, `DevicePermission`, `LaunchPermissions`,
+`MobileEngine`, `MobileOptions`, `MobileLaunchOptions`, `MobilePlatform`, `DevicePermission`, `LaunchPermissions`,
 `PermissionState`, `DeviceClientConfig`, `DeviceConnection`, `DeviceDaemon`,
 `DeviceProvider`, `DeviceLease`, `DeviceReleaseContext`, `DeviceRequest`,
 `ProviderRecordContext`, `ProviderRecording`, `ProviderRecordingResult`, `ProviderRecordingStopContext`,
-`Device`, `DeviceSession`, `DeviceSessionClient`, `DeviceSelection`, `DeviceOrientation`, `BiometricSensor`, `ForegroundApp`,
-`FoldPose`, `InstallAppOptions`, `InstalledApp`, `OpenAppOptions`, `MobileContext`, `MobileMetadata`,
-`MobileScreen` e `MobileKeyboard` são exportados de
+`MobileContextMembers`, `DeviceSession`, `DeviceSessionClient`, `DeviceSelection`, `DeviceOrientation`, `BiometricSensor`, `ForegroundApp`,
+`FoldPose`, `InstallAppOptions`, `InstalledApp`, `MobileApp`, `MobileAppOpenOptions`,
+`MobileNavigateOptions`, `MobileContext`, `MobileFixtures`, `MobileMetadata`, `MobileScreen` e `MobileKeyboard` são exportados de
 `@e2e-dev/mobile`. As exportações de tempo de execução são `mobile` e `test`,
 `describe`, `beforeEach`, `afterEach`, `beforeAll` e `afterAll`. `test`,
 `beforeEach` e `afterEach` são tipados com os métodos de dispositivo em
@@ -1685,4 +1796,6 @@ dispositivo em `beforeEach`. `mobileTools`, `tvTools` e `foldTools` vêm de
 
 O guia [Mobile](/mobile) cobre a configuração, os dispositivos hospedados e a
 solução de problemas.
-Os métodos portáteis de ciclo de vida estão em [`app`](/reference/app).
+Os métodos portáteis de ciclo de vida estão em [`app`](/reference/app),
+[`screen`](/reference/screen#screen-lifecycle) e
+[`context`](/reference/context).

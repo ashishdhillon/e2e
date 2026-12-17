@@ -49,6 +49,70 @@ test('waits for a button named a little differently', async ({ screen }) => {
 });
 `;
 
+/** Line 6 fails three steps deep, past the frames a stack keeps; line 13 fails inside a block whose error wraps it, and line 22 in a step that block retried inside another. */
+const DEEP_FAILURE_TESTS = `import { test, expect } from 'e2e';
+
+test('fails three steps deep', async ({ screen }) => {
+  await screen.navigate('/');
+  await test.step('one', () => test.step('two', () => test.step('three', async () => {
+    await expect(screen.getByRole('button', { name: 'Submit' })).toHaveCount(2, { timeout: 300 });
+  })));
+});
+
+test('fails inside toPass', async ({ screen }) => {
+  await screen.navigate('/');
+  await expect(async () => {
+    await expect(screen.getByRole('button', { name: 'Submit' })).toHaveCount(2, { timeout: 100 });
+  }).toPass({ timeout: 300 });
+});
+
+test('fails in a step inside toPass inside a step', async ({ screen }) => {
+  await screen.navigate('/');
+  await test.step('outer', async () => {
+    await expect(async () => {
+      await test.step('inner', async () => {
+        await expect(screen.getByRole('button', { name: 'Submit' })).toHaveCount(2, { timeout: 100 });
+      });
+    }).toPass({ timeout: 300 });
+  });
+});
+`;
+
+/** The test deadline ends the block while it waits to try again, so the failure of line 6 is kept beside the timeout. */
+const CUT_TO_PASS_TEST = `import { test, expect } from 'e2e';
+
+test('times out inside toPass', { timeout: 1000 }, async ({ screen }) => {
+  await screen.navigate('/');
+  await expect(async () => {
+    await expect(screen.getByRole('button', { name: 'Submit' })).toHaveCount(2, { timeout: 100 });
+  }).toPass({ timeout: 10_000, intervals: [10_000] });
+});
+`;
+
+/** Line 5 rejects with a string, which has no stack at all; line 14 fails with an error line 13 already failed with and caught; line 20 makes an error of its own out of the string line 19 rejected with. */
+const CARRIED_LINE_TESTS = `import { test } from 'e2e';
+
+test('rejects a step with a string', async ({ screen }) => {
+  await screen.navigate('/');
+  await test.step('check out', async () => {
+    throw 'out of stock';
+  });
+});
+
+test('fails a second step with an error the first was caught for', async ({ screen }) => {
+  await screen.navigate('/');
+  const rejected = Promise.reject(Object.assign(new Error('sold out'), { stack: 'Error: sold out' }));
+  await test.step('caught', () => rejected).catch(() => undefined);
+  await test.step('thrown on', () => rejected);
+});
+
+test('fails with an error made after a step rejected with the string it has as its cause', async ({ screen }) => {
+  await screen.navigate('/');
+  await test.step('caught', async () => { throw 'sold out'; }).catch(() => undefined);
+  throw new Error('gave up', { cause: 'sold out' });
+});
+`;
+
 const TEARDOWN_TEST = `import { test } from 'e2e';
 
 test.afterEach(async ({ screen }) => {
@@ -162,6 +226,82 @@ describe('failure evidence', () => {
         const shot = attempt.artifacts.find((artifact) => artifact.id === failure.screenshot)!;
         expect(shot.kind).toBe('screenshot');
         expect(fake.operations.some((operation) => operation.method === 'artifacts.screenshot')).toBe(true);
+      } finally {
+        project.cleanup();
+      }
+    },
+    30_000,
+  );
+
+  it(
+    'names the line of the failing assertion when the stack the error kept does not reach the test file',
+    async () => {
+      const fake = createFakeEngine({ platform: 'web' });
+      // A JavaScript file: the harness loads a TypeScript fixture without its source map, so its lines are not the file's.
+      const { outcome, project } = await runProject(
+        { 'tests/deep.e2e.mjs': DEEP_FAILURE_TESTS },
+        { appUrl: FAKE_APP_URL, config: fakeConfig(fake, { tests: 'tests/**/*.e2e.mjs' }) },
+      );
+      try {
+        assertValidReport(outcome.report);
+        for (const [title, line] of [['fails three steps deep', 6], ['fails inside toPass', 13], ['fails in a step inside toPass inside a step', 22]] as const) {
+          const attempt = reported(outcome, title).attempts.at(-1)!;
+          expect(attempt.error).toMatchObject({ code: 'ASSERTION_FAILED', source: { file: 'tests/deep.e2e.mjs', line } });
+          // A failed step reports the same line, which is how a report finds the step that ended the attempt.
+          expect(attempt.steps.filter((step) => step.api === 'expect.toHaveCount').map((step) => step.error?.source)).toContainEqual(attempt.error?.source);
+        }
+      } finally {
+        project.cleanup();
+      }
+    },
+    30_000,
+  );
+
+  it(
+    'names the line of the assertion that failed last in a toPass block the test deadline cut, on the error kept beside the timeout',
+    async () => {
+      const fake = createFakeEngine({ platform: 'web' });
+      const { outcome, project } = await runProject(
+        { 'tests/cut.e2e.mjs': CUT_TO_PASS_TEST },
+        { appUrl: FAKE_APP_URL, config: fakeConfig(fake, { tests: 'tests/**/*.e2e.mjs' }) },
+      );
+      try {
+        assertValidReport(outcome.report);
+        const attempt = reported(outcome, 'times out inside toPass').attempts.at(-1)!;
+        expect(attempt.error?.code).toBe('TEST_TIMEOUT');
+        expect(attempt.secondaryErrors).toMatchObject([{ code: 'ASSERTION_FAILED', source: { file: 'tests/cut.e2e.mjs', line: 6 } }]);
+        expect(attempt.steps.filter((step) => step.api === 'expect.toHaveCount').map((step) => step.error?.source)).toContainEqual(attempt.secondaryErrors[0]?.source);
+      } finally {
+        project.cleanup();
+      }
+    },
+    30_000,
+  );
+
+  it(
+    'names the line of the step that failed last when what it threw has no stack of its own to say so',
+    async () => {
+      const fake = createFakeEngine({ platform: 'web' });
+      const { outcome, project } = await runProject(
+        { 'tests/carried.e2e.mjs': CARRIED_LINE_TESTS },
+        { appUrl: FAKE_APP_URL, config: fakeConfig(fake, { tests: 'tests/**/*.e2e.mjs' }) },
+      );
+      try {
+        assertValidReport(outcome.report);
+        for (const [title, step, message, line] of [
+          ['rejects a step with a string', 'check out', 'out of stock', 5],
+          ['fails a second step with an error the first was caught for', 'thrown on', 'sold out', 14],
+        ] as const) {
+          const attempt = reported(outcome, title).attempts.at(-1)!;
+          expect(attempt.error).toMatchObject({ code: 'ERROR', message, source: { file: 'tests/carried.e2e.mjs', line } });
+          expect(attempt.steps.find((candidate) => candidate.label === step)?.error?.source).toEqual(attempt.error?.source);
+        }
+        const caught = reported(outcome, 'fails a second step with an error the first was caught for').attempts.at(-1)!.steps.find((step) => step.label === 'caught');
+        expect(caught?.error?.source).toMatchObject({ file: 'tests/carried.e2e.mjs', line: 13 });
+        // An error made after a step rejected with a string is no failure of that step, whatever it names as its cause.
+        const later = reported(outcome, 'fails with an error made after a step rejected with the string it has as its cause').attempts.at(-1)!;
+        expect(later.steps.find((step) => step.label === 'caught')?.error?.source).toMatchObject({ file: 'tests/carried.e2e.mjs', line: 19 });
+        expect(later.error).toMatchObject({ code: 'ERROR', source: { file: 'tests/carried.e2e.mjs', line: 20 } });
       } finally {
         project.cleanup();
       }

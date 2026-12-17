@@ -9,16 +9,20 @@ import { SetupPrompt } from '../../snippets/setup-prompt-card.jsx';
 
 export const migrationPrompt = `Migre os fluxos do Maestro deste projeto para o e2e, um fluxo por vez. Documentação: \`https://e2e.com/docs/migrate/maestro.md\` e \`https://e2e.com/docs/mobile.md\`
 
-1. Leia o guia de migração acima. Ele mapeia as opções de configuração e os comandos do Maestro que o e2e tem, e lista o que o e2e ainda não tem com o que usar hoje. O guia mobile cobre dispositivos e builds do app.
+1. Leia o guia de migração e o guia mobile.
 2. Os testes do e2e são em TypeScript. Se o projeto não tem \`package.json\`, como em um projeto nativo iOS ou Android, crie o projeto de testes em uma pasta \`e2e/\` ao lado do app.
-3. Se o projeto de testes não tiver configuração do e2e (\`e2e.config.ts\`, \`.mts\`, \`.js\` ou \`.mjs\`), rode \`npx e2e init --yes --engine mobile\` (ou o equivalente em pnpm ou bun) nesse projeto. Ele escreve uma configuração mobile com um alvo para a plataforma desta máquina e um teste de exemplo contra o app Settings, e ainda não instala nada. Reescreva \`tests/example.e2e.ts\` para o seu app ou apague esse arquivo.
-4. Leia a skill do e2e (\`.agents/skills/e2e/SKILL.md\`, \`.claude/skills/e2e/SKILL.md\` ou \`node_modules/e2e/skills/e2e/SKILL.md\`; se nenhum existir ainda, rode \`npx skills add e2e-inc/e2e\` ou instale as dependências primeiro) e siga-a em todos os passos abaixo.
-5. Se você rodou o init, me pergunte qual modelo usar nos passos do agente: uma assinatura do ChatGPT, GitHub Copilot, OpenCode Console ou SuperGrok, uma chave de API ou um modelo local. Configure o modelo com o pacote do provedor dele. Se o modelo exigir login, me passe o comando \`npx e2e login\` e espere até eu confirmar.
+3. Se eu escolhi só localizadores, pule a configuração do agente. Caso contrário, mantenha meu provedor ou pergunte sobre Claude Code, Codex, GitHub Copilot ou outra assinatura antes de oferecer um modelo local, acesso por API ou só localizadores.
+4. Para uma configuração nova, rode \`npx e2e init --yes --engine mobile\` no
+   projeto de testes (ou o equivalente em pnpm ou bun). Escolha um
+   \`--gateway <id>\` entre os listados em \`e2e init --help\`, ou
+   \`--gateway none\` para usar só localizadores. Adapte ou remova o exemplo
+   gerado.
+5. Siga a skill do e2e (\`.agents/skills/e2e/SKILL.md\`, \`.claude/skills/e2e/SKILL.md\` ou \`node_modules/e2e/skills/e2e/SKILL.md\`). Para um provedor novo, configure-o e mostre o comando de login, se algum for necessário. Espere eu fazer login se isso for pedido.
 6. Porte o \`appId\` dos fluxos e o \`.maestro/config.yaml\` para a configuração do e2e: um alvo por plataforma com \`mobile({ platform })\`, \`app: { bundleId }\` em cada alvo e as tags como \`{ tags }\` nos testes. Mova senhas e tokens de \`env\` para \`credentials\` ou \`secrets\`.
 7. Instale as dependências, depois rode \`npx e2e doctor\` (e2e 0.23.0 ou mais recente) e corrija o que ele apontar.
 8. Liste os fluxos e me pergunte qual mover primeiro. Sugira um cujos passos \`optional\` e ramificações \`runFlow: { when }\` precisem de atualização com frequência.
 9. Reescreva esse fluxo como um teste \`.e2e.ts\` em \`tests/\` (o e2e roda \`tests/**/*.e2e.ts\` por padrão), com uma chamada com await por comando. Comece cada teste com \`await app.open()\`. Siga as seções “Reescreva os seletores” e “O que é diferente de propósito” do guia: o e2e exige correspondência com a string inteira, falha com várias correspondências e não concede nenhuma permissão que a configuração não nomeie. Confira “O que o e2e ainda não tem” antes de portar um fluxo: para um comando listado ali, use a alternativa de “Use hoje”, ou deixe esse fluxo no Maestro e me diga por quê.
-10. Mantenha as asserções finais determinísticas, com asserções de localizador. Onde uma sequência de toques roteirizados quebra com frequência, proponha um objetivo \`agent.act\` no lugar dela.
+10. Ao usar passos do agente, prefira \`agent.act\` para fluxos de usuário. Termine com asserções de localizador.
 11. Faça o build e instale o app, rode o novo arquivo com \`npx e2e run <file>\` em cada alvo de plataforma e corrija-o até ele passar. Mantenha o fluxo do Maestro até eu confirmar que ele pode ser removido.
 12. Resuma quais fluxos foram movidos, quais ficaram no Maestro e por quê.`;
 
@@ -33,7 +37,7 @@ simulador ou emulador enquanto você move um fluxo por vez.
 
 </SetupPrompt>
 
-Para uma migração que se estende por várias sessões, instale a [skill `e2e`](/migrate#let-an-agent-migrate-the-suite) para que seu agente continue portando uma fatia por vez enquanto a suíte antiga continua passando.
+Para uma migração que se estende por várias sessões, instale a [skill `e2e`](/migrate#let-an-agent-migrate-the-suite) para que seu agente continue portando uma fatia por vez enquanto a suíte antiga continua verde.
 
 ## Porte a configuração
 

@@ -10,6 +10,12 @@ as pessoas usam, e onde as execuções falham. A telemetria vem ligada por
 padrão. Ela envia contagens e versões, nunca conteúdo de testes, conteúdo do
 app ou credenciais.
 
+No servidor MCP do plugin do Claude Code, a telemetria vem desligada por
+padrão. Para ativá-la, rode `/plugin configure e2e@e2e`, ligue
+**Share anonymous e2e MCP usage data?** e reinicie o Claude Code. Se você
+escolheu **Yes** antes, ligue a nova opção para ativar a telemetria de novo. As
+formas de desativação abaixo continuam valendo.
+
 ## Desativação
 
 Qualquer um destes desliga a telemetria:
@@ -36,9 +42,8 @@ export DO_NOT_TRACK=1                    # the cross-tool convention
 
 Para desligar a telemetria em um projeto, em todas as máquinas e na CI, defina
 [`telemetry: false`](/reference/config#telemetry) no `e2e.config.ts`. Todo
-comando que carrega a
-configuração lê essa chave. Para os comandos que não carregam, como `upgrade`
-e `guide`, defina `E2E_TELEMETRY_DISABLED=1`.
+comando que carrega a configuração lê essa chave. Para os comandos que não a
+carregam, como `upgrade` e `guide`, defina `E2E_TELEMETRY_DISABLED=1`.
 
 As variáveis de ambiente e a configuração prevalecem sobre a escolha salva.
 `e2e telemetry enable` desfaz um `disable` salvo. `e2e telemetry` imprime o

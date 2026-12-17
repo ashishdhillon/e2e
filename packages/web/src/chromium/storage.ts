@@ -1,0 +1,390 @@
+import { callAborted, ConfigurationError, raceAbort, withTimeout } from '@e2e-dev/core/engine';
+import type { Protocol } from 'devtools-protocol';
+import { isOrigin, type StorageSnapshot, type StoredOrigin as Origin } from '../storage-state.ts';
+import type { Connection, Session } from './cdp/connection.ts';
+import { savedCookieParams } from './cookies.ts';
+import { isDisconnectedError, isNavigationRaceError } from './errors.ts';
+import type { TargetRouter } from './targets.ts';
+
+type Database = NonNullable<Origin['indexedDB']>[number];
+type Store = Database['stores'][number];
+type KeyPath = Pick<Store, 'keyPath' | 'keyPathArray'>;
+
+/** The v1 wire tags for IndexedDB keys and values that cannot travel as plain JSON. */
+interface Encoded {
+  id?: number;
+  ref?: number;
+  v?: string;
+  bi?: string;
+  d?: string;
+  u?: string;
+  e?: { n: string; m: string; s: string };
+  r?: { p: string; f: string };
+  ab?: { b: string };
+  blob?: { b: string; type: string; file?: { name: string; lastModified: number } };
+  ta?: { k: string; b: string };
+  a?: unknown[];
+  o?: { k: string; v: unknown }[];
+  s?: unknown[];
+  m?: { k: unknown; v: unknown }[];
+}
+
+/** Runs entirely in an isolated world. CDP's own by-value JSON would lose typed arrays and dates. */
+async function originStorage(origin: string, seed?: Origin): Promise<Origin | undefined> {
+  if (location.origin !== origin) throw new Error('storage origin changed');
+  const arrays = new Map<string, new (buffer: ArrayBuffer) => ArrayBufferView>([
+    ['i8', Int8Array], ['ui8', Uint8Array], ['ui8c', Uint8ClampedArray], ['i16', Int16Array], ['ui16', Uint16Array],
+    ['i32', Int32Array], ['ui32', Uint32Array], ['f32', Float32Array], ['f64', Float64Array], ['bi64', BigInt64Array], ['bui64', BigUint64Array],
+    ['dv', DataView],
+    ...(typeof Float16Array === 'function' ? [['f16', Float16Array] as [string, new (buffer: ArrayBuffer) => ArrayBufferView]] : []),
+  ]);
+  const base64 = (bytes: Uint8Array): string => {
+    let text = '';
+    for (let i = 0; i < bytes.length; i += 8192) text += String.fromCharCode(...bytes.subarray(i, i + 8192));
+    return btoa(text);
+  };
+  const buffer = (encoded: string) => Uint8Array.from(atob(encoded), (char) => char.charCodeAt(0)).buffer;
+  const readBlobs: (() => Promise<void>)[] = [];
+  const pack = (name: 'key' | 'value', data: unknown) => {
+    const refs = new Map<object, number>();
+    let plain = true;
+    const encode = (item: unknown): unknown => {
+      if (item === null) return { v: 'null' };
+      if (typeof item === 'string' || typeof item === 'boolean') return item;
+      if (typeof item === 'number' && Number.isFinite(item) && !Object.is(item, -0)) return item;
+      if (typeof item === 'object') {
+        const object = Object.getPrototypeOf(item) === Object.prototype;
+        if (!object && !Array.isArray(item)) plain = false;
+        if (item instanceof Date) return { d: item.toJSON() };
+        if (item instanceof RegExp) return { r: { p: item.source, f: item.flags } };
+        if (item instanceof Error) return { e: { n: item.name, m: item.message, s: item.stack ?? '' } };
+        if (item instanceof ArrayBuffer) return { ab: { b: base64(new Uint8Array(item)) } };
+        for (const [k, ArrayType] of arrays) {
+          if (item instanceof ArrayType) return { ta: { k, b: base64(new Uint8Array(item.buffer, item.byteOffset, item.byteLength)) } };
+        }
+        const ref = refs.get(item);
+        if (ref !== undefined) {
+          plain = false;
+          return { ref };
+        }
+        const id = refs.size + 1;
+        refs.set(item, id);
+        if (item instanceof Blob) {
+          const blob = {
+            b: '', type: item.type,
+            ...(item instanceof File ? { file: { name: item.name, lastModified: item.lastModified } } : {}),
+          };
+          // Assign reference ids synchronously, then read the bytes after walking the records.
+          readBlobs.push(async () => { blob.b = base64(new Uint8Array(await item.arrayBuffer())); });
+          return { id, blob };
+        }
+        if (Array.isArray(item)) {
+          const out: unknown[] = [];
+          for (let i = 0; i < item.length; i += 1) {
+            if (!(i in item)) plain = false;
+            out.push(encode(item[i]));
+          }
+          return { id, a: out };
+        }
+        if (object) {
+          return { id, o: Object.entries(item).map(([k, value]) => ({ k, v: encode(value) })) };
+        }
+        if (item instanceof Map) return { id, m: [...item].map(([key, value]) => ({ k: encode(key), v: encode(value) })) };
+        if (item instanceof Set) return { id, s: [...item].map(encode) };
+        // Fallback for structured-cloneable platform objects (e.g. DOMPoint, DOMRect): serialize enumerable properties as a plain object so cookies and other storage stay exportable.
+        const entries: { k: string; v: unknown }[] = [];
+        for (const key in item as Record<string, unknown>) {
+          const val = (item as Record<string, unknown>)[key];
+          if (typeof val !== 'function') entries.push({ k: key, v: encode(val) });
+        }
+        return { id, o: entries };
+      }
+      plain = false;
+      return typeof item === 'bigint' ? { bi: String(item) } : { v: Object.is(item, -0) ? '-0' : String(item) };
+    };
+    const encoded = encode(data);
+    return plain ? { [name]: data } : { [`${name}Encoded`]: encoded };
+  };
+  const unpack = (data: unknown) => {
+    const refs = new Map<number, unknown>();
+    const decode = (item: unknown): unknown => {
+      if (typeof item !== 'object' || item === null) return item;
+      const tag = item as Encoded;
+      if (tag.ref !== undefined) return refs.get(tag.ref);
+      if (tag.v === 'null') return null;
+      if (tag.v === 'undefined') return undefined;
+      if (tag.v !== undefined) return Number(tag.v);
+      if (tag.bi !== undefined) return BigInt(tag.bi);
+      if (tag.d !== undefined) return new Date(tag.d);
+      if (tag.u !== undefined) return new URL(tag.u);
+      if (tag.r) return new RegExp(tag.r.p, tag.r.f);
+      if (tag.e) return Object.assign(new Error(tag.e.m), { name: tag.e.n, stack: tag.e.s });
+      if (tag.ab) return buffer(tag.ab.b);
+      if (tag.ta) {
+        const ArrayType = arrays.get(tag.ta.k);
+        if (!ArrayType) throw new Error('invalid typed array');
+        return new ArrayType(buffer(tag.ta.b));
+      }
+      const id = tag.id ?? 0;
+      if (tag.blob) {
+        const { b, type, file } = tag.blob;
+        const bytes = buffer(b);
+        const blob = file ? new File([bytes], file.name, { type, lastModified: file.lastModified }) : new Blob([bytes], { type });
+        refs.set(id, blob);
+        return blob;
+      }
+      if (tag.a) {
+        const array: unknown[] = [];
+        refs.set(id, array);
+        for (const value of tag.a) array.push(decode(value));
+        return array;
+      }
+      if (tag.s) {
+        const set = new Set();
+        refs.set(id, set);
+        for (const value of tag.s) set.add(decode(value));
+        return set;
+      }
+      if (tag.m) {
+        const map = new Map();
+        refs.set(id, map);
+        for (const { k, v } of tag.m) map.set(decode(k), decode(v));
+        return map;
+      }
+      if (tag.o) {
+        const object = {};
+        refs.set(id, object);
+        for (const { k, v } of tag.o) Object.defineProperty(object, k, { value: decode(v), enumerable: true, writable: true, configurable: true });
+        return object;
+      }
+      throw new Error('invalid IndexedDB record');
+    };
+    return decode(data);
+  };
+  const request = <T>(req: IDBRequest<T>): Promise<T> => new Promise((resolve, reject) => {
+    req.addEventListener('success', () => resolve(req.result));
+    req.addEventListener('error', () => reject(req.error));
+  });
+  const key = (keyPath: string | string[] | null): KeyPath =>
+    keyPath === null ? {} : Array.isArray(keyPath) ? { keyPathArray: keyPath } : { keyPath };
+  if (seed !== undefined) {
+    localStorage.clear();
+    for (const { name, value } of seed.localStorage) localStorage.setItem(name, value);
+    for (const db of seed.indexedDB ?? []) {
+      const open = indexedDB.open(db.name, db.version);
+      open.addEventListener('upgradeneeded', () => {
+        for (const store of db.stores) {
+          const target = open.result.createObjectStore(store.name, {
+            keyPath: store.keyPathArray ?? store.keyPath ?? null, autoIncrement: store.autoIncrement,
+          });
+          for (const index of store.indexes) {
+            target.createIndex(index.name, index.keyPathArray ?? index.keyPath!, { unique: index.unique, multiEntry: index.multiEntry });
+          }
+        }
+      });
+      const connection = await request(open);
+      try {
+        if (!db.stores.length) continue;
+        const transaction = connection.transaction([...connection.objectStoreNames], 'readwrite');
+        await new Promise<void>((resolve, reject) => {
+          transaction.addEventListener('complete', () => resolve());
+          transaction.addEventListener('abort', () => reject(transaction.error));
+          for (const store of db.stores) {
+            const target = transaction.objectStore(store.name);
+            for (const record of store.records) {
+              const value = 'value' in record ? record.value : unpack(record.valueEncoded);
+              const id = 'key' in record ? record.key : unpack(record.keyEncoded);
+              target.add(value, id as IDBValidKey | undefined);
+            }
+          }
+        });
+      } finally {
+        connection.close();
+      }
+    }
+    return;
+  }
+
+  const databases: Database[] = [];
+  for (const info of await indexedDB.databases()) {
+    if (info.name === undefined) throw new Error('missing database name');
+    const db = await request(indexedDB.open(info.name));
+    try {
+      const stores = await Promise.all([...db.objectStoreNames].map(async (name): Promise<Store> => {
+        const store = db.transaction(name).objectStore(name);
+        const indexes = [...store.indexNames].map((indexName) => {
+          const index = store.index(indexName);
+          return { name: index.name, ...key(index.keyPath), multiEntry: index.multiEntry, unique: index.unique };
+        });
+        const [keys, values] = await Promise.all([request(store.getAllKeys()), request(store.getAll())]);
+        const records = values.map((value, i) => ({
+          ...(store.keyPath === null ? pack('key', keys[i]) : {}), ...pack('value', value),
+        }));
+        return { name, ...key(store.keyPath), autoIncrement: store.autoIncrement, indexes, records };
+      }));
+      databases.push({ name: db.name, version: db.version, stores });
+    } finally {
+      db.close();
+    }
+  }
+  await Promise.all(readBlobs.map((read) => read()));
+  const entries = Object.keys(localStorage).filter((name) => !name.startsWith('__pwCoverage.'))
+    .map((name) => ({ name, value: localStorage.getItem(name)! }));
+  return { origin, localStorage: entries, indexedDB: databases };
+}
+
+const worlds = new WeakMap<Session, Map<string, Promise<Protocol.Page.CreateIsolatedWorldResponse>>>();
+
+/** A frame keeps its world until the document changes or the frame leaves. */
+function storageWorld(session: Session, frameId: string): Promise<Protocol.Page.CreateIsolatedWorldResponse> {
+  let frames = worlds.get(session);
+  if (!frames) {
+    const cache = new Map<string, Promise<Protocol.Page.CreateIsolatedWorldResponse>>();
+    frames = cache;
+    worlds.set(session, frames);
+    const off = [
+      session.on('Page.frameNavigated', ({ frame }) => cache.delete(frame.id)),
+      session.on('Page.frameDetached', (event) => cache.delete(event.frameId)),
+      session.on('Runtime.executionContextsCleared', () => cache.clear()),
+    ];
+    session.onDetach(() => {
+      for (const remove of off) remove();
+      cache.clear();
+      worlds.delete(session);
+    });
+  }
+  let world = frames.get(frameId);
+  if (!world) {
+    world = session.send('Page.createIsolatedWorld', { frameId, worldName: 'e2e-storage' });
+    frames.set(frameId, world);
+    void world.catch(() => { if (frames.get(frameId) === world) frames.delete(frameId); });
+  }
+  return world;
+}
+
+/** Passes saved data as protocol arguments so no saved string becomes JavaScript source. */
+async function storageForFrame(session: Session, frameId: string, origin: string, seed?: Origin): Promise<unknown> {
+  const { executionContextId } = await storageWorld(session, frameId);
+  const { result, exceptionDetails } = await session.send('Runtime.callFunctionOn', {
+    executionContextId, functionDeclaration: originStorage.toString(),
+    arguments: [{ value: origin }, ...(seed === undefined ? [] : [{ value: seed }])],
+    awaitPromise: true, returnByValue: true,
+  });
+  if (exceptionDetails) throw new Error('the browser could not access origin storage');
+  return result.value;
+}
+
+/** Prefer live frames and read closed origins in a background target of the same context. */
+export async function exportStorageState(
+  connection: Connection, browserContextId: string | undefined, openSessions: readonly Session[],
+  knownOrigins: ReadonlySet<string> = new Set(), router?: TargetRouter, signal = new AbortController().signal,
+): Promise<StorageSnapshot> {
+  const { cookies } = await connection.root.send('Storage.getCookies', browserContextId === undefined ? {} : { browserContextId });
+  const frames = new Map<string, { session: Session; id: string }>();
+  const visit = async (session: Session, { frame, childFrames }: Protocol.Page.FrameTree): Promise<void> => {
+    const url = URL.parse(frame.url);
+    if (url && (url.protocol === 'http:' || url.protocol === 'https:') && frame.securityOrigin !== '://') {
+      const storageKey = await session.send('Storage.getStorageKeyForFrame', { frameId: frame.id })
+        .then((res) => res.storageKey)
+        .catch(() => undefined);
+      if (storageKey === `${url.origin}/`) frames.set(url.origin, { session, id: frame.id });
+    }
+    for (const child of childFrames ?? []) await visit(session, child);
+  };
+  const ignoreClosedFrame = (cause: unknown) => {
+    if (connection.isClosed() || (!isDisconnectedError(cause) && !isNavigationRaceError(cause))) throw cause;
+  };
+  for (const session of openSessions) {
+    await session.send('Page.getFrameTree').then(({ frameTree }) => visit(session, frameTree)).catch(ignoreClosedFrame);
+  }
+  const origins: Origin[] = [];
+  for (const origin of new Set([...frames.keys(), ...knownOrigins])) {
+    signal.throwIfAborted();
+    const frame = frames.get(origin);
+    const live = frame && await storageForFrame(frame.session, frame.id, origin).catch(ignoreClosedFrame);
+    const value = live ?? await backgroundStorage(connection, browserContextId, origin, router, signal);
+    if (!isOrigin(value)) throw new Error('invalid origin storage returned by browser');
+    if (value.localStorage.length || value.indexedDB?.length) origins.push(value);
+  }
+  return {
+    cookies: cookies.map(({ name, value, domain, path, expires, secure, httpOnly, sameSite, partitionKey }) => ({
+      name, value, domain, path, expires, secure, httpOnly, sameSite: sameSite ?? 'Lax',
+      ...(partitionKey === undefined ? {} : { partitionKey: partitionKey.topLevelSite, _crHasCrossSiteAncestor: partitionKey.hasCrossSiteAncestor }),
+    })),
+    origins,
+  };
+}
+
+/** Loads a synthetic same-origin document without contacting the app or running its service workers. */
+async function backgroundStorage(
+  connection: Connection, browserContextId: string | undefined, origin: string, router: TargetRouter | undefined, signal: AbortSignal, seed?: Origin,
+): Promise<unknown> {
+  const url = new URL(origin);
+  if (!/^https?:$/.test(url.protocol) || url.href !== `${url.origin}/`) throw new Error('invalid storage origin');
+  if (seed && !seed.localStorage.length && !seed.indexedDB?.length) return;
+  const { root } = connection;
+  if (router) await raceAbort(() => router.enable(), signal, 'browser storage');
+  const disconnected = new AbortController();
+  const off = connection.onClose(() => disconnected.abort());
+  const active = AbortSignal.any([signal, disconnected.signal]);
+  const wait = <T>(work: Promise<T>) => raceAbort(work, active, 'browser storage');
+  let release: (() => void) | undefined;
+  // Register the claim before CDP can report the target, even on a synchronous transport.
+  const created = Promise.resolve().then(() => {
+    active.throwIfAborted();
+    return root.send('Target.createTarget', {
+      ...(browserContextId === undefined ? {} : { browserContextId }), url: 'about:blank', background: true,
+    });
+  });
+  try {
+    const attached = router && new Promise<Protocol.Target.AttachedToTargetEvent>((resolve) => {
+      release = router.claimBackground(browserContextId, created, resolve);
+    });
+    const { targetId } = await wait(created);
+    const { sessionId } = await wait(attached ?? root.send('Target.attachToTarget', { targetId, flatten: true }));
+    const session = connection.session(sessionId);
+    await wait(Promise.all([
+      session.send('Page.enable'),
+      session.send('Network.setBypassServiceWorker', { bypass: true }),
+      session.send('Fetch.enable', { patterns: [{ urlPattern: '*' }] }),
+      session.send('Runtime.runIfWaitingForDebugger'),
+    ]));
+    session.on('Fetch.requestPaused', ({ requestId }) => {
+      void session.send('Fetch.fulfillRequest', {
+        requestId, responseCode: 200, responseHeaders: [{ name: 'Content-Type', value: 'text/html' }],
+        body: Buffer.from('<html></html>').toString('base64'),
+      }).catch(() => session.send('Fetch.failRequest', { requestId, errorReason: 'Aborted' }).catch(() => undefined));
+    });
+    const [navigation] = await wait(Promise.all([
+      session.once('Page.frameNavigated', ({ frame }) => frame.parentId === undefined),
+      session.send('Page.navigate', { url: url.href }).then(({ errorText }) => {
+        if (errorText) throw new Error('storage navigation failed');
+      }),
+    ]));
+    return await wait(storageForFrame(session, navigation.frame.id, url.origin, seed));
+  } finally {
+    off();
+    release?.();
+    const closed = created.then(({ targetId }) => withTimeout(root.send('Target.closeTarget', { targetId }), 5_000,
+      () => new Error('Chromium did not close the storage target in time')));
+    if (active.aborted) void closed.catch(() => undefined);
+    else await wait(closed);
+  }
+}
+
+/** Seeds a new, unpublished browser context without leaking rejected credentials through errors. */
+export async function importStorageState(
+  connection: Connection, browserContextId: string | undefined, state: StorageSnapshot, router?: TargetRouter, signal = new AbortController().signal,
+): Promise<void> {
+  const context = browserContextId === undefined ? {} : { browserContextId };
+  try {
+    await raceAbort(() => connection.root.send('Storage.setCookies', {
+      ...context,
+      cookies: state.cookies.map(savedCookieParams),
+    }), signal, 'browser storage');
+    for (const entry of state.origins) await backgroundStorage(connection, browserContextId, entry.origin, router, signal, entry);
+  } catch {
+    if (signal.aborted) throw callAborted(signal, 'browser storage');
+    throw new ConfigurationError('SESSION_INVALID', 'the browser rejected the saved storage state');
+  }
+}

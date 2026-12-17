@@ -7,8 +7,8 @@ import { SetupPrompt } from '../snippets/setup-prompt-card.jsx';
 
 export const setupPrompt = `Set up e2e end-to-end tests in this Next.js app. Docs: \`https://e2e.com/docs/frameworks/nextjs.md\`
 
-1. If I chose locators only, skip agent setup. Otherwise keep my provider or ask about Claude Code, Codex, GitHub Copilot or another plan before offering local models, API access or locators only.
-2. For a new config, run \`npx e2e init --yes --gateway <id>\` (use \`none\` for locators only). Follow the e2e \`SKILL.md\`.
+1. Keep my chosen or configured provider. If I haven't chosen, ask which login to use (Claude Code, Codex, GitHub Copilot or another subscription) before offering a local model or API access. Stop and wait for my reply before setup or writing tests. Use locators only on explicit request, even without an API key.
+2. For a new config, run \`npx e2e init --yes --gateway <id>\` (use \`--gateway none\` for locators only). Follow the e2e \`SKILL.md\`.
 3. Check \`next dev\` locally and \`next start\` in CI with this app's port and package manager.
 4. Install dependencies. If I need to sign in, show the command and wait.
 5. Run the example and test the main flow. Fix failures using "Fix Next.js problems".`;

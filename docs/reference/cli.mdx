@@ -87,6 +87,11 @@ An option with no default listed is off unless given.
 Scaffolds a project and adds `e2e` to `devDependencies`. It skips existing
 config and test files.
 
+For a new config, `--yes` without `--gateway` selects Vercel AI Gateway.
+A coding agent should first ask which login to use and wait for your
+choice. Pass `--gateway codex`, `--gateway claude-code` or `--gateway copilot`
+to use an existing login. Choose `--gateway none` for locators only.
+
 <CodeGroup>
 ```bash npm
 npx e2e init --yes
@@ -854,7 +859,10 @@ a fresh checkout, as in CI, there is no record and every test runs.
   the tests that passed before it. A run without the flag adds nothing to the record, and takes
   out the tests it saw fail or did not reach. A run with
   [`ignoreSnapshots`](/reference/config#ignoresnapshots) on keeps a record
-  of its own, so its passes leave out no test of a run that compares.
+  of its own, so its passes leave out no test of a run that compares. A run
+  keeps one of its own for each set of targets that have
+  [`failOnAppError`](/reference/config#failonapperror) on, so turning it on
+  or off for a target runs every test again.
 - A test the run does not select, as under `--grep`, a positional,
   `--target`, or `--last-failed`, keeps its tree, so a later run still runs
   it once a file has changed since.

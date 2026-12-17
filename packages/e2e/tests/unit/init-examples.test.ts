@@ -268,6 +268,13 @@ describe('e2e init --example', () => {
     expect(output()).toContain('with-vite');
   });
 
+  it('asks only for --yes when a named example runs without a terminal', async () => {
+    expect(await init(dir, { interactive: false, example: 'with-vite' })).toMatchObject({ exitCode: 2, result: 'not-interactive' });
+    expect(clack.select).not.toHaveBeenCalled();
+    expect(output()).toContain('--yes');
+    expect(output()).not.toContain('--gateway');
+  });
+
   it('removes the copied example when the wizard is cancelled, keeping what was there', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response(new Uint8Array(viteTarball()))));
     mkdirSync(path.join(dir, '.git'));

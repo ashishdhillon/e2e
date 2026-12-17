@@ -7,11 +7,12 @@ import { SetupPrompt } from '../../snippets/setup-prompt-card.jsx';
 
 export const setupPrompt = `Configure testes end-to-end com o e2e neste app Next.js. Documentação: \`https://e2e.com/docs/frameworks/nextjs.md\`
 
-1. Rode \`npx e2e init --yes\` (ou o equivalente em pnpm ou bun para este projeto).
-2. Verifique se o alvo que o init escreveu em e2e.config.ts corresponde ao da página: \`next dev\` localmente, \`next start\` quando CI estiver definida, na porta e com o gerenciador de pacotes que este app usa. Corrija-o se não corresponder.
-3. Pergunte-me qual modelo usar nos passos do agente e configure-o como https://e2e.com/docs/models.md indica.
-4. Instale as dependências, rode o teste de exemplo e corrija os erros até ele passar. Confira primeiro a seção “Corrija problemas do Next.js” da página.
-5. Escreva um teste para o fluxo de usuário mais importante deste app, rode-o e itere até ele passar.`;
+1. Se eu escolhi só localizadores, pule a configuração do agente. Caso contrário, mantenha meu provedor ou pergunte sobre Claude Code, Codex, GitHub Copilot ou outro plano antes de oferecer modelos locais, acesso por API ou só localizadores.
+2. Para uma configuração nova, rode \`npx e2e init --yes --gateway <id>\` (use
+   \`none\` para ficar só com localizadores). Siga o \`SKILL.md\` do e2e.
+3. Confira o \`next dev\` localmente e o \`next start\` na CI com a porta e o gerenciador de pacotes deste app.
+4. Instale as dependências. Se eu precisar fazer login, mostre o comando e espere.
+5. Rode o exemplo e teste o fluxo principal. Corrija as falhas com a seção “Corrija problemas do Next.js”.`;
 
 Adicione o e2e a um app Next.js existente. O e2e inicia o `next dev`
 localmente e o `next start` na CI, e roda seus testes no Chromium. Começando

@@ -14,8 +14,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { secrets } from 'e2e';
 import { web } from '../../src/engine.ts';
 import type { WebOptions } from '../../src/options.ts';
-import type { PlaywrightSurface } from '../../src/surface.ts';
-import { appAt, driverOf, call, openHandle, startWorker, type Driver } from '../helpers/harness.ts';
+import { appAt, driverOf, call, openHandle, startWorker, type Driver, type AnySurface, focusOpened } from '../helpers/harness.ts';
 
 declare global {
   interface Window {
@@ -54,7 +53,7 @@ describe('init scripts', () => {
   });
 
   /** Starts one worker of `web(options)` and runs `body` on one handle with its web context. */
-  async function attempt(options: WebOptions, body: (browser: Driver, surface: PlaywrightSurface) => Promise<void>): Promise<void> {
+  async function attempt(options: WebOptions, body: (browser: Driver, surface: AnySurface) => Promise<void>): Promise<void> {
     const { worker } = await startWorker(options, { projectRoot, app: appAt(`${url}/`) });
     try {
       const opened = await openHandle(worker);
@@ -81,15 +80,17 @@ describe('init scripts', () => {
       const expected = ['source', 'file', 'function', 'method'];
       await browser.shown.navigate('/framed');
       expect(await seenAtBoot(browser)).toEqual(expected);
-      const frame = surface.requirePage().frames()[1]!;
-      await frame.waitForLoadState();
-      expect(await frame.evaluate(() => window.seenAtBoot)).toEqual(expected);
+      expect(await browser.shown.evaluate(() => window.frames[0]!.seenAtBoot ?? null)).toEqual(expected);
 
-      const opened = surface.requireContext().waitForEvent('page');
-      await browser.shown.evaluate((target) => { window.open(target); return null; }, `${url}/`);
-      const tab = await opened;
-      await tab.waitForLoadState();
-      expect(await tab.evaluate(() => window.seenAtBoot)).toEqual(expected);
+      const blank = await surface.screens.open!(operation());
+      await surface.screens.focus({ id: blank.id }, operation());
+      expect(await browser.shown.evaluate(() => window.trail ?? null)).toEqual(expected);
+      await surface.screens.close({ id: blank.id }, operation());
+
+      await focusOpened(surface, async () => {
+        await browser.shown.evaluate((target) => { window.open(target); return null; }, `${url}/`);
+      });
+      await expect.poll(() => seenAtBoot(browser)).toEqual(expected);
 
       await surface.reset(operation());
       await browser.shown.navigate('/');

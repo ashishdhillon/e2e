@@ -1,14 +1,21 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Page } from 'playwright-core';
+import { ProtocolError } from '../../src/chromium/cdp/connection.ts';
+import { ChromiumSurface } from '../../src/chromium/surface.ts';
+import type { CdpPage } from '../../src/chromium/page.ts';
 import { selectorNode } from '../../src/locators.ts';
-import { driverOf, call, openHandle, startWorker, type OpenedHandle, type Driver } from '../helpers/harness.ts';
-import type { WebWorker } from '../../src/worker.ts';
+import { driverOf, call, openHandle, startWorker, testPage, type OpenedHandle, type Driver, type AnyWorker, type TestPage } from '../helpers/harness.ts';
 
 describe('screen.evaluate error boundaries', () => {
-  let worker: WebWorker;
+  let worker: AnyWorker;
   let opened: OpenedHandle;
-  let page: Page;
+  let page: TestPage;
   let browser: Driver;
+
+  /** The CDP page of the shown tab. */
+  const cdpPage = (): CdpPage => {
+    if (!(opened.handle instanceof ChromiumSurface)) throw new Error('these cases drive the Chromium engine');
+    return opened.handle.target(undefined).page;
+  };
 
   beforeAll(async () => {
     ({ worker } = await startWorker());
@@ -16,7 +23,7 @@ describe('screen.evaluate error boundaries', () => {
 
   beforeEach(async () => {
     opened = await openHandle(worker);
-    page = await opened.handle.ensurePage();
+    page = await testPage(opened.handle);
     browser = driverOf(opened.handle, [], { action: 1_000 });
   });
 
@@ -41,29 +48,22 @@ describe('screen.evaluate error boundaries', () => {
   });
 
   it.each([
-    'page.evaluate: Target page, context or browser has been closed',
-    'page.evaluate: Execution context was destroyed, most likely because of a navigation.',
-  ])('keeps a Playwright rejection as infrastructure: %s', async (message) => {
-    vi.spyOn(page, 'evaluateHandle').mockRejectedValueOnce(new Error(message));
+    'Target closed',
+    'Session closed. Most likely the page has been closed.',
+  ])('keeps a protocol rejection as infrastructure: %s', async (message) => {
+    vi.spyOn(cdpPage(), 'evaluateMainWorld').mockRejectedValueOnce(new ProtocolError('Runtime.callFunctionOn', message));
     await expect(browser.shown.evaluate('() => 1')).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
   });
 
-  it('keeps a Playwright timeout as OPERATION_TIMEOUT', async () => {
-    const error = new Error('page.evaluate: Timeout 1000ms exceeded.');
-    error.name = 'TimeoutError';
-    vi.spyOn(page, 'evaluateHandle').mockRejectedValueOnce(error);
-    await expect(browser.shown.evaluate('() => 1')).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
+  it('times out an evaluation that never settles as OPERATION_TIMEOUT', async () => {
+    await expect(browser.shown.evaluate('() => new Promise(() => {})')).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
   });
 
-  it.each(['page', 'context'] as const)('keeps a real %s closure during evaluation as infrastructure', async (target) => {
-    let ready!: () => void;
-    const started = new Promise<void>((resolve) => { ready = resolve; });
-    await page.exposeFunction('__e2eReady', ready);
-    const pending = browser.shown.evaluate('async () => { await globalThis.__e2eReady(); await new Promise(() => {}); }');
+  it('keeps a real page closure during evaluation as infrastructure', async () => {
+    const pending = browser.shown.evaluate('async () => { globalThis.__e2eStarted = true; await new Promise(() => {}); }');
     const rejected = pending.catch((cause: unknown) => cause);
-    await started;
-    if (target === 'page') await page.close();
-    else await page.context().close();
+    await vi.waitFor(async () => expect(await page.evaluate('globalThis.__e2eStarted === true')).toBe(true));
+    await cdpPage().close();
     expect(await rejected).toMatchObject({ code: 'ENGINE_FAILURE' });
   });
 
@@ -114,9 +114,10 @@ describe('screen.evaluate error boundaries', () => {
     )).resolves.toEqual({ items: [1, 'two'], ok: true });
   });
 
-  it('fails a later evaluate and a locate as EVALUATE_FAILED once the page replaced Map', async () => {
+  it('keeps evaluating, and fails a locate as EVALUATE_FAILED, once the page replaced Map', async () => {
     await page.setContent('<div>cart</div><script>window.Map = 1;</script>');
-    await expect(browser.shown.evaluate('() => 1')).rejects.toMatchObject({ code: 'EVALUATE_FAILED' });
+    // Test code runs through a boundary that needs no page built-in; the reader does need Map.
+    await expect(browser.shown.evaluate('() => typeof window.Map')).resolves.toBe('number');
     await expect(opened.handle.locate(selectorNode('div'), call({ timeoutMs: 5_000 })))
       .rejects.toMatchObject({ code: 'EVALUATE_FAILED', category: 'test' });
   });

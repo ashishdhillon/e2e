@@ -1,0 +1,47 @@
+import { describe, expect, it } from 'vitest';
+import { screenshotBytes } from '../../src/capture.ts';
+import { DevTools } from '../../src/devtools.ts';
+import { PageTarget } from '../../src/page.ts';
+import { answeringSession } from './helpers/session.ts';
+
+/** What the window's protocol session answers each command with: a document with nothing to mask, masks that stay placed, and an empty image. */
+const ANSWERS: Readonly<Record<string, object>> = {
+  'DOMSnapshot.captureSnapshot': { documents: [{ nodes: {}, layout: { nodeIndex: [] } }], strings: [] },
+  'Page.getFrameTree': { frameTree: { frame: { id: 'F' } } },
+  'Page.createIsolatedWorld': { executionContextId: 1 },
+  'Runtime.evaluate': { result: { value: { count: 0, boxes: '', placed: true } } },
+  'Page.captureScreenshot': { data: '' },
+};
+
+/** A window whose protocol session answers at once, and runs `onCapture` on its page as the screenshot is taken. */
+function windowWith(onCapture: (page: PageTarget) => void) {
+  const page = new PageTarget('1', answeringSession((method) => {
+    if (method === 'Page.captureScreenshot') {
+      onCapture(page);
+    }
+
+    return ANSWERS[method] ?? {};
+  }), 'file:///1.html');
+
+  return { page, serial: 1 };
+}
+
+describe('screenshotBytes', () => {
+  it('withholds the screenshot when a window leaves the app during capture', async () => {
+    let left = false;
+    const window = windowWith(() => {
+      left = true;
+    });
+
+    await expect(screenshotBytes(new DevTools(), window, () => (left ? 'the window left the app' : undefined))).rejects.toMatchObject({ code: 'POLICY_DENIED', message: 'the window left the app' });
+  });
+
+  it('withholds the screenshot when a window loads another document during capture', async () => {
+    const window = windowWith((page) => page.documentChanged());
+
+    await expect(screenshotBytes(new DevTools(), window, () => undefined)).rejects.toMatchObject({
+      code: 'POLICY_DENIED',
+      message: 'the window loaded another document while the screenshot was taken, so the screenshot is withheld',
+    });
+  });
+});

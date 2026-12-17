@@ -15,10 +15,8 @@ import type {
   TextPattern,
 } from '@e2e-dev/core/engine';
 import type { WebEngine } from '../../src/index.ts';
-import type { PlaywrightSurface } from '../../src/surface.ts';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
-import { appAt, call, openHandle, startWorker, type OpenedHandle } from '../helpers/harness.ts';
-import type { WebWorker } from '../../src/worker.ts';
+import { appAt, call, openHandle, startWorker, testPage, type OpenedHandle, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
 
 function operation(): EngineCall {
   return call({ timeoutMs: 30_000 });
@@ -62,7 +60,7 @@ function* walk(node: SemanticNode): Generator<SemanticNode> {
 /** One worker on the fixture app's site, and one handle on it. */
 interface Booted {
   readonly engine: WebEngine;
-  readonly worker: WebWorker;
+  readonly worker: AnyWorker;
   readonly opened: OpenedHandle;
 }
 
@@ -79,7 +77,7 @@ async function shutdown(booted: Booted | undefined): Promise<void> {
 describe('locators inside closed shadow roots', () => {
   let app: FixtureApp;
   let booted: Booted;
-  let handle: PlaywrightSurface;
+  let handle: AnySurface;
   const op = operation();
   const locate = (expression: LocatorExpression) => handle.locate(expression, op);
 
@@ -245,7 +243,7 @@ describe('locators inside closed shadow roots', () => {
 describe('match order across one closed root', () => {
   let app: FixtureApp;
   let booted: Booted;
-  let handle: PlaywrightSurface;
+  let handle: AnySurface;
   const op = operation();
 
   beforeAll(async () => {
@@ -269,5 +267,45 @@ describe('match order across one closed root', () => {
     expect(located.map((node) => node.name)).toEqual(['Beta', 'Alpha']);
     const first = await handle.locate({ kind: 'index', source: byRole('button'), index: 'first' }, op);
     expect(first.map((node) => node.name)).toEqual(['Beta']);
+  });
+});
+
+describe('mixed states inside a closed shadow root', () => {
+  let app: FixtureApp;
+  let booted: Booted;
+  let handle: AnySurface;
+  const op = operation();
+  const withStates = (role: string, states: SemanticQuery['states']): LocatorExpression => query({ kind: 'role', value: exact(role), ...(states === undefined ? {} : { states }) });
+
+  beforeAll(async () => {
+    app = await startFixtureApp();
+    booted = await boot(app);
+    ({ opened: { handle } } = booted);
+    await handle.navigate({ url: `${app.url}/closed-order` }, op);
+    await (await testPage(handle)).evaluate(() => {
+      document.body.innerHTML = '<input type="checkbox" aria-label="Light partial"><div id="host"></div>';
+      document.querySelector('input')!.indeterminate = true;
+      const root = document.getElementById('host')!.attachShadow({ mode: 'closed' });
+      root.innerHTML = '<input type="checkbox" aria-label="Partial"><input type="checkbox" aria-label="Off">'
+        + '<div role="switch" aria-checked="MIXED" aria-label="Some" tabindex="0"></div>'
+        + '<button aria-pressed="mixed">Half</button><button aria-pressed="false">Up</button>';
+      root.querySelector('input')!.indeterminate = true;
+    });
+  });
+
+  afterAll(async () => {
+    await shutdown(booted);
+    await app.close();
+  });
+
+  it('matches a mixed control with neither state, as Playwright\'s role selector does', async () => {
+    const names = async (expression: LocatorExpression) => (await handle.locate(expression, op)).map((node) => node.name);
+    expect(await names(withStates('checkbox', undefined))).toEqual(['Light partial', 'Partial', 'Off']);
+    expect(await names(withStates('checkbox', { checked: false }))).toEqual(['Off']);
+    expect(await names(withStates('checkbox', { checked: true }))).toEqual([]);
+    expect(await names(withStates('switch', { checked: false }))).toEqual([]);
+    expect(await names(withStates('switch', { checked: true }))).toEqual([]);
+    expect(await names(withStates('button', { pressed: false }))).toEqual(['Up']);
+    expect(await names(withStates('button', { pressed: true }))).toEqual([]);
   });
 });

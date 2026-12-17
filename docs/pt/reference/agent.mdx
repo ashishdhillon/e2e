@@ -79,8 +79,9 @@ const { summary, cache } = await agent.act('Sign in', {
 | `onAction` | [`ActionHook`](#types) | nenhum |
 | `onBeforeAction` | [`BeforeActionHook`](#types) | nenhum |
 
-As mesmas opções valem para [contextos de inicializações](/core#replay-recorded-steps).
-Use `context.create({ name })` para separar as gravações deles por fluxo.
+As mesmas opções valem para os [contextos que você
+inicia](/core#replay-recorded-steps). Passe `name` a `launch` para separar as
+gravações por fluxo.
 
 Os valores de `params` vêm do seu código, nunca do modelo. Eles são seguros
 para JSON, com no máximo 64 KiB e 32 níveis de profundidade. Envolva em
@@ -412,9 +413,7 @@ com Shift estende uma seleção.
 - Um caminho fora do projeto (também por um link simbólico), ou um que indica
   um arquivo oculto ou um arquivo dentro de um diretório oculto como `.env`,
   `.git` ou `.e2e`, é recusado com `POLICY_DENIED`.
-- Um caminho que não indica um arquivo regular, ou que o sistema de arquivos
-  não consegue resolver (um loop de links simbólicos, um diretório ilegível),
-  é `INVALID_ARGUMENT`.
+- Um caminho que não indica um arquivo regular é `INVALID_ARGUMENT`.
 - `sample:photo.png`, `sample:photo.jpg`, `sample:document.pdf`,
   `sample:notes.txt`, `sample:table.csv` e `sample:empty.txt` indicam
   pequenos arquivos que o e2e inclui, para que o agente possa tentar um upload

@@ -195,6 +195,13 @@ export const JUDGMENT_REQUEST = [
   'Respond with { "protocolVersion": "agent-judgment-2", "explanation": <short reason grounded in the observation>, "verdict": "holds" | "fails" | "inconclusive" }.',
 ].join('\n');
 
+/** A plan can propose a check whose outcome the current screen cannot show yet. */
+export const PLAN_REQUEST = [
+  'Choose the next step or conclude the exploration using the goal, the run so far, and the current observation.',
+  'You can plan a check before its outcome is visible. Base any assessment on what was actually observed.',
+  'Return the decision as one JSON object with every field present.',
+].join('\n');
+
 /**
  * Request text for structured extraction. The envelope's `found: false` is
  * the answer for data the screen does not show, so a required field is never

@@ -18,17 +18,23 @@ export function closedScreen(screen: string): TestError {
   return new TestError('ACTION_FAILED', `${screen === FIRST_SCREEN ? 'the first screen, the one `screen` stays on,' : 'the screen'} has closed; context.screens() lists the open ones`);
 }
 
-export class TabSet {
-  private list: AttemptTab[] = [];
-  private readonly ids = new Map<AttemptTab, string>();
-  private readonly byId = new Map<string, AttemptTab>();
+/** What the set reads of a tab: whether its page closed, and the references it forgets with it. */
+interface SetTab {
+  readonly page: { isClosed(): boolean };
+  readonly refs: { clear(): void };
+}
+
+export class TabSet<Tab extends SetTab = AttemptTab> {
+  private list: Tab[] = [];
+  private readonly ids = new Map<Tab, string>();
+  private readonly byId = new Map<string, Tab>();
   /** Counts the tabs of the attempt, so an id is never given twice in it. */
   private ordinal = 0;
   /** Kept once it has closed, so a call naming it fails instead of reading another tab. */
-  private first: AttemptTab | undefined;
+  private first: Tab | undefined;
 
   /** The tabs whose close has not been read yet, in the order they opened. */
-  get open(): readonly AttemptTab[] {
+  get open(): readonly Tab[] {
     return this.list;
   }
 
@@ -43,7 +49,7 @@ export class TabSet {
    * opened never is: whether it opened before or after the last tab closed
    * is the browser's event order, which decides nothing here.
    */
-  add(tab: AttemptTab, origin: TabOrigin): void {
+  add(tab: Tab, origin: TabOrigin): void {
     if (origin === 'first' || (origin === 'attempt' && (this.first === undefined || !this.anyOpen))) this.first = tab;
     this.ordinal += 1;
     const id = `tab-${String(this.ordinal)}`;
@@ -58,7 +64,7 @@ export class TabSet {
   }
 
   /** Forgets a tab that closed, with the nodes read on it. */
-  drop(tab: AttemptTab): void {
+  drop(tab: Tab): void {
     tab.refs.clear();
     const id = this.ids.get(tab);
     if (id === undefined) return;
@@ -81,25 +87,25 @@ export class TabSet {
    * is never answered with another. With no tab open the first one is not
    * lost: the next one the attempt opens takes its place.
    */
-  named(screen: string): AttemptTab {
+  named(screen: string): Tab {
     if (screen === FIRST_SCREEN && (this.first === undefined || !this.anyOpen)) throw invalidState(NO_PAGE_OPEN);
     const tab = screen === FIRST_SCREEN ? this.first : this.byId.get(screen);
     if (tab === undefined || !this.ids.has(tab)) throw closedScreen(screen);
     return tab;
   }
 
-  has(tab: AttemptTab): boolean {
+  has(tab: Tab): boolean {
     return this.ids.has(tab);
   }
 
   /** The id an open tab has as a screen. */
-  idOf(tab: AttemptTab): string {
+  idOf(tab: Tab): string {
     const id = this.ids.get(tab);
     if (id === undefined) throw new TestError('ACTION_FAILED', 'the tab has closed');
     return id;
   }
 
-  isFirst(tab: AttemptTab): boolean {
+  isFirst(tab: Tab): boolean {
     return this.first === tab;
   }
 }

@@ -19,8 +19,7 @@
  */
 
 import { appendFileSync, readFileSync } from 'node:fs';
-
-const API = 'https://api.github.com';
+import { rest } from '../github/client.ts';
 
 export interface PullRequest {
   number: number;
@@ -62,11 +61,7 @@ export async function triggeringPullRequest(): Promise<PullRequest | undefined> 
   const run = (JSON.parse(readFileSync(eventPath, 'utf8')) as { workflow_run: WorkflowRun }).workflow_run;
   if (run.head_repository === null || run.head_branch === null) return undefined;
   const query = new URLSearchParams({ state: 'open', head: `${run.head_repository.owner.login}:${run.head_branch}`, per_page: '100' });
-  const response = await fetch(`${API}/repos/${repo}/pulls?${query}`, {
-    headers: { authorization: `Bearer ${token}`, accept: 'application/vnd.github+json', 'x-github-api-version': '2022-11-28' },
-  });
-  if (!response.ok) throw new Error(`GET /pulls: ${response.status} ${await response.text()}`);
-  const pr = matchPullRequest(run, (await response.json()) as PullRequest[]);
+  const pr = matchPullRequest(run, (await rest(`/pulls?${query}`)) as PullRequest[]);
   if (pr === undefined) console.log(`no open pull request from ${run.head_repository.full_name}:${run.head_branch} is at ${run.head_sha}`);
   return pr;
 }

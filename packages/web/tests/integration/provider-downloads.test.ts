@@ -13,13 +13,11 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeAll, afterAll, describe, expect, it } from 'vitest';
 import type { EngineEvent, EngineProvisionResult } from '@e2e-dev/core/engine';
-import { web, surfaceOf, type BrowserProvider, type BrowserProviderScope } from '../../src/index.ts';
+import { web, type BrowserProvider, type BrowserProviderScope } from '../../src/index.ts';
 import type { WebResource } from '../../src/provider.ts';
-import type { PlaywrightSurface } from '../../src/surface.ts';
 import { closeRemoteChrome, launchRemoteChrome, type RemoteChrome } from '../helpers/cdp-host.ts';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
-import { appAt, driverOf, call, openHandle, startWorker } from '../helpers/harness.ts';
-import type { WebWorker } from '../../src/worker.ts';
+import { testPage, appAt, driverOf, call, openHandle, startWorker, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
 
 const cleanup = () => ({ signal: AbortSignal.timeout(10_000) });
 
@@ -28,7 +26,7 @@ describe.each<BrowserProviderScope>(['worker', 'attempt'])('downloads through a 
   let remoteDisk: string | undefined;
   let chrome: RemoteChrome | undefined;
   let prepared: EngineProvisionResult<WebResource> | undefined;
-  let worker: WebWorker | undefined;
+  let worker: AnyWorker | undefined;
 
   beforeAll(async () => {
     app = await startFixtureApp();
@@ -48,7 +46,7 @@ describe.each<BrowserProviderScope>(['worker', 'attempt'])('downloads through a 
   });
 
   /** Prepares `provider` as core does for one worker, starts that worker, and opens a context on `url`. */
-  async function open(provider: BrowserProvider, url: string): Promise<{ handle: PlaywrightSurface; events: EngineEvent[] }> {
+  async function open(provider: BrowserProvider, url: string): Promise<{ handle: AnySurface; events: EngineEvent[] }> {
     const engine = web({ browser: provider });
     const appUnderTest = appAt(app.url);
     prepared = await engine.provision!({
@@ -79,7 +77,7 @@ describe.each<BrowserProviderScope>(['worker', 'attempt'])('downloads through a 
       },
     };
     const { handle, events } = await open(provider, `${app.url}/login`);
-    const page = surfaceOf(handle)!.page();
+    const page = await testPage(handle);
     await page.evaluate((downloadCount) => {
       for (let index = 0; index < downloadCount; index += 1) {
         const link = document.createElement('a');
@@ -95,7 +93,7 @@ describe.each<BrowserProviderScope>(['worker', 'attempt'])('downloads through a 
     let triggers = 0;
     const trigger = async (): Promise<void> => {
       triggers += 1;
-      for (let index = 0; index < count; index += 1) await page.locator(`#download-${index}`).click();
+      for (let index = 0; index < count; index += 1) await page.evaluate((id) => document.getElementById(id)!.click(), `download-${index}`);
     };
     const files = count === 1
       ? [await browser.waitForDownload(trigger)]
@@ -142,7 +140,7 @@ describe.each<BrowserProviderScope>(['worker', 'attempt'])('downloads through a 
       },
     };
     const { handle, events } = await open(provider, app.url);
-    const page = surfaceOf(handle)!.page();
+    const page = await testPage(handle);
     await page.evaluate(() => {
       const link = document.createElement('a');
       link.href = URL.createObjectURL(new Blob(['stalled provider body']));
@@ -152,7 +150,7 @@ describe.each<BrowserProviderScope>(['worker', 'attempt'])('downloads through a 
       document.body.append(link);
     });
     const browser = driverOf(handle, [], { action: 15_000, test: 15_000 });
-    const trigger = () => page.locator('#download').click();
+    const trigger = () => page.evaluate(() => document.getElementById('download')!.click());
     const work = method === 'waitForDownload'
       ? browser.waitForDownload(trigger, { timeout: 500 })
       : browser.waitForDownloads(trigger, { count: 1, timeout: 500 });

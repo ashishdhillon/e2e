@@ -129,7 +129,7 @@ await screen.getByRole('button', 'Increment').tap();`,
     expect(Date.now() - started).toBeLessThan(5_000);
     expect(missing.isError).toBe(true);
     expect(missing.text).toMatch(
-      /^Failed: LOCATOR_NOT_FOUND: locator matched no nodes within getByLabel\("Emial"\)\nThe app is where the lines that passed left it\.\nTest lines: 1, 1 failed\.\n1\. failed: await screen\.getByLabel\('Emial'\)\.fill\('ada@example\.test'\);\n {3}LOCATOR_NOT_FOUND: locator matched no nodes within getByLabel\("Emial"\)\n\nScreen unchanged since revision/,
+      /^Failed: LOCATOR_NOT_FOUND: locator matched no nodes within getByLabel\("Emial"\)\nThe app is where the lines that ran left it; a line listed as failed may have acted before it failed\.\nTest lines: 1, 1 failed\.\n1\. failed: await screen\.getByLabel\('Emial'\)\.fill\('ada@example\.test'\);\n {3}LOCATOR_NOT_FOUND: locator matched no nodes within getByLabel\("Emial"\)\n\nScreen unchanged since revision/,
     );
     expect(missing.text).not.toContain('Increment');
 
@@ -149,7 +149,7 @@ await screen.getByRole('button', 'Increment').tap();`,
     expect(host.text).toMatch(/^Returned: \["object","function","file\.txt"\]\n/);
     const page = await runCode("await page.goto('/')");
     expect(page.isError).toBe(true);
-    expect(page.text).toMatch(/^Failed: ReferenceError: page is not defined \(line 1:\d+\); the code has screen, app, expect, credentials, secrets, services, context, console, /);
+    expect(page.text).toMatch(/^Failed: ReferenceError: page is not defined \(line 1:\d+\); the code has screen, app, request, expect, credentials, secrets, services, context, console, /);
     const member = await runCode("const title = 1;\nawait screen.waitForTimeout(100)");
     expect(member.isError).toBe(true);
     expect(member.text).toMatch(/^Failed: TypeError: screen\.waitForTimeout is not a function \(line 2:\d+\)\n/);
@@ -518,7 +518,165 @@ return { array: Array.isArray(items), texts: await Promise.all(items.map((item) 
     expect(declared.length).toBeGreaterThanOrEqual(2);
   });
 
+  it('lets code name a local request without hiding the fixture from later calls', async () => {
+    for (const keyword of ['const', 'var']) {
+      const local = await runCode(`${keyword} request = 'local'; return request;`);
+      expect(local.text).toContain('Returned: "local"');
+    }
+    const hoisted = await runCode('var request; return typeof request;');
+    expect(hoisted.text).toContain('Returned: "undefined"');
+    // The code declared request twice itself, so the hint that the fixture already has the name would mislead.
+    const twice = await runCode('const request = 1; const request = 2;');
+    expect(twice.text).toContain("Identifier 'request' has already been declared");
+    expect(twice.text).not.toContain('in scope already');
+    const fixture = await runCode("return (await request.get('/api/flags')).status;");
+    expect(fixture.text).toContain('Returned: 200');
+  });
+
+  it('sends HTTP calls with request, drafts each as a line that names its response, and counts the response reads as reads', async () => {
+    const result = await runCode(`const created = await request.post('/api/todos', { body: 'from run_code' });
+expect(created).toBeOK();
+const flags = await request.get('/api/flags', { params: new URLSearchParams({ q: 'a b' }), headers: new Headers({ accept: 'application/json' }) });
+return { status: created.status, ok: created.ok, statusText: created.statusText, todos: await created.json(), flags: await flags.json(), query: new URL(flags.url).search };`);
+    expect(result.isError, result.text).toBe(false);
+    expect(result.text).toMatch(/^Returned: \{"status":200,"ok":true,"statusText":"OK","todos":\["from run_code"\],"flags":\{"betaBoard":false\},"query":"\?q=a\+b"\}\n/);
+    // The two reads of the bodies are counted, not listed: the code returned what it wanted.
+    expect(result.text).toContain('Test lines: 4, 2 reads not listed.\n');
+    const names = /1\. const (post\d+) = await request\.post\('\/api\/todos', \{ body: 'from run_code' \}\);\n2\. const (get\d+) = await request\.get\('\/api\/flags', \{ params: new URLSearchParams\(\[\['q', 'a b'\]\]\), headers: new Headers\(\[\['accept', 'application\/json'\]\]\) \}\);\n/.exec(result.text);
+    expect(names, result.text).not.toBeNull();
+
+    // A name that happens to be a credential's username stays a name; only a value is written by the credential.
+    const named = await runCode("await request.get('/api/flags', { params: new URLSearchParams({ admin: 'admin' }), headers: new Headers({ admin: 'admin' }) });");
+    expect(named.text).toMatch(/\{ params: new URLSearchParams\(\[\['admin', credentials\.user\('admin'\)\.username\]\]\), headers: new Headers\(\[\['admin', credentials\.user\('admin'\)\.username\]\]\) \}\);\n/);
+
+    const entries = await runCode("await request.post('/api/flags', { headers: [['admin', 'admin']], json: { headers: [['admin', 'admin']] } });");
+    expect(entries.isError, entries.text).toBe(false);
+    const username = "credentials.user('admin').username";
+    expect(entries.text).toContain(`headers: [['admin', ${username}]], json: { headers: [[${username}, ${username}]] }`);
+
+    // A read of the response by itself shows its value, and stays out of the draft.
+    const read = await runCode("const found = await request.get('/api/flags');\nawait found.json();");
+    expect(read.text).toMatch(/2\. await get\d+\.json\(\); -> \{"betaBoard":false\}\n/);
+
+    const drafted = (await call('test_lines')).text;
+    expect(drafted).toContain(`const ${names![1]!} = await request.post('/api/todos', { body: 'from run_code' });`);
+    expect(drafted).not.toMatch(/\.json\(\)/);
+    // The draft's test body asks for the fixture its lines start from.
+    expect(drafted).toMatch(/Each test body is async \(\{ screen, [^}]*\brequest\b[^}]* \}\) =>/);
+  });
+
+  it('keeps undefined header values and refuses to replay an opaque iterable as empty headers', async () => {
+    const result = await runCode(`let reads = 0;
+const headers = { *[Symbol.iterator]() { reads++; yield ['x-n', 1]; } };
+await request.get('/api/flags', { headers });
+const pair = Object.defineProperty(['x-n', 0], '1', { get() { return ++reads; } });
+await request.get('/api/flags', { headers: [pair] });
+await request.get('/api/flags', { get headers() { return { 'x-n': ++reads }; } });
+const built = new Headers();
+built[Symbol.iterator] = function* () { reads++; yield ['x-n', 'a']; };
+await request.get('/api/flags', { headers: built });
+await request.get('/api/flags', { headers: { 'x-n': undefined } });
+return reads;`);
+    expect(result.isError, result.text).toBe(false);
+    expect(result.text).toContain('Returned: 4');
+    const draft = (await call('test_lines')).text;
+    expect(draft).toContain("throw new Error('run_code passed custom headers here: build them in the test')");
+    expect(draft).toContain('headers: { "x-n": undefined }');
+  });
+
+  it('fails a refused request with the code a test gets, and drafts an argument it cannot write as one that throws', async () => {
+    const refused = await runCode("await request.post('/api/todos', { body: new FormData(), headers: { 'content-type': 'multipart/form-data' } });");
+    expect(refused.isError).toBe(true);
+    expect(refused.text).toContain('INVALID_ARGUMENT: request: header "content-type" cannot be set with a FormData body');
+    const secret = await runCode("await request.get('/api/flags', { params: { key: secrets.get('apiKey') } });");
+    expect(secret.text).toContain('POLICY_DENIED: request: params must not contain a Secret');
+
+    const bytes8 = await runCode("return (await request.post('/api/todos', { body: new Uint8Array([65]) })).status;");
+    // The call itself succeeds: only the line drafted for it throws.
+    expect(bytes8.isError, bytes8.text).toBe(false);
+    expect(bytes8.text).toMatch(/^Returned: 200\n/);
+    expect(bytes8.text).toContain("{ body: (() => { throw new Error('run_code passed a Uint8Array here: build it in the test'); })() })");
+    const multipart = await runCode(`const form = new FormData();
+form.append('todo', 'multipart');
+const sent = await request.post('/api/todos', { body: form });
+return sent.status;`);
+    expect(multipart.isError, multipart.text).toBe(false);
+    expect(multipart.text).toMatch(/^Returned: 200\n/);
+    // Written as undefined, the line would post no body from a test and pass.
+    expect(multipart.text).toContain("{ body: (() => { throw new Error('run_code passed a FormData here: build it in the test'); })() });\n");
+    const bytes = await runCode("return (await request.post('/api/todos', { body: Buffer.from('bytes'), signal: new AbortController().signal })).status;");
+    expect(bytes.isError, bytes.text).toBe(false);
+    expect(bytes.text).toMatch(/^Returned: 200\n/);
+    expect(bytes.text).toContain("{ body: (() => { throw new Error('run_code passed a Buffer here: build it in the test'); })(), signal: (() => { throw new Error('run_code passed an AbortSignal here: build it in the test'); })() });\n");
+  });
+
+  it('says a failed line may have acted, after a write the server saved before the call timed out', async () => {
+    const failed = await runCode("await request.post('/api/todos', { params: { delay: 2000 }, body: 'saved, then timed out', timeout: 200 });");
+    expect(failed.isError).toBe(true);
+    expect(failed.text).toMatch(
+      /^Failed: ACTION_FAILED: POST \/api\/todos exceeded its timeout of 200ms\nThe app is where the lines that ran left it; a line listed as failed may have acted before it failed\.\nTest lines: 1, 1 failed\.\n1\. failed: await request\.post\('\/api\/todos', /,
+    );
+    // The server holds the todo of the line that failed: asked from here, outside the session, with a body that adds none.
+    const saved = (await (await fetch(`${app.url}/api/todos`, { method: 'POST' })).json()) as string[];
+    expect(saved).toContain('saved, then timed out');
+    // A failed line stays out of the draft: the result is where it shows.
+    expect((await call('test_lines')).text).not.toContain('saved, then timed out');
+  });
+
+  it("bounds a request by the config's action timeout and not the call's timeout, and ends one a cancel cut", async () => {
+    // The call's timeout is how long a line on screen waits; a request has its own option.
+    const slow = await runCode("return (await request.get('/api/slow')).status;", 50);
+    expect(slow.text, slow.text).toMatch(/^Returned: 200\n/);
+    const own = await runCode("await request.get('/hang', { timeout: 200 });");
+    expect(own.isError).toBe(true);
+    expect(own.text).toContain('ACTION_FAILED: GET /hang exceeded its timeout of 200ms');
+
+    // The request is the code's first statement, made before any await: the cancel has to reach it all the same.
+    const stop = new AbortController();
+    const cancelled = client
+      .callTool(
+        { name: 'call', arguments: { tool: 'run_code', args: { code: "globalThis.__cancelled = request.get('/hang', { timeout: 0 }).then(() => 'sent', (error) => error.code);\nawait globalThis.__cancelled;" } } },
+        { signal: stop.signal, timeout: 110_000 },
+      )
+      .catch(() => undefined);
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    stop.abort();
+    await cancelled;
+    const started = Date.now();
+    // Left running, the request would still be waiting on the server, which never answers.
+    const next = await runCode("return await Promise.race([globalThis.__cancelled, new Promise((resolve) => setTimeout(() => resolve('still waiting'), 3000))]);");
+    expect(Date.now() - started).toBeLessThan(10_000);
+    expect(next.text).toMatch(/^Returned: "CANCELLED"\n/);
+    await runCode('delete globalThis.__cancelled;');
+  });
+
+  it('ends a request the code started after it returned when the call is cancelled', async () => {
+    // The request starts in the turn after the code's last line, while the call waits for what the code left running.
+    const stop = new AbortController();
+    const cancelled = client
+      .callTool(
+        { name: 'call', arguments: { tool: 'run_code', args: { code: "setImmediate(() => { globalThis.__late = request.get('/hang', { timeout: 0 }).then(() => 'sent', (error) => error.code); });\nreturn 'returned';" } } },
+        { signal: stop.signal, timeout: 110_000 },
+      )
+      .catch(() => undefined);
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    stop.abort();
+    await cancelled;
+    const next = await runCode("return await Promise.race([globalThis.__late, new Promise((resolve) => setTimeout(() => resolve('still waiting'), 3000))]);");
+    expect(next.text).toMatch(/^Returned: "CANCELLED"\n/);
+    await runCode('delete globalThis.__late;');
+  });
+
   describe('secrets', () => {
+    it('keeps a secret a request sent or received out of the result and the draft', async () => {
+      const echoed = await runCode(`const exported = await request.get('/echo.csv', { params: { value: ${JSON.stringify(API_KEY)} } });
+return { url: exported.url, text: await exported.text() };`);
+      expect(echoed.isError, echoed.text).toBe(false);
+      expect(echoed.text).toContain('"text":"id,key\\n1,<secret:apiKey>\\n"');
+      expect(echoed.text).toContain("{ params: { value: '<secret:apiKey>' } }");
+      expect(echoed.text).toContain('/echo.csv?value=<secret:apiKey>');
+    });
+
     it('fills a secret as a test does, keeps a secure field unreadable, and keeps the screenshot after the fill', async () => {
       const before = await call('screenshot');
       expect(before.images).toBe(1);

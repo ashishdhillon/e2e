@@ -1,5 +1,5 @@
 /**
- * The Playwright engine for e2e: a browser body built with the public
+ * The `web()` engine for e2e: a browser body built with the public
  * `defineEngine`, validated by the same rules and graded by the same
  * capabilities as any other engine. Core imports nothing from here; this
  * package imports the contract from `@e2e-dev/core/engine` and adds
@@ -7,32 +7,18 @@
  */
 
 import type { BrowserContext, Page } from 'playwright-core';
-import {
-  ConfigurationError,
-  defineEngine,
-  rejectUnknownKeys,
-  type Engine,
-  type EngineAppDeclaration,
-  type EngineValidateOptions,
-} from '@e2e-dev/core/engine';
-import { createRequire } from 'node:module';
+import { ConfigurationError, rejectUnknownKeys, type Engine } from '@e2e-dev/core/engine';
+import { chromiumEngine } from './chromium/engine.ts';
+import { defineWebEngine } from './definition.ts';
 import type { WebExtension } from './fixtures.ts';
-import { contextSettings, isPlainObject, persistentMode, validateContextOptions, validatePixelSize, type WebLaunchOptions, type WebOptions } from './options.ts';
+import { isPlainObject, validateContextOptions, validatePixelSize, type WebLaunchOptions, type WebOptions } from './options.ts';
 import { asBrowserProvider, type BrowserProvider, type WebResource } from './provider.ts';
 import { PLAYWRIGHT_SURFACE, PlaywrightSurface } from './surface.ts';
 import { validateInitScripts } from './init-scripts.ts';
 import { MEDIA_KEYS, mediaProblem } from './media.ts';
 import { FIELD_VALUE_CONTROL, headerProblem, originProblem } from './protected-app.ts';
-import { validatePermissions } from './permissions.ts';
 import { BROWSER_NAMES, isBrowserName } from './browser-connection.ts';
-import { DEFAULT_VIEWPORT } from './support.ts';
-import { doctorWeb, prepareWeb, WebWorker, webSettings } from './worker.ts';
-
-/** App fields only a device target reads. */
-const NATIVE_APP_KEYS = ['bundleId', 'appPath', 'launchArguments', 'linkBase'] as const;
-
-/** Every app field a web() target reads: core's own, and the permissions its contexts are granted. */
-const WEB_APP_KEYS = ['url', 'basicAuth', 'identity', 'environment', 'permissions'] as const;
+import { WebWorker, webSettings, type WebSettings } from './worker.ts';
 
 /**
  * The live browser objects behind a `web()` context, for code that drives
@@ -77,8 +63,29 @@ function boundSurface(value: unknown): PlaywrightSurface | undefined {
  */
 export interface WebEngine extends Engine<WebResource, 'web', WebExtension, WebLaunchOptions> {}
 
-/** Creates a Playwright engine with a fresh browser context per launch. */
+/**
+ * Creates a browser engine with a fresh browser context per launch:
+ * Chromium driven over the DevTools protocol, Firefox and WebKit through
+ * Playwright.
+ */
 export function web(options: WebOptions = {}): WebEngine {
+  const settings = resolveWebSettings(options);
+  switch (settings.browserName) {
+    case 'chromium':
+      return chromiumEngine(settings);
+    case 'firefox':
+    case 'webkit':
+      return playwrightEngine(settings);
+  }
+}
+
+/** The Playwright engine for resolved settings, which drives Firefox and WebKit. */
+function playwrightEngine(settings: WebSettings): WebEngine {
+  return defineWebEngine(settings, (startOptions) => WebWorker.start(settings, startOptions));
+}
+
+/** Checks every `web()` option at config load and resolves the settings each engine runs with. */
+function resolveWebSettings(options: WebOptions): WebSettings {
   if ('allowedOrigins' in options) {
     throw new ConfigurationError(
       'INVALID_CONFIG',
@@ -123,27 +130,8 @@ export function web(options: WebOptions = {}): WebEngine {
   if (options.screencast !== undefined) validateScreencast(options.screencast);
   if (options.webMcp !== undefined) validateWebMcp(options, provider);
   const settings = webSettings(options, provider);
-  // A per-attempt lease rides the same persistent context as `reconnectEndpoint`, with the same limits.
-  const mode = persistentMode(settings);
   validateContextOptions(settings);
-  return defineEngine<WebResource, 'web', WebExtension, WebLaunchOptions>({
-    name: 'web',
-    version: ownVersion(),
-    platform: 'web',
-    validate: (app, validateOptions) => {
-      contextSettings(settings, validateOptions.overrides);
-      validateApp(app, validateOptions, options, mode);
-    },
-    replayProfile: (overrides) => {
-      const { viewport, locale, timezoneId } = contextSettings(settings, overrides);
-      const defaultSize = viewport?.width === DEFAULT_VIEWPORT.width && viewport.height === DEFAULT_VIEWPORT.height;
-      if (defaultSize && locale === undefined && timezoneId === undefined && settings.browserName === 'chromium') return undefined;
-      return { browser: settings.browserName, viewport, locale, timezoneId };
-    },
-    provision: (prepareOptions) => prepareWeb(settings, prepareOptions),
-    doctor: (doctorOptions) => doctorWeb(settings, doctorOptions),
-    start: (startOptions) => WebWorker.start(settings, startOptions),
-  });
+  return settings;
 }
 
 /** Every option `web()` takes, kept equal to `WebOptions` by the compiler. */
@@ -349,70 +337,5 @@ function validateChromiumSandbox(chromiumSandbox: unknown): void {
       'INVALID_CONFIG',
       `web({ chromiumSandbox }) must be a boolean, got ${JSON.stringify(chromiumSandbox)}`,
     );
-  }
-}
-
-/**
- * A browser target opens a URL: without `app.url` there is nothing for
- * `app.open()` to open, and the fields that describe an installed device app
- * have nothing to act on here. `permissions` must be ones `browser` grants.
- * `persistent` names the persistent context the options ride, which takes
- * no credentials: they are set when a context is created.
- */
-function validateApp(app: EngineAppDeclaration, { fileApp }: EngineValidateOptions, options: WebOptions, persistent: string | undefined): void {
-  for (const key of NATIVE_APP_KEYS) {
-    if (app[key] !== undefined) {
-      throw new ConfigurationError('INVALID_CONFIG', `declares app.${key}, which describes an installed device app; a web() target opens app.url`);
-    }
-  }
-  rejectUnknownKeys('app', app, WEB_APP_KEYS);
-  if (app.url === undefined) {
-    throw new ConfigurationError('INVALID_CONFIG', "needs app.url: web() opens the app at a URL, such as app: { url: 'http://localhost:3000' }");
-  }
-  if (fileApp === true) validateFileApp(options);
-  if (options.credentialOrigins !== undefined && options.headers === undefined && app.basicAuth === undefined) {
-    throw new ConfigurationError('INVALID_CONFIG', "web({ credentialOrigins }) requires web({ headers }) or the app's basicAuth: it lists more origins that receive them");
-  }
-  if (persistent !== undefined && app.basicAuth !== undefined) {
-    throw new ConfigurationError('INVALID_CONFIG', `${persistent} uses a persistent context; app.basicAuth requires a newly created context`);
-  }
-  validatePermissions(typeof options.browser === 'string' ? options.browser : 'chromium', app['permissions']);
-}
-
-/**
- * A file app is read by the browser, off the disk of the machine it runs on,
- * and the harness checks every file navigation against its own disk. So the
- * browser has to be one this engine launches here: a provider's runs
- * elsewhere, and `connect` attaches to one that may. A file has no origin
- * either, and `headers` always go to the app's.
- */
-function validateFileApp(options: WebOptions): void {
-  const where = 'opens a file app.url';
-  if (typeof options.browser === 'object') {
-    throw new ConfigurationError(
-      'INVALID_CONFIG',
-      `${where}, which browser provider "${options.browser.name}" cannot read: its browsers run on another machine; serve the app over http(s), or launch the browser locally`,
-    );
-  }
-  if (options.connect !== undefined) {
-    throw new ConfigurationError(
-      'INVALID_CONFIG',
-      `${where}, and web({ connect }) attaches to a browser that may run on another machine, with another disk; serve the app over http(s), or let the engine launch the browser`,
-    );
-  }
-  if (options.headers !== undefined) {
-    throw new ConfigurationError(
-      'INVALID_CONFIG',
-      `${where}, and web({ headers }) always goes to the app's origin, which a file does not have; remove the option, or serve the app over http(s)`,
-    );
-  }
-}
-
-/** This package's published version, read through require resolution. */
-function ownVersion(): string {
-  try {
-    return (createRequire(import.meta.url)('../package.json') as { version: string }).version;
-  } catch {
-    return 'unknown';
   }
 }

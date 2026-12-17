@@ -169,8 +169,16 @@ test('scheduled', () => {});
     const { exitCode, stdout, stderr } = cli(
       {
         'e2e.config.ts': fakeConfig(
-          "\n  agents: { default: { model: installFakeModel(() => extracted({ decision: 'finish', title: '', instruction: '', summary: 'Finished' })) } },",
-          "import { extracted, installFakeModel } from '../../helpers/fake-model.ts';",
+          `
+  agents: { default: {
+    model: installFakeLoopModel(() => [{ toolName: 'complete_step', input: { status: 'passed', summary: 'Checked the app.' } }]),
+    judge: installFakeModel(() => ++plans === 1
+      ? { decision: 'step', title: 'Home', instruction: 'Check the home screen', summary: '' }
+      : { decision: 'finish', title: '', instruction: '', summary: 'Checked the home screen.' }),
+  } },`,
+          `import { installFakeModel } from '../../helpers/fake-model.ts';
+import { installFakeLoopModel } from '../../helpers/fake-loop-model.ts';
+let plans = 0;`,
         ),
       },
       ['explore', 'Check the app', '--config', 'e2e.config.ts', '--reporter', 'line'],

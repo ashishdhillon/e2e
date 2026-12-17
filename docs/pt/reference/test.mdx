@@ -485,10 +485,12 @@ export const test = base.extend<MobileFixtures>(); // types only
 ```
 
 - Sem argumento, `extend` refina só os tipos: retorna o mesmo `test` de tempo de
-  execução, tipado com as fixtures embutidas que uma engine fornece. Elas
-  continuam sendo resolvidas pela engine do alvo em tempo de execução. Isso tipa
-  uma superfície de dispositivo, desktop ou web sem uma ampliação global com
-  `declare module`.
+  execução. O runner deriva `app`, `screen` e `context` do tipo de contexto da
+  engine. As engines também podem especializar as sobrecargas de
+  [`launch`](/reference/context#launch). Os outros refinamentos precisam
+  continuar compatíveis com a fixture original. Importe os tipos de fixture do
+  ponto de entrada principal do pacote da engine. A entrada `/engine` desse
+  pacote exporta os tipos de automação.
 - Com definições, adiciona fixtures próprias. Veja
   [Suas próprias fixtures](#your-own-fixtures).
 - Os argumentos de tipo, em ordem:
@@ -747,28 +749,6 @@ quando o próprio worker é encerrado à força. Esse hook recebe as mesmas
 fixtures que [`beforeAll`](#beforeall) e tem `cleanupTimeout` para terminar.
 Um erro lançado é `HOOK_FAILED`, como em `beforeAll`.
 
-#### Event loop bloqueado
-
-Quando um teste bloqueia o event loop do worker dele (`while (true) {}` em
-uma fixture, em `beforeEach`, no corpo ou em `afterEach`), esse worker não
-consegue encerrar o teste por tempo limite.
-
-- Quando o worker passa `cleanupTimeout` (pelo menos 5 s) sem responder depois
-  do tempo limite do teste, o runner o encerra à força.
-- Essa tentativa é informada como `timed-out` com `TEST_TIMEOUT` e sem
-  artefatos, depois das tentativas anteriores a ela, e não é tentada novamente.
-- O resto do arquivo do teste roda em um novo worker. Em um grupo serial, os
-  membros seguintes são pulados.
-- Um `beforeAll` ou `afterAll` que bloqueia trava a execução mesmo assim.
-
-<Note>
-Um worker com um debugger conectado quando o teste começa (o auto-attach de um
-editor, ou `NODE_OPTIONS=--inspect=0`) nunca é encerrado à força dessa forma,
-então um breakpoint pode ficar pausado. Uma execução programática com uma
-configuração inline ou com testes em memória roda no próprio processo do runner
-e não tem worker para encerrar: um event loop bloqueado trava essa execução.
-</Note>
-
 ### Opções
 
 | Opção | Tipo | Padrão |
@@ -890,13 +870,17 @@ describe('developer tools', { targets: ['devtools'] }, () => {});
 ```
 
 - Com `platforms` também, o teste roda nos alvos que correspondem aos dois.
-- `targets` não muda os tipos das fixtures. Adicione `platforms` para isso.
+- Em um teste, `targets`
+  [restringe os tipos das fixtures](#engine-fixtures-across-targets),
+  [`services`](#services) incluídos, aos alvos selecionados. Isso também
+  funciona em `test.each`, `test.for`, `test.skipIf`, `test.runIf` e
+  `test.setup`. Um alvo sem `name` corresponde pela plataforma da engine dele.
 - Um `test.setup` de que um teste selecionado depende precisa rodar nos alvos
   desse teste.
 
 | Lança | Quando |
 | --- | --- |
-| `COLLECTION_ERROR` | A lista está vazia, repete um nome ou nomeia um alvo que a configuração não declara. |
+| `COLLECTION_ERROR` | A lista está vazia, repete um nome ou nomeia um alvo não declarado na configuração. |
 
 #### `session`
 
@@ -1055,13 +1039,13 @@ Um nome, duas opções: em `test`, a opção lista as sessões das quais um test
 inicia contextos, e em `test.setup`, as que uma preparação salva.
 
 Em `test` e `describe`: as sessões salvas das quais o teste inicia mais
-contextos, com [`context.create({ name, session })`](/reference/context#create).
+contextos, com [`launch({ name, session })`](/reference/context#launch).
 Os testes de preparação delas rodam primeiro, como o de [`session`](#session).
 A lista mais interna prevalece.
 
 ```ts
-test('reviews a draft', { session: 'author', sessions: ['reviewer'] }, async ({ context }) => {
-  const reviewer = await context.create({ name: 'reviewer', session: 'reviewer' });
+test('reviews a draft', { session: 'author', sessions: ['reviewer'] }, async ({ launch }) => {
+  const reviewer = await launch({ name: 'reviewer', session: 'reviewer' });
 });
 ```
 
@@ -1081,11 +1065,10 @@ Um array estático de nomes únicos. Cada nome corresponde a
 
 ### Fixtures
 
-As fixtures embutidas são as oito fixtures que um `test` tem sem
-`test.extend`, em toda engine. O que uma engine adiciona vai direto em
-`context`, `screen` e `app`: `context.cookies()` na web,
-`context.setLocale()` no mobile, `screen.evaluate()` na web e
-`app.evaluate()` no Electron.
+Toda engine fornece estas fixtures embutidas sem `test.extend`. As engines
+adicionam métodos a `context`, `screen` e `app`. Por exemplo, a web adiciona
+`context.cookies()` e `screen.evaluate()`, o mobile adiciona
+`context.setLocale()`, e o Electron adiciona `app.evaluate()`.
 
 | Fixture embutida | Tipo | Escopo |
 | --- | --- | --- |
@@ -1093,6 +1076,7 @@ As fixtures embutidas são as oito fixtures que um `test` tem sem
 | [`screen`](/reference/screen) | `Screen` | teste |
 | [`app`](/reference/app) | `App` | teste |
 | [`context`](/reference/context) | `Context` | teste |
+| [`launch`](/reference/context#launch) | `LaunchFixture` | teste |
 | `platform` | `string` | worker |
 | [`request`](/reference/request) | `APIRequest` | teste |
 | [`services`](#services) | `Record<string, unknown>` | worker |
@@ -1103,9 +1087,9 @@ As fixtures embutidas são as oito fixtures que um `test` tem sem
 [tabela de migração do app](/reference/app#migration) para as chamadas
 removidas no 0.27.0.
 
-Use `app`, `context` e `screen` em todas as engines, incluindo o mobile. A web e
-o mobile mantêm as fixtures obsoletas `browser` e `device`. Uma sobrescrita de
-qualquer uma delas com `test.extend()` deixa `context` como está.
+Use `app`, `context` e `screen` em todas as engines, incluindo o mobile. As
+engines não fornecem mais as fixtures `browser`, `device`, `electron` ou
+`desktop`. Você pode definir esses nomes com `test.extend()`.
 
 O escopo decide que código pode usar uma fixture embutida:
 
@@ -1118,8 +1102,8 @@ O escopo decide que código pode usar uma fixture embutida:
 descreve cada uma das fixtures principais. Qualquer outra fixture é uma das
 [suas próprias fixtures](#your-own-fixtures).
 
-Um membro de `context` é `undefined` em um alvo cuja engine não o adiciona,
-assim como um alias obsoleto, como `device`, que a engine não mantém. Veja
+Verifique `context.platform` antes de usar um método específico de uma
+plataforma. Veja
 [Fixtures de engine em vários alvos](#engine-fixtures-across-targets).
 
 Um corpo de teste, um hook e uma função de fixture nomeiam as fixtures que
@@ -1129,7 +1113,7 @@ fixtures no parâmetro que vem depois da linha.
 
 | Lança | Quando |
 | --- | --- |
-| `COLLECTION_ERROR` | Um hook `beforeAll` ou `afterAll`, ou uma fixture de worker, nomeia uma fixture de teste (como `screen` ou `context`). Ou algo nomeia uma fixture que não é embutida, nem um alias obsoleto, nem uma das [suas próprias](#your-own-fixtures), como um erro de digitação. Nenhum teste roda. |
+| `COLLECTION_ERROR` | Um hook `beforeAll` ou `afterAll`, ou uma fixture de worker, nomeia uma fixture de teste (como `screen` ou `context`). Ou algo nomeia uma fixture que não é embutida nem uma das [suas próprias](#your-own-fixtures), como um erro de digitação. Nenhum teste roda. |
 | `COLLECTION_ERROR` | Um corpo de teste, um hook ou uma função de fixture recebe o objeto inteiro (`async (fixtures) => {}`), uma propriedade rest (`{ screen, ...rest }`) ou uma propriedade computada, ou é uma função vinculada (`fn.bind()`), cujos parâmetros não podem ser lidos. |
 
 <Note>
@@ -1170,6 +1154,16 @@ test('signing up sends one welcome email', async ({ screen, services }) => {
 
 Todos os workers compartilham uma única instância de cada serviço, então um
 teste pode observar estado criado por outros testes.
+
+Um serviço com [`autoStart: false`](/reference/config#services) só está
+disponível nos alvos que o listam em [`needs`](/reference/config#needs), e é
+lido como `undefined` em todos os outros alvos.
+
+```ts
+test('charges a card', { targets: ['shop'] }, async ({ services }) => {
+  await services.payments.charge(100);
+});
+```
 
 | Lança | Quando |
 | --- | --- |
@@ -1358,19 +1352,27 @@ test('signs out', async ({ context }) => {
 });
 ```
 
-- As fixtures são tipadas como uma união com um membro por alvo,
-  diferenciados por `platform` e `context.platform`. Cada membro tem o
-  `context` e a `screen` da engine do alvo, então verifique
-  `context.platform` antes de chamar um membro que só alguns alvos têm. Uma
-  fixture obsoleta, como `device`, é tipada nos alvos da engine dela e como
-  `undefined` nos outros: chame `context.<method>()` em vez disso.
+- As fixtures são tipadas como uma união com um membro por alvo. Cada membro
+  tem o `context` e a `screen` da engine do alvo. Verifique `platform` para
+  restringir as fixtures. Para restringir só o contexto, verifique
+  `context.platform` ou `context.target`.
+- [`launch({ name })`](/reference/context#launch) retorna um contexto com os
+  métodos da engine do teste. Passe o nome de um alvo configurado em `target`
+  para inferir desse alvo, e não da engine do teste, os métodos do contexto e os
+  `overrides` permitidos. Se o teste pode rodar em várias engines, restrinja as
+  fixtures ou passe um nome de alvo específico antes de usar substituições
+  específicas de uma engine.
 - Se o tipo da plataforma de um alvo é `string`, por exemplo quando a
   factory da engine tipa a plataforma como `string`, uma verificação de
   `platform` não restringe as fixtures. Verifique o membro em vez disso
   (`'clearKeychain' in context`).
-- Com `platforms` em um teste, as fixtures dele são tipadas para os alvos que
-  rodam esse teste. Com `platforms: ['ios']`, `context` tem os membros de
-  `Device`. Em um `describe`, `platforms` não muda os tipos.
+- Em um teste, `platforms` e `targets` restringem os tipos das fixtures aos
+  alvos que correspondem aos dois filtros. Com `platforms: ['ios']`, `context`
+  tem os métodos de contexto do mobile. Com `targets: ['shop']`, `launch` pode,
+  em `target: 'shop'`, restaurar uma sessão salva. Um filtro que pode estar
+  ausente, como `flag ? { targets: ['shop'] as const } : {}`, mantém todos os
+  alvos como possibilidades. Nenhuma das duas opções restringe os tipos em um
+  `describe`.
 - Com uma anotação de tipo como `const config: E2EConfig`, `typeof config` é
   só `E2EConfig`. Chamar `test.extend<{}, {}, typeof config>()` com esse tipo
   falha com um erro de tipo, porque os tipos dos alvos não são inferidos.
@@ -1438,17 +1440,27 @@ export interface DescribeAPI extends DescribeRegistrar {
 
 export interface TestRegistrar<Fixtures = TestFixtures & WorkerFixtures> {
   (title: string, fn: TestFn<Fixtures>): TestCase;
-  <const Platform extends string = string>(
+  <const Options extends TestOptions>(
     title: string,
-    options: TestOptions & { readonly platforms?: readonly Platform[] },
-    fn: TestFn<SelectedFixtures<Fixtures, Platform>>,
+    options: Options & (string extends keyof Options ? TestOptions : Record<Exclude<keyof Options, keyof TestOptions>, never>),
+    fn: TestFn<SelectedFixtures<Fixtures, Options>>,
   ): TestCase;
+  // Options typed by a type parameter a helper forwards keep every target.
+  (title: string, options: TestOptions, fn: TestFn<Fixtures>): TestCase;
 }
 
 export interface EachRegistrar<Args extends readonly unknown[]> {
   (title: string, fn: EachFn<Args>): readonly TestCase[];
+  // Simplified: `fn` gets the fixtures of the targets the options keep.
+  <const Options extends TestOptions>(title: string, options: Options, fn: EachFn<Args>): readonly TestCase[];
   (title: string, options: TestOptions, fn: EachFn<Args>): readonly TestCase[];
 }
+
+type Refinements<Extra> = {
+  [K in keyof Extra]: K extends 'launch'
+    ? (options: TestLaunchOptions & { target: string }) => Promise<TestContext>
+    : K extends Exclude<keyof TestFixtures, 'services'> ? TestFixtures[K] : unknown;
+};
 
 export interface TestAPI<Fixtures = TestFixtures, Worker = WorkerFixtures> extends TestRegistrar<Fixtures & Worker> {
   skip(title: string, fn: TestFn<Fixtures & Worker>): TestCase;
@@ -1472,9 +1484,11 @@ export interface TestAPI<Fixtures = TestFixtures, Worker = WorkerFixtures> exten
   setTimeout(timeout: number): void;
   step<T>(title: string, body: () => T | Promise<T>): Promise<T>;
   only(title: string, fn: TestFn<Fixtures & Worker>): TestCase;
+  // Simplified: `fn` gets the fixtures of the targets the options keep.
+  setup<const Options extends SetupOptions>(title: string, options: Options, fn: SetupFn<Fixtures & Worker>): TestCase;
   setup(title: string, options: SetupOptions, fn: SetupFn<Fixtures & Worker>): TestCase;
-  extend<Extra = {}, ExtraWorker = {}, Config extends InferredConfig<Config> = {}>(): TestAPI<
-    ConfigBase<Fixtures, Config> & Extra & ConfigFixtures<Config, 'test'>,
+  extend<Extra extends Refinements<Extra> = {}, ExtraWorker = {}, Config extends InferredConfig<Config> = {}>(): TestAPI<
+    ConfigBase<OmitEach<Fixtures, Extract<keyof Extra, 'launch'>>, Config> & Extra & ConfigFixtures<Config, 'test'>,
     ConfigBase<Worker, Config> & ExtraWorker & ConfigFixtures<Config, 'worker'>
   >;
   extend<const Overrides extends FixtureOverrides<Fixtures & Worker, Worker>>(
@@ -1549,6 +1563,7 @@ export interface TestFixtures {
   readonly app: App;
   readonly screen: Screen;
   readonly context: Context;
+  readonly launch: LaunchFixture;
   readonly platform: string;
   readonly request: APIRequest;
   readonly services: Readonly<Record<string, unknown>>;
@@ -1573,6 +1588,7 @@ export type SuiteFixtures = WorkerFixtures;
 | `agent` | Passos do agente. Adquirir o agente embutido sem um modelo configurado é `MODEL_UNAVAILABLE`. |
 | `app` | O app em teste: `open()` e `close()`. Veja [`app`](/reference/app). |
 | `screen` | Consultas semânticas e as ações nas correspondências de cada consulta, na primeira tela do contexto do teste durante todo o teste. |
+| [`launch`](/reference/context#launch) | Abre outro cliente nomeado, opcionalmente em um alvo configurado diferente. |
 | `context` | O [contexto](/reference/context) do próprio teste: a `screen`, o `agent` e o armazenamento desse contexto e, em uma engine com abas ou janelas, as outras telas dele. |
 | `platform` | O rótulo da plataforma do alvo: `web`, `ios`, `android` ou uma string própria de uma engine. |
 | `request` | Chamadas HTTP, cada uma delas um passo. Um caminho é resolvido em relação à URL do app. |
@@ -1626,11 +1642,14 @@ export type PickEach<Worker, Names extends PropertyKey> = Worker extends unknown
 
 ### Tipos de função
 
+`SetupFn` preserva os tipos das fixtures do teste, incluindo as assinaturas de
+`launch` da engine.
+
 ```ts
 export type TestFn<Fixtures = TestFixtures> = (fixtures: Fixtures) => void | Promise<void>;
 
 export type SetupFn<Fixtures = TestFixtures> = (
-  fixtures: Fixtures & SetupFixtures,
+  fixtures: Fixtures & Omit<SetupFixtures, keyof Fixtures>,
 ) => void | Promise<void>;
 
 export type TestHookFn<Fixtures = TestFixtures> = (fixtures: Fixtures) => void | Promise<void>;

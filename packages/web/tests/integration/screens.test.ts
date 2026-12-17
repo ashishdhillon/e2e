@@ -21,12 +21,9 @@ import {
   type LocatorExpression,
   type SemanticNode,
 } from '@e2e-dev/core/engine';
-import { createScreen, locatorInternals, type ScreenContext } from '@e2e-dev/core/lib/locator/screen';
-import { screenMembers } from '../../src/page-members.ts';
+import { locatorInternals } from '@e2e-dev/core/lib/locator/screen';
 import type { WebScreen } from '../../src/index.ts';
-import type { PlaywrightSurface } from '../../src/surface.ts';
-import { appAt, driverOf, call, startWorker, testStep, type Driver } from '../helpers/harness.ts';
-import type { WebWorker } from '../../src/worker.ts';
+import { appAt, driverOf, call, drive, startWorker, testStep, type Driver, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
 
 const PAGES: Readonly<Record<string, string>> = {
   '/opener': `<!doctype html><title>Opener</title><h1>Opener</h1>
@@ -78,7 +75,7 @@ describe('screens', () => {
   let server: Server;
   let url: string;
   let projectRoot: string;
-  let worker: WebWorker;
+  let worker: AnyWorker;
 
   beforeAll(async () => {
     server = createServer((request, response) => {
@@ -118,7 +115,7 @@ describe('screens', () => {
   type Members = Pick<WebScreen, 'url' | 'evaluate'> & { locator(selector: string): LocatorExpression };
 
   interface Opened {
-    readonly handle: PlaywrightSurface;
+    readonly handle: AnySurface;
     readonly browser: Driver;
     readonly members: (screen: string) => Members;
     /** The screens the trace was told an action left. */
@@ -141,7 +138,7 @@ describe('screens', () => {
     });
     const members = (screen: string): Members => {
       const step = testStep([], TIMEOUTS, screen);
-      const own = screenMembers(handle, createScreen({} as ScreenContext), step);
+      const own = drive(handle, step).shown;
       return {
         url: () => handle.screens.url(at(screen)),
         evaluate: own.evaluate,
@@ -188,22 +185,22 @@ describe('screens', () => {
     };
   }
 
-  const list = async (handle: PlaywrightSurface): Promise<readonly EngineScreen[]> => (await handle.screens.list(at())).screens;
-  const active = async (handle: PlaywrightSurface) => {
+  const list = async (handle: AnySurface): Promise<readonly EngineScreen[]> => (await handle.screens.list(at())).screens;
+  const active = async (handle: AnySurface) => {
     const { screens, activeId } = await handle.screens.list(at());
     return screens.map(({ id }) => id === activeId);
   };
-  const focus = (handle: PlaywrightSurface, id: string): Promise<void> => handle.screens.focus({ id }, at());
-  const close = (handle: PlaywrightSurface, id: string): Promise<void> => handle.screens.close({ id }, at());
+  const focus = (handle: AnySurface, id: string): Promise<void> => handle.screens.focus({ id }, at());
+  const close = (handle: AnySurface, id: string): Promise<void> => handle.screens.close({ id }, at());
 
   /** Taps the one node `expression` matches on the screen `screen` names, or on the tab shown. */
-  async function tap(handle: PlaywrightSurface, expression: LocatorExpression, screen?: string): Promise<void> {
+  async function tap(handle: AnySurface, expression: LocatorExpression, screen?: string): Promise<void> {
     const [node] = await handle.locate(expression, at(screen));
     await handle.perform(node!.ref, { kind: 'tap' }, at(screen));
   }
 
   /** Opens the popup from the first tab, in the background, and returns its screen. */
-  async function openPopup(handle: PlaywrightSurface): Promise<EngineScreen> {
+  async function openPopup(handle: AnySurface): Promise<EngineScreen> {
     await tap(handle, selector('button[onclick*="window.open"]'), FIRST_SCREEN);
     let popup: EngineScreen | undefined;
     await expect.poll(async () => {

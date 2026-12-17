@@ -9,7 +9,7 @@
  */
 
 import { setTimeout as delay } from 'node:timers/promises';
-import { graphql, removeReadyLabel } from './github.ts';
+import { graphql, removeLabel } from '../github/client.ts';
 import { READY_LABEL, staleReasons, type LabeledPullRequest } from './stale.ts';
 
 // GitHub computes mergeability lazily after the base moves; asking starts it.
@@ -88,6 +88,6 @@ for (const pr of await settled()) {
   removed++;
   console.log(`${dryRun ? 'would remove' : 'removing'} the label from #${pr.number}: ${reasons.join('; ')}`);
   if (dryRun) continue;
-  await removeReadyLabel(pr.number);
+  await removeLabel(pr.number, READY_LABEL);
 }
 console.log(`${dryRun ? 'would remove' : 'removed'} the label from ${removed} PR(s)`);

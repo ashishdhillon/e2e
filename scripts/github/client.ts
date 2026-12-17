@@ -1,14 +1,17 @@
 /**
- * The GitHub API calls the review-label scripts make, over `fetch` with the
- * workflow's `GITHUB_TOKEN` against `GITHUB_REPOSITORY`.
+ * The GitHub API plumbing the workflow scripts share, over `fetch` with the
+ * workflow's `GITHUB_TOKEN` (or `GH_TOKEN`) against `GITHUB_REPOSITORY`.
  */
-
-import { READY_LABEL } from './stale.ts';
 
 const API = 'https://api.github.com';
 
-/** The account `GITHUB_TOKEN` comments as. */
+/** The account `GITHUB_TOKEN` comments as; only its marker comments count. */
 const BOT_LOGIN = 'github-actions[bot]';
+
+interface Init {
+  method?: string;
+  body?: unknown;
+}
 
 /** The token and `owner/name` from the Actions environment; exits when either is missing. */
 function env(): { token: string; repo: string } {
@@ -22,11 +25,12 @@ function env(): { token: string; repo: string } {
 }
 
 /** One authenticated request; throws on a non-2xx response. */
-async function request(path: string, init: { method?: string; body?: unknown } = {}): Promise<unknown> {
+async function request(path: string, init: Init = {}): Promise<unknown> {
+  const { token } = env();
   const response = await fetch(`${API}${path}`, {
     method: init.method ?? 'GET',
     headers: {
-      authorization: `Bearer ${env().token}`,
+      authorization: `Bearer ${token}`,
       accept: 'application/vnd.github+json',
       'x-github-api-version': '2022-11-28',
       ...(init.body === undefined ? {} : { 'content-type': 'application/json' }),
@@ -38,7 +42,7 @@ async function request(path: string, init: { method?: string; body?: unknown } =
 }
 
 /** A REST call under `/repos/{owner}/{name}`. */
-function rest(path: string, init: { method?: string; body?: unknown } = {}): Promise<unknown> {
+export function rest(path: string, init: Init = {}): Promise<unknown> {
   return request(`/repos/${env().repo}${path}`, init);
 }
 
@@ -54,23 +58,38 @@ export async function graphql<T>(query: string, variables: Record<string, unknow
   return result.data;
 }
 
-export async function addReadyLabel(number: number): Promise<void> {
-  await rest(`/issues/${number}/labels`, { method: 'POST', body: { labels: [READY_LABEL] } });
+/** Adds a label; GitHub creates it on first use. */
+export async function addLabel(number: number, label: string): Promise<void> {
+  await rest(`/issues/${number}/labels`, { method: 'POST', body: { labels: [label] } });
 }
 
-/** Removes the label, ignoring one that is already gone. */
-export async function removeReadyLabel(number: number): Promise<void> {
+/** Removes a label, ignoring one that is not there. */
+export async function removeLabel(number: number, label: string): Promise<void> {
   try {
-    await rest(`/issues/${number}/labels/${encodeURIComponent(READY_LABEL)}`, { method: 'DELETE' });
+    await rest(`/issues/${number}/labels/${encodeURIComponent(label)}`, { method: 'DELETE' });
   } catch (error) {
     if (!String(error).includes(': 404 ')) throw error;
   }
 }
 
-interface Comment {
+export interface Comment {
   id: number;
   body: string;
+  created_at: string;
   user: { login: string } | null;
+}
+
+/**
+ * The workflow's first comment carrying `marker` on an issue or PR, if it has
+ * one. Pages through the comments and stops at the first page with a match.
+ * A marker pasted by someone else never counts.
+ */
+export async function markerComment(number: number, marker: string): Promise<Comment | undefined> {
+  for (let page = 1; ; page++) {
+    const batch = (await rest(`/issues/${number}/comments?per_page=100&page=${page}`)) as Comment[];
+    const found = batch.find(({ body, user }) => user?.login === BOT_LOGIN && body.includes(marker));
+    if (found !== undefined || batch.length < 100) return found;
+  }
 }
 
 /**
@@ -79,12 +98,7 @@ interface Comment {
  * marker pasted by someone else is never touched.
  */
 export async function setMarkerComment(number: number, marker: string, body: string | undefined): Promise<void> {
-  let existing: Comment | undefined;
-  for (let page = 1; existing === undefined; page++) {
-    const batch = (await rest(`/issues/${number}/comments?per_page=100&page=${page}`)) as Comment[];
-    existing = batch.find((comment) => comment.user?.login === BOT_LOGIN && comment.body.includes(marker));
-    if (batch.length < 100) break;
-  }
+  const existing = await markerComment(number, marker);
   if (body === undefined) {
     if (existing !== undefined) await rest(`/issues/comments/${existing.id}`, { method: 'DELETE' });
   } else if (existing === undefined) {

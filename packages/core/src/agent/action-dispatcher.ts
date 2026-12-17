@@ -18,8 +18,8 @@ import { sleep } from '../internal/time.ts';
 import { clampToViewport, requireFinitePoint, requireViewportSize, viewportShare } from '../internal/geometry.ts';
 import type { ActionEvent, ActionHook, BeforeActionHook, ClickOptions, JsonValue, Momentum, ScrollDirection, Secret } from '../types.ts';
 import { PROJECT_TOOL_EVENT_PREFIX, READ_ONLY_GRAMMAR, type GrammarActionName } from './action-names.ts';
-import { actionEvent, containerText, describeAction, withinKey, type PlacedPoint, type Placement, type RecordableAction } from './actions.ts';
-import { describePosition, hasTwinsWithoutTestId } from '../cache/relocate.ts';
+import { actionEvent, containerText, describeAction, describeTarget, withinKey, type PlacedPoint, type Placement, type RecordableAction } from './actions.ts';
+import { describePosition, hasTwinsWithoutTestId, matchedTierRank, relocateDescriptor } from '../cache/relocate.ts';
 import type { CompletedToolCall } from '../cache/recorder.ts';
 import { jsonWords, plainToolOutput, sanitizeToolInput } from '../cache/tool-call.ts';
 import { appNavigation } from '../cache/route.ts';
@@ -36,6 +36,7 @@ import {
 } from './executor.ts';
 import type { AgentContext } from './invocation.ts';
 import type { ObservationFeed, Resolved } from './observation-feed.ts';
+import { ReplayTarget } from './replay.ts';
 import { resolveScrollTarget } from './scroll-target.ts';
 import type { OperationQueue } from '../internal/operation-queue.ts';
 import { instrumentPhase, recordPolicyEvent } from './phases.ts';
@@ -696,8 +697,8 @@ export class ActionDispatcher {
     if (target === undefined) return this.runAction('scroll', viewport);
     await this.runAction('scroll', async () => {
       // A list that filled the screen and left the tree scrolls as the
-      // viewport does (`scroll-target.ts`).
-      const resolved = resolveScrollTarget(this.feed, target);
+      // viewport does (`scroll-target.ts`). Replay requires its recorded list.
+      const resolved = target instanceof ReplayTarget ? this.feed.resolve(target) : resolveScrollTarget(this.feed, target);
       if (resolved === undefined) return viewport();
       return this.targeted(target, async (node, observation) => {
         await this.session.perform(
@@ -1103,14 +1104,38 @@ export class ActionDispatcher {
     resolved = this.feed.resolve(target),
   ): Promise<RecordableAction> {
     let { node, observation } = resolved;
+    let sawSemanticTwins = false;
+    let sawGlobalAmbiguity = false;
+    // Any testId seen on a different node during this action cannot later authorize a cross-container strict match.
+    const otherNodeTestIds = new Set<string>();
     for (let relocations = 0; ; relocations += 1) {
       const placement = this.placementOf({ node, observation });
+      sawSemanticTwins ||= placement.twinsWithoutTestId === true || hasTwinsWithoutTestId(node, undefined, observation.nodes);
+      for (const candidate of observation.nodes.values()) {
+        if (candidate.ref.id === node.ref.id || candidate.testId === undefined) continue;
+        const testId = describeTarget(candidate)?.testId;
+        if (testId !== undefined) otherNodeTestIds.add(testId);
+      }
+      const described = describeTarget(node);
+      if (
+        described !== undefined &&
+        described.testId === undefined &&
+        !(relocateDescriptor(described, observation.nodes).kind === 'found' && matchedTierRank(described, observation.nodes) === 0)
+      ) {
+        sawGlobalAmbiguity = true;
+      }
+      const targetTestId = described?.testId;
       try {
         return { ...(await perform(node, observation)), ...placement };
       } catch (cause) {
         const engineError = asEngineError(cause);
         if (engineError?.code !== 'NODE_STALE' || !engineError.retryable) throw cause;
-        const relocated = relocations < MAX_STALE_RELOCATIONS ? await this.feed.relocate(node, target) : undefined;
+        const retryPlacement: Placement = sawSemanticTwins ? { ...placement, twinsWithoutTestId: true } : placement;
+        const allowGlobalStrict = targetTestId === undefined ? !sawGlobalAmbiguity : !otherNodeTestIds.has(targetTestId);
+        const relocated =
+          relocations < MAX_STALE_RELOCATIONS
+            ? await this.feed.relocate(node, target, observation, retryPlacement, allowGlobalStrict)
+            : undefined;
         if (relocated === undefined) {
           throw new AgentError('LOCATOR_NOT_FOUND', 'the target node left the screen before the action reached it', {
             cause,

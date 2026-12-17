@@ -81,7 +81,7 @@ function headlessShellExecutable(browsersPath: string, revision: string): string
  * full build), false when it is not on disk, or undefined when `env` points at another cache
  * than this process loaded.
  */
-async function installedExecutable(name: BrowserName, env: NodeJS.ProcessEnv, headed: boolean): Promise<string | false | undefined> {
+export async function installedExecutable(name: BrowserName, env: NodeJS.ProcessEnv, headed: boolean): Promise<string | false | undefined> {
   if (env['PLAYWRIGHT_BROWSERS_PATH'] !== process.env['PLAYWRIGHT_BROWSERS_PATH']) return undefined;
   const cached = cachedExecutable(name, env, headed);
   if (cached) return cached;
