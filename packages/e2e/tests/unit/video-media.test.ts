@@ -6,14 +6,14 @@ import { comparePixels, preparePair } from '../../src/experimental/video-media.t
 const { execute, eligible, stat } = vi.hoisted(() => ({ execute: vi.fn(), eligible: vi.fn(), stat: vi.fn() }));
 vi.mock('node:child_process', () => ({ execFile: execute }));
 vi.mock('node:fs/promises', () => ({ lstat: stat }));
-vi.mock('@e2e-dev/core/lib/run/app', () => ({ recordingForComparison: eligible }));
+vi.mock('@e2e-dev/core/lib/run/app', () => ({ recordedVideoInfo: eligible }));
 
 const reference = { videos: [], startMs: 0 };
 const candidate = { videos: [], startMs: 40 };
 const helper = path.resolve('e2e-video-pixels');
 const rgb = Buffer.alloc(5 * 2 * 200 * 120 * 3);
-const left = { file: '/left.webm', capturedMs: 400 };
-const right = { file: '/right.webm', capturedMs: 400 };
+const left = { file: '/left.webm', capturedMs: 400, http: true, hasAppSecrets: false };
+const right = { ...left, file: '/right.webm' };
 
 function probe(times = [0, 40, 80, 120, 160, 200, 240], width = 800, height = 480) {
   return Buffer.from(JSON.stringify({
@@ -46,11 +46,12 @@ it('selects the two requested windows and removes audio and metadata from native
   const [tool, args, options] = execute.mock.calls[2]!;
   expect(tool).toBe('/opt/local/ffmpeg');
   expect(args).toEqual(expect.arrayContaining(['-an', '-map_metadata', '-1', 'libx264', 'mp4', '/left.webm', '/right.webm']));
+  expect(args.join(' ')).toContain('-map_chapters -1');
   // A busy 10-second pair must fit the process output limit, including the encoder buffer.
   expect(args.join(' ')).toContain('-preset superfast -maxrate 24M -bufsize 12M');
   expect(args[args.lastIndexOf('-threads') + 1]).toBe('2');
   expect(args.join(' ')).toMatch(/setpts=PTS-0\/TB.*setpts=PTS-0\.04\/TB.*hstack/);
-  expect(eligible).toHaveBeenCalledWith(reference.videos, 'native');
+  expect(eligible).toHaveBeenCalledWith(reference.videos);
   expect(options.env).toEqual({ PATH: process.env.PATH, SystemRoot: process.env.SystemRoot });
   expect(options.shell).toBeUndefined();
 });
@@ -90,6 +91,14 @@ it('rejects a recording replaced while FFmpeg reads it', async () => {
   eligible.mockReturnValueOnce(left).mockReturnValueOnce(right).mockReturnValueOnce(undefined);
   outputs(probe(), probe(), 'changed');
   await expect(preparePair(reference, candidate, 200, true)).rejects.toThrow('altered recording');
+});
+
+it('checks the candidate for newly known secrets after encoding', async () => {
+  eligible.mockReturnValueOnce(left).mockReturnValueOnce(right).mockReturnValueOnce(left)
+    .mockReturnValueOnce({ ...right, hasAppSecrets: true });
+  outputs(probe(), probe(), 'encoded');
+  await expect(preparePair(reference, candidate, 200, true)).rejects.toThrow('altered recording');
+  expect(execute).toHaveBeenCalledTimes(3);
 });
 
 it.each(['private diagnostic', '{"frames": private diagnostic', ''])('keeps malformed probe output out of the error (%#)', async output => {
@@ -155,7 +164,7 @@ it('keeps the frame already on screen when a window starts between frames', asyn
   await preparePair(between, candidate, 200, false);
   const filter = execute.mock.calls[2]![1].join(' ');
   expect(filter).toContain('setpts=PTS-0.02/TB,fps=25:start_time=0:round=up,trim=end_frame=5');
-  expect(eligible).toHaveBeenCalledWith(between.videos, 'pixels');
+  expect(eligible).toHaveBeenCalledWith(between.videos);
 });
 
 it('requests motion comparison only for that mode', async () => {

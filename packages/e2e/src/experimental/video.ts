@@ -99,11 +99,12 @@ async function review(
     api: files, data: video, filename, mediaType: 'video/mp4',
     providerOptions: { openai: { purpose: 'user_data', expiresAfter: 3600 } },
     abortSignal: AbortSignal.timeout(15_000),
-  }).catch(() => { throw new Error('Video upload failed.'); });
+  }).catch(() => { throw new Error(`Video upload failed. Submitted filename ${filename}.`); });
   const file = uploaded.providerReference;
   let fileId: string | undefined;
-  let result: VideoComparison | undefined;
-  try {
+
+  /** Return only local validation messages. Provider exceptions can carry credentials or media. */
+  async function assess(): Promise<VideoComparison | string> {
     fileId = file.openai;
     const reply = await generateText({
       model: client,
@@ -116,19 +117,20 @@ async function review(
       output: Output.object({ schema: answer }),
       maxRetries: 0, maxOutputTokens: 3000, abortSignal: AbortSignal.timeout(60_000),
     });
-    if (reply.finishReason !== 'stop') throw new Error('Incomplete review.');
+    if (reply.finishReason !== 'stop') return 'Incomplete review.';
     const framesRead = verifyReads(reply.toolCalls, reply.toolResults, fileId, durationMs);
+    if (typeof framesRead === 'string') return framesRead;
     const { fromMs, toMs, evidence, outcome } = reply.output;
-    if (!evidence.trim()) throw new Error('Empty video evidence.');
+    if (!evidence.trim()) return 'Empty video evidence.';
     if (outcome === 'defect') {
-      if (fromMs === null || toMs === null || fromMs < 0 || fromMs >= toMs || toMs > durationMs) throw new Error('Invalid defect interval.');
-      result = { source: 'native', framesRead, outcome, fromMs, toMs, evidence };
-    } else if (fromMs === null && toMs === null) {
-      result = { source: 'native', framesRead, outcome, fromMs, toMs, evidence };
+      if (fromMs === null || toMs === null || fromMs < 0 || fromMs >= toMs || toMs > durationMs) return 'Invalid defect interval.';
+      return { source: 'native', framesRead, outcome, fromMs, toMs, evidence };
     }
-  } catch {
-    // A provider exception can contain an authorization header or untrusted media.
+    if (fromMs !== null || toMs !== null) return 'Invalid defect interval.';
+    return { source: 'native', framesRead, outcome, fromMs, toMs, evidence };
   }
+
+  const result = await assess().catch(() => 'Native video comparison failed or returned incomplete evidence.');
   let removed = false;
   try {
     const deleted = await files.deleteFile({ file, abortSignal: AbortSignal.timeout(15_000) });
@@ -136,13 +138,12 @@ async function review(
   } catch {
     // Report the cleanup failure without including a provider message.
   }
-  const failure = 'Native video comparison failed or returned incomplete evidence.';
   if (!removed) {
     // The store can rename a file. Match the upload without logging a provider-supplied name or ID.
     const fingerprint = typeof fileId === 'string' && fileId ? ` File ID SHA-256 ${createHash('sha256').update(fileId).digest('hex')}.` : '';
-    throw new Error(`${result ? '' : failure + ' '}Video upload deletion was not confirmed. Submitted filename ${filename}.${fingerprint}`);
+    throw new Error(`${typeof result === 'string' ? result + ' ' : ''}Video upload deletion was not confirmed. Submitted filename ${filename}.${fingerprint}`);
   }
-  if (!result) throw new Error(failure);
+  if (typeof result === 'string') throw new Error(result);
   return result;
 }
 
@@ -162,20 +163,21 @@ function verifyReads(
   results: readonly { toolName: string; toolCallId: string; output: unknown }[],
   fileId: string | undefined,
   durationMs: number,
-): number {
+): number | string {
   const times = new Set<number>();
   for (const call of calls) {
     if (call.toolName !== 'video_read' || !call.providerExecuted) continue;
     const read = readInput.safeParse(call.input);
     if (!read.success || read.data.fileId !== fileId) continue;
     const matches = results.filter(r => r.toolName === call.toolName && r.toolCallId === call.toolCallId);
-    if (matches.length !== 1) throw new Error('Missing or ambiguous native read result.');
-    const result = readOutput.parse(matches[0]!.output);
-    for (const frame of result.output.frames) {
+    if (matches.length !== 1) return 'Missing or ambiguous native read result.';
+    const result = readOutput.safeParse(matches[0]!.output);
+    if (!result.success) return 'Incomplete native video coverage.';
+    for (const frame of result.data.output.frames) {
       const ms = Math.round(frame.timestampSeconds * 1000);
       if (ms < durationMs && ms % 40 === 0) times.add(ms);
     }
   }
-  if (times.size !== durationMs / 40) throw new Error('Incomplete native video coverage.');
+  if (times.size !== durationMs / 40) return 'Incomplete native video coverage.';
   return times.size;
 }

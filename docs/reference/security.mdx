@@ -362,6 +362,8 @@ Redaction matches strings. These pass through:
   recording a hosted browser or device service keeps stays with that
   service, and the report holds only its URL.
   Experimental `compareVideos` can send unmasked video. Use synthetic data only.
+  The helper refuses uploads if e2e knows of any app secret in the same process
+  during recording or at review time.
   A recording can show sensitive information the runner does not know about.
 - in an `e2e explore --changed-since` brief, a run of fewer than 8
   characters of a value, such as a short last line of a multiline key that

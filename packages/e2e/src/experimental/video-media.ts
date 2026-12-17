@@ -1,7 +1,7 @@
 /** Local preparation shared by native review and the optional Rust comparator. */
 import { execFile } from 'node:child_process';
 import { lstat } from 'node:fs/promises';
-import { recordingForComparison } from '@e2e-dev/core/lib/run/app';
+import { recordedVideoInfo } from '@e2e-dev/core/lib/run/app';
 import type { RecordedVideo } from '@e2e-dev/core/lib/types';
 import { z } from 'zod';
 
@@ -36,6 +36,13 @@ function run(tool: string, program: string, args: string[], stdin?: Buffer): Pro
 /** Demux only local WebM files. Never let the input choose a playlist or network protocol. */
 function input(file: string): string[] {
   return ['-protocol_whitelist', 'file', '-f', 'matroska,webm', '-threads', '1', '-i', file];
+}
+
+/** Only native review sends unmasked frames off the machine. Recheck after encoding. */
+function recordingForComparison(videos: readonly RecordedVideo[], route: 'native' | 'pixels') {
+  const recording = recordedVideoInfo(videos);
+  if (route === 'native' && (!recording?.http || recording.hasAppSecrets !== false)) return undefined;
+  return recording;
 }
 
 /** Reject incomplete source clocks before FFmpeg's frame rate conversion can hide a gap. */
@@ -90,7 +97,9 @@ export async function preparePair(reference: VideoWindow, candidate: VideoWindow
   const filter = [left, right].map((side, i) =>
     `[${i}:v]setpts=PTS-${side.start / 1000}/TB,fps=25:start_time=0:round=up,trim=end_frame=${count},setsar=1${native ? '' : ',scale=200:120:flags=area'}[v${i}]`,
   );
-  filter.push(`[v0][v1]${native ? 'hstack' : 'vstack'}=shortest=1[pair]`);
+  // Two equal widths sum to an even width. YUV 4:2:0 also needs an even height.
+  const stack = native ? 'hstack=shortest=1,pad=iw:ceil(ih/2)*2' : 'vstack=shortest=1';
+  filter.push(`[v0][v1]${stack}[pair]`);
   // At 10 seconds, 24 Mbit/s plus a 12 Mbit buffer leaves room for the MP4 container under 36 MB.
   const format = native
     ? [
@@ -100,7 +109,7 @@ export async function preparePair(reference: VideoWindow, candidate: VideoWindow
     : ['-pix_fmt', 'rgb24', '-f', 'rawvideo'];
   const bytes = await run('ffmpeg', process.env.E2E_FFMPEG_PATH || 'ffmpeg', [
     '-v', 'error', '-nostdin', '-xerror', '-copyts', ...input(left.file), ...input(right.file), '-filter_complex_threads', '1',
-    '-filter_complex', filter.join(';'), '-map', '[pair]', '-an', '-map_metadata', '-1', '-threads', native ? '2' : '1',
+    '-filter_complex', filter.join(';'), '-map', '[pair]', '-an', '-map_metadata', '-1', '-map_chapters', '-1', '-threads', native ? '2' : '1',
     '-frames:v', String(count), ...format, 'pipe:1',
   ]);
   if ([left, right].some(side => recordingForComparison(side.videos, route)?.file !== side.file)) {

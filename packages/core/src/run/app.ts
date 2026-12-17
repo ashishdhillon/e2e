@@ -19,7 +19,7 @@ import type { ActionOptions, App, ScreenScreenshotOptions, RecordedVideo, Record
 import { captureAppScreenshot, describeAppScreenshot, parseAppScreenshotCall } from './app-screenshot.ts';
 import type { ClientEnvironment } from './client.ts';
 import { sessionRecordings } from './recordings.ts';
-import { adoptSecrets, sessionLedger } from './secrecy.ts';
+import { adoptSecrets, appSecretRevision, sessionLedger } from './secrecy.ts';
 import { rememberStorage, restorableStorage } from './storage-blob.ts';
 
 /** Lifecycle, screen actions and storage for one session. */
@@ -129,7 +129,8 @@ interface RecordingFacts {
   readonly file: string;
   readonly stamp: string;
   readonly capturedMs: number;
-  readonly canUpload: (() => boolean) | undefined;
+  readonly http: boolean;
+  readonly hasAppSecrets: () => boolean;
 }
 
 const recordingsSlot = realmSlot<WeakMap<readonly RecordedVideo[], RecordingFacts>>('e2e.recordingFacts.v1');
@@ -155,14 +156,14 @@ function recordingStamp(file: string): string | undefined {
   }
 }
 
-/** Resolves a single approved span in this process, never a URL, copied result or substituted path. */
-export function recordingForComparison(videos: readonly RecordedVideo[], route: 'native' | 'pixels'): Pick<RecordingFacts, 'file' | 'capturedMs'> | undefined {
+/** Returns current facts for an original local recording, never a link, copy or substituted file. */
+export function recordedVideoInfo(videos: readonly RecordedVideo[]) {
   const saved = recordingFacts().get(videos);
-  if (!saved || (route !== 'pixels' && !saved.canUpload?.())) return undefined;
+  if (!saved) return undefined;
   const video = videos[0];
   if (videos.length !== 1 || !video || !('path' in video) || video.path !== saved.file) return undefined;
   if (recordingStamp(saved.file) !== saved.stamp) return undefined;
-  return { file: saved.file, capturedMs: saved.capturedMs };
+  return { file: saved.file, capturedMs: saved.capturedMs, http: saved.http, hasAppSecrets: saved.hasAppSecrets() };
 }
 
 /** What the app lifecycle of a session is built from. */
@@ -296,7 +297,7 @@ export function appLifecycle(environment: LifecycleEnvironment, engine: LocatorE
       steps.run('app', 'screen.stopRecording', '', async () => {
         // Encoders can repeat the last frame during finalization. Only the time before stop counts.
         const stoppedAt = Date.now();
-        const { ids, videos } = await recordings.stopSpan(recordingOperation(), environment.artifacts);
+        const { ids, videos, secretRevision } = await recordings.stopSpan(recordingOperation(), environment.artifacts);
         for (const id of ids) environment.steps.attachArtifact(id);
         // Save the recording before surfacing a pending engine error.
         engine.session.throwPending();
@@ -305,11 +306,12 @@ export function appLifecycle(environment: LifecycleEnvironment, engine: LocatorE
           const stamp = recordingStamp(file);
           const capturedMs = stoppedAt - Date.parse(videos[0].startedAt);
           const ledger = sessionLedger(environment.session, config.allSecrets);
-          // A secret may first resolve between capture and review. Require a clean session at both points.
-          const canUpload = target.app.base !== undefined && !isFileApp(target.app) && !ledger.hasAppSecrets
-            ? () => !ledger.hasAppSecrets
-            : undefined;
-          if (stamp !== undefined) recordingFacts().set(videos, { file, stamp, capturedMs, canUpload });
+          // An independent session can learn a secret and close again before this span stops.
+          const exposed = secretRevision !== appSecretRevision() || ledger.hasAppSecrets;
+          const http = target.app.base !== undefined && !isFileApp(target.app);
+          if (stamp !== undefined) recordingFacts().set(videos, {
+            file, stamp, capturedMs, http, hasAppSecrets: exposed ? () => true : () => ledger.hasAppSecrets,
+          });
         }
         return videos;
       }),

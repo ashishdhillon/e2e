@@ -16,11 +16,13 @@ import { ConfigurationError, TestError } from '../internal/errors.ts';
 import type { RecordedVideo } from '../types.ts';
 import { artifactFile } from './artifacts.ts';
 import type { ArtifactSink } from './client.ts';
+import { appSecretRevision } from './secrecy.ts';
 
 /** A span `screen.startRecording` started: its number in the attempt and its file name stem. */
 interface Span {
   readonly index: number;
   readonly stem: string;
+  readonly secretRevision: number;
 }
 
 /** Who holds the session's recorder, and how many spans it recorded. */
@@ -75,7 +77,7 @@ class SessionRecordings {
       throw new TestError('INVALID_ARGUMENT', 'screen.startRecording(): a recording is already running; await screen.stopRecording() before starting another');
     }
     const index = this.spans + 1;
-    const span: Span = { index, stem: `${String(index).padStart(3, '0')}-${fileStem(name)}` };
+    const span: Span = { index, stem: `${String(index).padStart(3, '0')}-${fileStem(name)}`, secretRevision: appSecretRevision() };
     this.holder = span;
     try {
       await startVideo(operation);
@@ -92,7 +94,11 @@ class SessionRecordings {
    * registers each file or link as a video artifact; returns their artifact
    * ids and what the test sees, absolute paths and links in play order.
    */
-  async stopSpan(operation: EngineCall, sink: ArtifactSink): Promise<{ readonly ids: readonly string[]; readonly videos: readonly [RecordedVideo, ...RecordedVideo[]] }> {
+  async stopSpan(operation: EngineCall, sink: ArtifactSink): Promise<{
+    readonly ids: readonly string[];
+    readonly videos: readonly [RecordedVideo, ...RecordedVideo[]];
+    readonly secretRevision: number;
+  }> {
     const span = this.holder;
     if (span === undefined || span === 'attempt') {
       throw new TestError('INVALID_ARGUMENT', 'screen.stopRecording(): no recording is running; call screen.startRecording() first');
@@ -125,7 +131,7 @@ class SessionRecordings {
     if (first === undefined) {
       throw new TestError('ACTION_FAILED', 'nothing was shown while recording');
     }
-    return { ids, videos: [first, ...rest] };
+    return { ids, videos: [first, ...rest], secretRevision: span.secretRevision };
   }
 }
 

@@ -630,7 +630,7 @@ it('denies native video review before upload for a session with an app secret', 
   const project = createProject({
     'tests/video.e2e.ts': `import { test } from 'e2e';
 import { compareVideos } from 'e2e/experimental/video';
-import { recordingForComparison } from '@e2e-dev/core/lib/run/app';
+import { recordedVideoInfo } from '@e2e-dev/core/lib/run/app';
 import { createOpenAI } from '@ai-sdk/openai';
 import assert from 'node:assert/strict';
 
@@ -640,8 +640,8 @@ test('private recording', { video: 'off' }, async ({ app, screen }) => {
   const videos = await screen.stopRecording();
   assert.equal(videos.length, 1);
   assert.ok(videos[0].path.endsWith('.webm'));
-  assert.equal(recordingForComparison(videos, 'pixels')?.file, videos[0].path);
-  assert.equal(recordingForComparison(videos, 'native'), undefined);
+  assert.equal(recordedVideoInfo(videos)?.file, videos[0].path);
+  assert.equal(recordedVideoInfo(videos)?.hasAppSecrets, true);
   const side = { videos, startMs: 0 };
   let calls = 0;
   const provider = createOpenAI({ apiKey: 'offline-only', fetch: async () => { calls++; throw new Error('unexpected upload'); } });

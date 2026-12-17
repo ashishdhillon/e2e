@@ -8,7 +8,7 @@ import { createProject, resultByTitle, runExisting, runProject } from '../helper
 
 const recording = `import { test } from 'e2e';
 import { compareVideos } from 'e2e/experimental/video';
-import { recordingForComparison } from '@e2e-dev/core/lib/run/app';
+import { recordedVideoInfo } from '@e2e-dev/core/lib/run/app';
 import { appendFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 
@@ -30,12 +30,12 @@ const suite = `${recording}
     return;
   }
   const original = videos[0].path;
-  assert.equal(recordingForComparison(videos, 'native')?.file, original);
+  assert.equal(recordedVideoInfo(videos)?.file, original);
   const copy = await import(import.meta.resolve('@e2e-dev/core/lib/run/app') + '?second');
-  assert.notEqual(copy.recordingForComparison, recordingForComparison);
-  assert.equal(copy.recordingForComparison(videos, 'pixels')?.file, original);
-  assert.equal(copy.recordingForComparison(videos, 'native')?.file, original);
-  assert.equal(copy.recordingForComparison([...videos], 'native'), undefined);
+  assert.notEqual(copy.recordedVideoInfo, recordedVideoInfo);
+  assert.equal(copy.recordedVideoInfo(videos)?.file, original);
+  assert.equal(copy.recordedVideoInfo(videos)?.http, true);
+  assert.equal(copy.recordedVideoInfo([...videos]), undefined);
   await assert.rejects(compare(videos, 199), /durationMs/);
   await assert.rejects(compare(videos, 201), /durationMs/);
   await assert.rejects(compare(videos, 10040), /durationMs/);
@@ -68,6 +68,42 @@ const denyReview = `
   await assert.rejects(compareVideos({ reference: side, candidate: side, durationMs: 200, native }), reason);
   assert.equal(calls, 0);`;
 
+it.each(['before', 'during'])('remembers a secret active %s the span even when its owner closes before stop', async when => {
+  const fake = createFakeEngine({ video: true });
+  const test = `import { test, secrets } from 'e2e';
+import { launch } from '@e2e-dev/core';
+import { compareVideos } from 'e2e/experimental/video';
+import { createFakeEngine, FAKE_APP } from '../../../helpers/fake-engine.ts';
+import assert from 'node:assert/strict';
+
+test('overlapping secret', { video: 'off' }, async ({ app, screen }) => {
+  await app.open();
+  const peer = createFakeEngine({ scene: () => [{ id: 'code', role: 'textbox', name: 'Code', value: '' }] });
+  await using other = await launch(peer.engine, { app: FAKE_APP, secrets: { CODE: () => 'fixture-only-code' } });
+  await other.app.open();
+  if ('${when}' === 'during') await screen.startRecording();
+  await other.screen.getByLabel('Code').fill(secrets.get('CODE'));
+  if ('${when}' === 'before') await screen.startRecording();
+  await other.dispose();
+  const side = { videos: await screen.stopRecording(), startMs: 0 };
+  const reason = /known app secrets/;
+  ${denyReview}
+  const pixels = { binary: (await import('node:path')).resolve('unused') };
+  await assert.rejects(compareVideos({ reference: side, candidate: side, durationMs: 10000, pixels }), /continuous coverage/);
+  await screen.startRecording();
+  const fresh = { videos: await screen.stopRecording(), startMs: 0 };
+  await assert.rejects(compareVideos({ reference: fresh, candidate: fresh, durationMs: 10000, native }), /continuous coverage/);
+  assert.equal(calls, 0);
+});`;
+  const { project, outcome } = await runProject({ 'tests/video.e2e.ts': test }, { config: engineConfig(fake.engine) });
+  try {
+    const attempt = resultByTitle(outcome, 'overlapping secret').attempts[0]!;
+    expect(attempt.status, JSON.stringify(attempt.error)).toBe('passed');
+  } finally {
+    project.cleanup();
+  }
+});
+
 it('rejects windows past the stop request before decoding or uploading', async () => {
   const fake = createFakeEngine({ video: true });
   const test = `${recording}
@@ -96,8 +132,8 @@ it('denies native video review for a file app without any secrets', async () => 
     'tests/video.e2e.ts': `${recording}
   assert.equal(videos.length, 1);
   assert.ok(videos[0].path.endsWith('.webm'));
-  assert.equal(recordingForComparison(videos, 'pixels')?.file, videos[0].path);
-  assert.equal(recordingForComparison(videos, 'native'), undefined);
+  assert.equal(recordedVideoInfo(videos)?.file, videos[0].path);
+  assert.equal(recordedVideoInfo(videos)?.http, false);
   const side = { videos, startMs: 0 };
   const reason = /original single local WebM/;
   ${denyReview}
@@ -120,10 +156,10 @@ it('keeps pixels local and denies upload if a secret becomes known after recordi
   });
   const test = `${recording}
   const { secrets } = await import('e2e');
-  assert.equal(recordingForComparison(videos, 'native')?.file, videos[0].path);
+  assert.equal(recordedVideoInfo(videos)?.hasAppSecrets, false);
   await screen.getByLabel('Code').fill(secrets.get('CODE'));
-  assert.equal(recordingForComparison(videos, 'pixels')?.file, videos[0].path);
-  assert.equal(recordingForComparison(videos, 'native'), undefined);
+  assert.equal(recordedVideoInfo(videos)?.file, videos[0].path);
+  assert.equal(recordedVideoInfo(videos)?.hasAppSecrets, true);
   const side = { videos, startMs: 0 };
   const reason = /original single local WebM/;
   ${denyReview}

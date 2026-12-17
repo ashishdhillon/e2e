@@ -186,10 +186,12 @@ full list, integrations and reporters included, is under
 - `compareVideos` from `e2e/experimental/video` sends the prompt and both
   unmasked windows off the machine to the provider you pass only with
   `allowUnredactedUpload: true` and native video support. The helper refuses
-  uploads from file apps, hosted links, edited recordings, and sessions with
-  known app secrets. It requests deletion after review and throws on
-  unconfirmed deletion. Use only synthetic footage. Local pixel comparison
-  passes unmasked frames to the executable you choose. Use a trusted build.
+  uploads from file apps, hosted links, and edited recordings. It also
+  refuses uploads if any session in the same process had a known app secret
+  during recording or has one at review time. It requests deletion after
+  review and throws on unconfirmed deletion. Use only synthetic footage.
+  Local pixel comparison passes unmasked frames to the executable you
+  choose. Use a trusted build.
 - `readyUrl` probes against the app the runner starts
 - Playwright browser downloads, once, when Chromium is missing
 - GitHub Releases for [ffmpeg-static](https://github.com/eugeneware/ffmpeg-static/releases)

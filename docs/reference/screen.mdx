@@ -590,17 +590,19 @@ Import `compareVideos` from `e2e/experimental/video`. Pass `reference` and
 `screen.stopRecording()` in this process and a nonnegative integer `startMs`.
 Set `durationMs` to a value from 200 through 10000 in 40 ms steps. Align each
 action yourself. Each window needs continuous coverage and must end by the
-time you call `screen.stopRecording()`. Repeated frames after that call cannot
-extend the window. The helper cannot tell a recording stall from an app
-freeze. It does not manage baselines or update snapshots.
+time you call `screen.stopRecording()`. The helper cannot tell a recording
+stall from an app freeze. It does not manage baselines or update snapshots.
 
 Each recording must be one unchanged local WebM. Both recordings need equal
 dimensions up to 1280 by 720, with at most 500 frames and 32 MiB per
 recording. Install `ffprobe` and `ffmpeg` on `PATH`. Set `E2E_FFMPEG_PATH` to
-select a different `ffmpeg`. Native review requires `libx264` and accepts only
-HTTP or HTTPS apps without known app secrets. Local comparison also works with
-file apps and configured secrets. Use a trusted binary because it receives
-unmasked frames.
+select a different `ffmpeg`.
+
+Native review requires `libx264` and an HTTP or HTTPS app. The helper refuses
+uploads if e2e knows of any app secret in the same process during recording
+or at review time. This rule covers secrets from a session that closes before
+you stop recording. Local comparison also works with file apps and configured
+secrets. Use a trusted binary because it receives unmasked frames.
 
 For local comparison, build the Rust helper from the e2e repository root and
 pass its absolute path as `pixels.binary`. The npm package includes no binary.
@@ -639,6 +641,10 @@ never switches to pixels.
 `defect` or `uncertain`. Only `defect` gives a time range. The other outcomes
 have null times. The helper throws on missing video evidence or unconfirmed
 upload deletion.
+
+If an upload fails, the error includes the submitted filename. Check the
+provider's file store in case the provider saved the clip before the
+connection failed.
 
 If the provider does not confirm deletion, the error reports the submitted
 filename. When available, the error also includes the SHA-256 hash of the

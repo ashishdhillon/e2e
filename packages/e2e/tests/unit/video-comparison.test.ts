@@ -34,9 +34,10 @@ function images() {
 }
 
 /** Keep only the requests that a correct call would send to the configured endpoint. */
-function fixture({ id = fileId, filename, output = [{ ...read(), file_id: id }, images()], answer = defect, deleted = true, fail = '', deleteId = id }: {
+function fixture({ id = fileId, filename, output = [{ ...read(), file_id: id }, images()], answer = defect, deleted = true, fail = '', deleteId = id, incomplete }: {
   id?: string;
   filename?: string;
+  incomplete?: boolean;
   output?: unknown[];
   answer?: { outcome: string; fromMs: number | null; toMs: number | null; evidence: string };
   deleted?: boolean;
@@ -50,15 +51,16 @@ function fixture({ id = fileId, filename, output = [{ ...read(), file_id: id }, 
     fetch: async (url, init) => {
       const path = new URL(String(url)).pathname;
       requests.push(`${init?.method} ${path}`);
-      if (path === fail) return Response.json({ error: { message: 'private error detail' } }, { status: 400 });
       if (path === '/v1/files') {
         const form = init?.body as FormData;
         expect(form.get('expires_after[seconds]')).toBe('3600');
         expect(form.get('purpose')).toBe('user_data');
         filenames.push((form.get('file') as File).name);
         expect((form.get('file') as File).type).toBe('video/mp4');
+        if (path === fail) throw new Error('private upload detail');
         return Response.json({ id, filename, object: 'file', bytes: 12, purpose: 'user_data' });
       }
+      if (path === fail) return Response.json({ error: { message: 'private error detail' } }, { status: 400 });
       if (path === '/v1/files/' + id) return Response.json({ id: deleteId, object: 'file', deleted });
       const request = JSON.parse(String(init?.body));
       expect(request).toMatchObject({ model, store: false, tools: [{ type: 'video_read', execution: 'server' }] });
@@ -66,7 +68,8 @@ function fixture({ id = fileId, filename, output = [{ ...read(), file_id: id }, 
       expect(request.input[0].content[0]).toEqual({ type: 'input_video_reference', execution: 'server', file_id: id });
       expect(request.input[0].content[1].text).toContain('Watch the panel');
       return Response.json({
-        id: 'resp', status: 'completed', object: 'response', model, created_at: 1,
+        id: 'resp', status: incomplete ? 'incomplete' : 'completed', object: 'response', model, created_at: 1,
+        incomplete_details: incomplete ? { reason: 'max_output_tokens' } : null,
         usage: { input_tokens: 5, output_tokens: 5, total_tokens: 10 },
         output: [...output, {
           id: 'answer', type: 'message', role: 'assistant', status: 'completed',
@@ -117,11 +120,23 @@ it.each([
   ['off-grid times', [read(), { ...images(), output: { frames: images().output.frames.map(f => ({ ...f, timestamp_seconds: f.timestamp_seconds + 0.01 })) } }]],
   ['a missing frame', [read(), { ...images(), output: { frames: images().output.frames.slice(1) } }]],
   ['timestamps without images', [read(), { ...images(), output: { frames: images().output.frames.map(({ timestamp_seconds }) => ({ timestamp_seconds })) } }]],
-  ['an ambiguous read', [read(), images(), { ...images(), id: 'duplicate' }]],
-  ['an unrelated tool result', [read(), { ...images(), call_id: 'other' }]],
 ] as const)('rejects %s and deletes the upload without switching to pixels', async (_, output) => {
   const { native, requests } = fixture({ output: [...output] });
-  await expect(compareVideos({ ...pair, pixels, native })).rejects.toThrow('incomplete evidence');
+  await expect(compareVideos({ ...pair, pixels, native })).rejects.toThrow(/^Incomplete native video coverage\.$/);
+  expect(requests).toEqual(sequence);
+  expect(comparePixels).not.toHaveBeenCalled();
+});
+
+it('reports an ambiguous read and deletes the upload', async () => {
+  const { native, requests } = fixture({ output: [read(), images(), { ...images(), id: 'duplicate' }] });
+  await expect(compareVideos({ ...pair, pixels, native })).rejects.toThrow(/^Missing or ambiguous native read result\.$/);
+  expect(requests).toEqual(sequence);
+  expect(comparePixels).not.toHaveBeenCalled();
+});
+
+it('hides the SDK error for an unrelated tool result and deletes the upload', async () => {
+  const { native, requests } = fixture({ output: [read(), { ...images(), call_id: 'other' }] });
+  await expect(compareVideos({ ...pair, pixels, native })).rejects.toThrow(/^Native video comparison failed or returned incomplete evidence\.$/);
   expect(requests).toEqual(sequence);
   expect(comparePixels).not.toHaveBeenCalled();
 });
@@ -149,7 +164,8 @@ it.each([
   { outcome: 'ok', fromMs: null }, { outcome: 'uncertain', toMs: null },
 ])('rejects invalid review fields %j and deletes the upload', async fields => {
   const { native, requests } = fixture({ answer: { ...defect, ...fields } });
-  await expect(compareVideos({ ...pair, native })).rejects.toThrow('incomplete evidence');
+  const reason = 'evidence' in fields ? 'Empty video evidence.' : 'Invalid defect interval.';
+  await expect(compareVideos({ ...pair, native })).rejects.toThrow(reason);
   expect(requests).toEqual(sequence);
 });
 
@@ -160,9 +176,17 @@ it('does not expose provider errors or silently switch to pixels', async () => {
   expect(comparePixels).not.toHaveBeenCalled();
 });
 
-it('reports a failed upload without asking the model', async () => {
-  const { native, requests } = fixture({ fail: '/v1/files' });
-  await expect(compareVideos({ ...pair, pixels, native })).rejects.toThrow(/^Video upload failed\.$/);
+it('reports an incomplete review and still attempts cleanup', async () => {
+  const { native, requests } = fixture({ incomplete: true, deleted: false });
+  await expect(compareVideos({ ...pair, native })).rejects.toThrow(/^Incomplete review\. Video upload deletion was not confirmed/);
+  expect(requests).toEqual(sequence);
+});
+
+it('identifies a possibly stored upload after a lost response without asking the model', async () => {
+  const { native, requests, filenames } = fixture({ fail: '/v1/files' });
+  const result = await Promise.allSettled([compareVideos({ ...pair, pixels, native })]);
+  expect(filenames).toEqual([expect.stringMatching(/^comparison-[0-9a-f-]{36}\.mp4$/)]);
+  expect(result).toEqual([{ status: 'rejected', reason: new Error(`Video upload failed. Submitted filename ${filenames[0]}.`) }]);
   expect(requests).toEqual(sequence.slice(0, 1));
   expect(comparePixels).not.toHaveBeenCalled();
 });

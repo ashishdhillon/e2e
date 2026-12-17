@@ -65,6 +65,11 @@ function shared(): SharedSecrets {
   return state;
 }
 
+/** Changes when an app secret appears or leaves, independently of model provider keys. */
+export function appSecretRevision(): number {
+  return shared().revision;
+}
+
 /** One owner's share of values: more are added as it learns them, and all leave when it withdraws. */
 interface Sharing {
   add(name: string, value: string): void;
