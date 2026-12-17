@@ -158,6 +158,14 @@ it('identifies a missing executable without disclosing its path', async () => {
   await expect(comparePixels(helper, rgb, 200)).rejects.toThrow(/^compareVideos: e2e-video-pixels was not found\.$/);
 });
 
+it.each([
+  [{ killed: true, signal: 'SIGTERM' }, 'timed out after 15 seconds'],
+  [{ code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' }, 'exceeded the output limit'],
+] as const)('distinguishes subprocess limits without exposing diagnostics (%j)', async (details, reason) => {
+  outputs(probe(), probe(), Object.assign(new Error('private recording'), details));
+  await expect(preparePair(reference, candidate, 200, false)).rejects.toEqual(new Error('compareVideos: ffmpeg ' + reason + '.'));
+});
+
 it('does not expose subprocess diagnostics or accept incomplete RGB output', async () => {
   outputs(probe(), probe(), new Error('private recording'));
   await expect(preparePair(reference, candidate, 200, false)).rejects.toThrow(/^compareVideos: ffmpeg failed\. Check the executable and recording format\.$/);
@@ -166,11 +174,14 @@ it('does not expose subprocess diagnostics or accept incomplete RGB output', asy
 });
 
 it('accepts only the agreed pixel output format', async () => {
-  outputs(probe(), probe(), rgb, 'same\n', '0 200\n', 'unknown', '40 40', '0 240', '1 199', '0 200 240');
+  outputs(probe(), probe(), rgb, 'same\n', '0 200\n');
   const bytes = await preparePair(reference, candidate, 200, false);
   await expect(comparePixels(helper, bytes, 200)).resolves.toEqual({ source: 'pixels', outcome: 'same' });
   await expect(comparePixels(helper, bytes, 200)).resolves.toEqual({ source: 'pixels', outcome: 'different', fromMs: 0, toMs: 200 });
-  for (let i = 0; i < 5; i++) await expect(comparePixels(helper, bytes, 200)).rejects.toThrow('invalid pixel comparison');
+  for (const invalid of ['unknown', '40 40', '0 160', '0 240', '1 199', '0 200 240']) {
+    outputs(invalid);
+    await expect(comparePixels(helper, bytes, 200)).rejects.toThrow('invalid pixel comparison');
+  }
 });
 
 it.each([0, 160, 201, 200.5, 10_040])('refuses an invalid duration of %d ms without reading a file', async duration => {

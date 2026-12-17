@@ -604,10 +604,11 @@ programs can read the full unmasked recordings, even for short windows.
 
 Native review requires `libx264` and an HTTP or HTTPS app. Once e2e learns
 an app secret, it refuses uploads for the rest of the process, including
-when the session closed before recording. Run native review in a fresh
-process with synthetic data. Local comparison also supports file apps and
-configured secrets. Use a trusted binary because it receives unmasked
-frames.
+when the session closed before recording. Any static `secrets` value or
+string password in `app.basicAuth` blocks uploads, even if the test never
+uses that value. Run native review in a fresh process with synthetic data.
+Local comparison also supports file apps and configured secrets. Use a
+trusted binary because it receives unmasked frames.
 
 For local comparison, build the Rust helper from the e2e repository root and
 pass its absolute path as `pixels.binary`. The npm package includes no binary.
@@ -646,6 +647,10 @@ never switches to pixels.
 `defect` or `uncertain`. Only `defect` gives a time range. The other outcomes
 have null times. The helper throws on missing video evidence or unconfirmed
 upload deletion.
+
+Native review needs a frame every 40 ms starting at the beginning of the
+comparison window. The helper counts only 25 fps reads without crop, size,
+or compression overrides. It also rejects duplicate `video_read` call IDs.
 
 If an upload fails, the error includes the submitted filename. Check the
 provider's file store in case the provider saved the clip before the

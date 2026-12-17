@@ -18,14 +18,18 @@ const metadata = z.object({
   frames: z.array(z.object({ best_effort_timestamp_time: z.string().trim().min(1).transform(Number).pipe(z.number().nonnegative()) })).min(2).max(500),
 });
 
+const TOOL_TIMEOUT_MS = 15_000;
+
 /** Spawn without a shell. Tool diagnostics can contain paths and app content. */
 function run(tool: string, program: string, args: string[], stdin?: Buffer): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     const child = execFile(program, args, {
-      encoding: 'buffer', timeout: 15_000, maxBuffer: 36_000_000, windowsHide: true,
+      encoding: 'buffer', timeout: TOOL_TIMEOUT_MS, maxBuffer: 36_000_000, windowsHide: true,
       env: { SystemRoot: process.env.SystemRoot },
     }, (error, stdout) => {
       if (error?.code === 'ENOENT') reject(new Error(`compareVideos: ${tool} was not found.`));
+      else if (error?.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') reject(new Error(`compareVideos: ${tool} exceeded the output limit.`));
+      else if (error?.killed) reject(new Error(`compareVideos: ${tool} timed out after ${TOOL_TIMEOUT_MS / 1000} seconds.`));
       else if (error) reject(new Error(`compareVideos: ${tool} failed. Check the executable and recording format.`));
       else resolve(stdout);
     });

@@ -4,6 +4,7 @@ import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { expect, it, vi } from 'vitest';
+import { compareVideos } from '../../src/experimental/video.ts';
 import { preparePair } from '../../src/experimental/video-media.ts';
 
 vi.mock('@e2e-dev/core/lib/run/app', () => ({
@@ -18,7 +19,30 @@ const ffmpeg = process.env.E2E_FFMPEG_PATH || (process.env.PATH ?? '').split(pat
   .filter(dir => path.isAbsolute(dir)).map(dir => path.join(dir, `ffmpeg${suffix}`)).find(existsSync) || '';
 const ffprobe = path.join(path.dirname(ffmpeg), `ffprobe${suffix}`);
 const encoders = path.isAbsolute(ffmpeg) ? spawnSync(ffmpeg, ['-v', 'error', '-encoders'], { encoding: 'utf8' }).stdout ?? '' : '';
-const supported = encoders.includes('libvpx-vp9') && /\blibx264\b/.test(encoders) && spawnSync(ffprobe, ['-version']).status === 0;
+const webm = encoders.includes('libvpx-vp9') && spawnSync(ffprobe, ['-version']).status === 0;
+const supported = webm && /\blibx264\b/.test(encoders);
+const binary = path.resolve(import.meta.dirname, '../../../../target/release', `e2e-video-pixels${suffix}`);
+
+it.skipIf(!webm || !existsSync(binary))('finds five frames of localized motion with the release pixel helper', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'e2e-motion-'));
+  try {
+    vi.stubEnv('E2E_FFMPEG_PATH', ffmpeg);
+    const file = path.join(dir, 'recording.webm');
+    execFileSync(ffmpeg, [
+      '-v', 'error', '-f', 'lavfi', '-i', "color=black:s=200x120:r=25:d=1,drawbox=8:8:20:12:white:fill:enable='between(n,12,16)'",
+      '-c:v', 'libvpx-vp9', '-speed', '8', '-threads', '1', file,
+    ]);
+    const videos = [{ path: file, startedAt: new Date(0).toISOString() }];
+    const pair = { reference: { videos, startMs: 0 }, candidate: { videos, startMs: 400 }, durationMs: 400 };
+    await expect(compareVideos({ ...pair, pixels: { binary } })).resolves.toEqual({ source: 'pixels', outcome: 'same' });
+    await expect(compareVideos({ ...pair, pixels: { binary, mode: 'motion' } })).resolves.toEqual({
+      source: 'pixels', outcome: 'different', fromMs: 80, toMs: 280,
+    });
+  } finally {
+    vi.unstubAllEnvs();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 it.skipIf(!supported).each([120, 119])('omits out-of-window chapters and encodes a 200x%i pair', async height => {
   const dir = mkdtempSync(path.join(tmpdir(), 'e2e-encode-'));

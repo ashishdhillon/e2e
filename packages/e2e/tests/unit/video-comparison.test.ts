@@ -1,6 +1,6 @@
 /** Exercise the actual provider adapter with an in-memory transport. No recording leaves the test. */
 import { createHash } from 'node:crypto';
-import { createOpenAI } from '@ai-sdk/openai';
+import { createOpenAI, openai } from '@ai-sdk/openai';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { compareVideos } from '../../src/experimental/video.ts';
 import { comparePixels, preparePair } from '../../src/experimental/video-media.ts';
@@ -67,6 +67,7 @@ function fixture({ id = fileId, filename, output = [{ ...read(), file_id: id }, 
       expect(request.text.format).toMatchObject({ type: 'json_schema', schema: { required: ['outcome', 'fromMs', 'toMs', 'evidence'] } });
       expect(request.input[0].content[0]).toEqual({ type: 'input_video_reference', execution: 'server', file_id: id });
       expect(request.input[0].content[1].text).toContain('Watch the panel');
+      expect(request.input[0].content[1].text).toContain('Omit crop, size and compression options.');
       return Response.json({
         id: 'resp', status: incomplete ? 'incomplete' : 'completed', object: 'response', model, created_at: 1,
         incomplete_details: incomplete ? { reason: 'max_output_tokens' } : null,
@@ -110,11 +111,30 @@ it.each(['gpt-6.2-sol', 'unrecognized-model'])('only compares pixels for %s with
 });
 
 it.each([
+  { video: true, videoRead: false },
+  { video: false, videoRead: true },
+])('requires both SDK capabilities before upload (%j)', async ({ video, videoRead }) => {
+  const { native, requests } = fixture();
+  const capabilities = { inputs: { video }, tools: { videoRead } };
+  vi.doMock('@ai-sdk/openai', () => ({ openai, openaiModelCapabilities: () => ({ endpoints: { responses: { capabilities } } }) }));
+  try {
+    await expect(compareVideos({ ...pair, native })).rejects.toThrow('No native video support');
+    await expect(compareVideos({ ...pair, native, pixels })).resolves.toEqual({ source: 'pixels', outcome: 'same' });
+    expect(preparePair).toHaveBeenCalledExactlyOnceWith(side, side, 200, false);
+    expect(requests).toEqual([]);
+  } finally {
+    vi.doUnmock('@ai-sdk/openai');
+  }
+});
+
+it.each([
   ['no reads', []],
   ['lower frame rate', [{ ...read(), frames: { fps: 10 } }, images()]],
   ['audio only', [{ ...read(), modalities: ['audio'] }, images()]],
   ['a different upload', [{ ...read(), file_id: 'file-other' }, images()]],
   ['only one side', [{ ...read(), frames: { fps: 25, crop: { x: 0, y: 0, width: 100, height: 120 } } }, images()]],
+  ['thumbnail frames', [{ ...read(), frames: { fps: 25, size: { width: 64, height: 18 } } }, images()]],
+  ['a compression override', [{ ...read(), compression: 0.5 }, images()]],
   ['duplicate timestamps', [read(), { ...images(), output: { frames: images().output.frames.map(f => ({ ...f, timestamp_seconds: 0 })) } }]],
   ['a frame past the window', [read(), { ...images(), output: { frames: images().output.frames.map(f => ({ ...f, timestamp_seconds: f.timestamp_seconds + 0.04 })) } }]],
   ['off-grid times', [read(), { ...images(), output: { frames: images().output.frames.map(f => ({ ...f, timestamp_seconds: f.timestamp_seconds + 0.01 })) } }]],
@@ -127,8 +147,14 @@ it.each([
   expect(comparePixels).not.toHaveBeenCalled();
 });
 
-it('reports an ambiguous read and deletes the upload', async () => {
-  const { native, requests } = fixture({ output: [read(), images(), { ...images(), id: 'duplicate' }] });
+it.each([
+  ['two results', [read(), images(), { ...images(), id: 'duplicate' }]],
+  ['two reads of the same upload', [read(), { ...read(), id: 'second' }, images()]],
+  ['another upload last', [read(), { ...read(), id: 'second', file_id: 'file-other' }, images()]],
+  ['another upload first', [{ ...read(), id: 'other', file_id: 'file-other' }, read(), images()]],
+  ['a blank call ID', [{ ...read(), call_id: ' ' }, { ...images(), call_id: ' ' }]],
+] as const)('reports ambiguous read evidence (%s) and deletes the upload', async (_, output) => {
+  const { native, requests } = fixture({ output: [...output] });
   await expect(compareVideos({ ...pair, pixels, native })).rejects.toThrow(/^Missing or ambiguous native read result\.$/);
   expect(requests).toEqual(sequence);
   expect(comparePixels).not.toHaveBeenCalled();
@@ -145,6 +171,17 @@ it.each(['ok', 'uncertain'])('preserves %s without inventing a fault interval', 
   const answer = { outcome, fromMs: null, toMs: null, evidence: 'No visible change.' };
   const { native } = fixture({ answer });
   await expect(compareVideos({ ...pair, native })).resolves.toEqual({ source: 'native', framesRead: 5, ...answer });
+});
+
+it('counts the original frames when a separate thumbnail read is also present', async () => {
+  const output = [
+    { ...read(), frames: { fps: 25, size: { width: 64, height: 18 } } }, images(),
+    { ...read(), id: 'full', call_id: 'full', frames: { fps: 25, size: null, crop: null }, compression: null },
+    { ...images(), id: 'original', call_id: 'full' },
+  ];
+  const { native, requests } = fixture({ output });
+  await expect(compareVideos({ ...pair, native })).resolves.toMatchObject({ source: 'native', framesRead: 5 });
+  expect(requests).toEqual(sequence);
 });
 
 it('combines adjacent server reads and counts overlapping frames once', async () => {
