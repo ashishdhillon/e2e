@@ -590,6 +590,10 @@
           "required": ["reason"],
           "properties": { "reason": { "type": "string", "maxLength": 8192 } }
         },
+        "cached": {
+          "description": "Present when the run reused this passing result from an earlier run (--result-cache) instead of running the test: attempts are that run's, without their artifacts, and count toward no usage of this run. Absent in older reports.",
+          "const": true
+        },
         "attempts": { "type": "array", "items": { "$ref": "#/$defs/attempt" } },
         "extensions": { "$ref": "#/$defs/extensions" }
       },
@@ -647,6 +651,10 @@
         {
           "if": { "required": ["skip"], "properties": { "skip": { "required": ["cause"], "properties": { "cause": { "const": "todo" } } } } },
           "then": { "properties": { "kind": { "const": "test" }, "serialGroupId": false, "attempts": { "maxItems": 0 } } }
+        },
+        {
+          "if": { "required": ["cached"] },
+          "then": { "properties": { "kind": { "const": "test" }, "status": { "const": "passed" }, "serialGroupId": false } }
         }
       ]
     },

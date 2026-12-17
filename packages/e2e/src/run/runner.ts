@@ -1,6 +1,7 @@
 /** Run orchestration: config, collection, selection, execution, reporting. */
 
-import { rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { discoverConfig, loadConfigModule, missingConfigError } from '../config/load.ts';
 import { isCiMode, type CliOverrides, type ResolvedTarget } from '../config/project.ts';
@@ -40,7 +41,7 @@ import { agentStepTable } from '../report/debug-steps.ts';
 import { writeTracePages, type TracePages } from '../report/traces.ts';
 import { builtinReporter } from '../report/builtin.ts';
 import { builtinId } from '../report/builtin-id.ts';
-import { failureLine } from '../report/format.ts';
+import { bounded, failureLine } from '../report/format.ts';
 import { foldLastRun } from '../report/fold.ts';
 import { writeJsonReport } from '../report/write.ts';
 import { toEventAttempt, toEventResult, type CollectedTestInfo, type RunEventSink, type RunExitCode, type RunStatus, type RunEventFact, type SetupOutcome, type SetupStep } from './events.ts';
@@ -59,6 +60,9 @@ import { processSecrets, redactProviderKeys, registerProviderKeys, registerStati
 import { warnOfNodeDebug } from './node-debug.ts';
 import { nextRerunDir, pruneArtifacts } from './result-paths.ts';
 import { failedSkipIds, recordSinceLastRun, type SinceLastRun } from './since-last-run.ts';
+import { cachedResults, openResultCache, primeEntry, recordResultCache, withoutCached, type ResultCache } from './result-cache.ts';
+import { RUNTIME_READS_SENTINEL } from './runtime-reads.ts';
+import { isResultCacheFramework, RESULT_CACHE_FRAMEWORKS, type ResultCacheFramework } from './dependencies/index.ts';
 import { carryForward, fileDurationKey, lastFailedIds, readLastRun, readWithReruns, reportArtifactPaths, retainCollectedHistory, type RerunCollection } from './last-run.ts';
 import { loadTimings, writeTimings } from './timings.ts';
 import { childProcessSpawner } from './worker/handle.ts';
@@ -159,6 +163,20 @@ export interface RunOptions {
    * a git repository is `SINCE_LAST_RUN_UNAVAILABLE`.
    */
   sinceLastRun?: boolean | undefined;
+  /**
+   * Reuses a test's whole passing result while nothing it depends on has
+   * changed (`--result-cache nextjs` or `nextjs-build`), apart from the
+   * trace cache. Not with `sinceLastRun`, `repeatEach` above 1,
+   * `strictCache`, or `updateSnapshots`.
+   */
+  resultCache?: ResultCacheFramework | undefined;
+  /**
+   * Says, as one notice per test, why the result cache reuses its pass or
+   * runs it: why it is not eligible, what the record lacks, or which files
+   * it depends on changed; and why a test that ran is not kept
+   * (`--explain`). Only with `resultCache`.
+   */
+  explain?: boolean | undefined;
   targetIds?: readonly string[] | undefined;
   headed?: boolean | undefined;
   retries?: number | undefined;
@@ -597,6 +615,21 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
     force: forceController.signal,
   });
   const { emit } = host;
+  // `--explain` is for whoever reads the run: a notice, which an
+  // interactive reporter prints and `onEvent` gets, and stderr without such
+  // a reporter, so a document on stdout, such as the json reporter's, stays
+  // whole. The line names project files and test titles, so it is redacted.
+  const redactExplanation = redactStaticSecrets(loaded.config?.allSecrets);
+  const explainCache = options.explain === true && options.resultCache !== undefined
+    ? (line: string): void => {
+        const text = bounded(redactExplanation(line));
+        notice('run', text);
+        if (host.showsRun() || options.quiet === true) return;
+        // Printed straight to stderr, not through `processOutput.showThrough`, so the line is no `output` event as well.
+        if (processOutput === undefined) process.stderr.write(`${text}\n`);
+        else processOutput.print('stderr', `${text}\n`);
+      }
+    : undefined;
   // Until the run is over, what user code prints in this process is an
   // `output` event like a test's, with no target.
   processOutput?.showThrough({
@@ -690,6 +723,12 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
   // What `--since-last-run` measured, once it selected: the
   // run's results then settle the record the next such run measures from.
   let sinceLastRun: SinceLastRun | undefined;
+  // The result cache as the run opened it, once it selected: the run's
+  // results then settle the record the next such run reuses from.
+  let resultCache: ResultCache | undefined;
+  // The private directory the app commands of a run with the result cache
+  // note the project files they use into, outside the project.
+  let appReads: string | undefined;
   // What each test filter decided, once they ran, and the change they judged.
   let filterReport: readonly ReportFilter[] = [];
   let changesReport: ReportChanges | undefined;
@@ -883,6 +922,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
     if (loaded.config !== undefined) {
       const failedSkips = loaded.config.failOnSkippedFailure ? failedSkipIds(results, serialGroups) : new Set<string>();
       await recordSinceLastRun(outputLayout(loaded.config.output).sinceLastRun, sinceLastRun, report, rerunCollection.testIds, { pairs: selectedPairs, failedSkips });
+      if (testsStarted) await recordResultCache(outputLayout(loaded.config.output).resultCache, resultCache, results, report, rerunCollection.testIds, { pairs: selectedPairs, failedSkips }, appReads, explainCache);
     }
     // Read back from the report rather than recomputed: the report derives
     // `blocked` from the results, and the outcome and the event must agree
@@ -1085,6 +1125,34 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
     selectedPairs = selection.pairs;
     pendingNonRun = selection.pairs.filter((pair) => pair.test.kind !== 'setup' && pair.disposition !== 'run').map(nonRunResult);
 
+    // Before any engine prepares or app starts, so a run whose every test
+    // the cache reuses boots nothing. The analysis reads the files as they
+    // are now, which is what a pass of this run is fingerprinted against.
+    // A cache that cannot open is a notice, and every test runs; with
+    // `--explain` it is said where the explanations are.
+    const framework = options.resultCache;
+    let cached: ReadonlyMap<string, ResultRecord> = new Map();
+    const cacheNotice = explainCache ?? ((message: string): void => notice('run', message));
+    const cacheOff = framework === undefined ? undefined : resultCacheOff(options, config);
+    if (cacheOff !== undefined) cacheNotice(`the result cache is off for this run: ${cacheOff}`);
+    else if (framework !== undefined) {
+      try {
+        // Made before the cache opens, as the run writes into it: the analysis then finds the project's root as it leaves it.
+        await mkdir(config.output, { recursive: true });
+        const cache = await debug.time('result-cache.open', () => openResultCache(config, framework, options.headed === true, collection, selection, redactStaticSecrets(config.allSecrets)));
+        resultCache = cache;
+        appReads = await mkdtemp(path.join(tmpdir(), 'e2e-runtime-reads-'));
+        // Before any app command starts: one that fails to note a path removes it.
+        await writeFile(path.join(appReads, RUNTIME_READS_SENTINEL), '');
+        cached = await debug.time('result-cache.lookup', () => cachedResults(selection, cache, redactStaticSecrets(config.allSecrets), explainCache));
+      } catch (cause) {
+        await resultCache?.close();
+        resultCache = undefined;
+        cacheNotice(`the result cache is off for this run: ${errorMessage(cause)}`);
+      }
+      if (interrupted.aborted) return;
+    }
+
     for (const message of options.tests?.notices ?? []) notice('run', message);
     for (const message of recordingNotices(selection.perTarget, { explore: options.tests?.explore !== undefined })) notice('run', message);
 
@@ -1099,7 +1167,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
     const runWorkers = inProcess ? 1 : config.workers;
     // The work units, built once: the same plans tell each engine's `provision`
     // how many worker slots to provision and the scheduler what to dispatch.
-    let plans = buildWorkPlans(selection, collection, config.projectRoot, runWorkers, options.tests?.file);
+    let plans = buildWorkPlans(withoutCached(selection, cached), collection, config.projectRoot, runWorkers, options.tests?.file);
     // A run with nothing to run (the filters left nothing, or
     // --pass-with-no-tests on an empty selection) still reports, but
     // prepares no engine and starts no app.
@@ -1173,6 +1241,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
     const processHooks = {
       ci: isCiMode(env),
       env,
+      runtimeReads: resultCache === undefined ? undefined : appReads,
       notice: (message: string) => emit({ type: 'notice', target: 'app', message }),
       commandExited: (targetNames: readonly string[], cause: InfrastructureError) => {
         receiveAppFailure({ targetNames, error: serializeError(cause) });
@@ -1192,7 +1261,10 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
     // because a command's `env` function can read their values. Only a
     // target with tests to run starts the services it needs.
     const serviceStep = (name: string) => ({ kind: 'service' as const, label: `service "${name}"` });
-    const activeNames = new Set(plans.filter((plan) => plan.setupUnits.length + plan.fileUnits.length > 0).map((plan) => plan.target.name));
+    // A target whose tests the cache reused counts as it would without the
+    // cache, since its app may serve another target's tests: a run with any
+    // test left starts every app command and the services they need.
+    const activeNames = new Set([...plans.filter((plan) => plan.setupUnits.length + plan.fileUnits.length > 0).map((plan) => plan.target.name), ...[...cached.values()].map((result) => result.target.name)]);
     const activeTargets = targets.filter((target) => activeNames.has(target.name));
     const started = new Set(neededServices(config.services, activeTargets).map(([name]) => name));
 
@@ -1305,6 +1377,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
     });
     const workerOptions = {
       runId, artifactsRoot, rerunDir, headed: options.headed ?? false, holdSteps: options.hold?.steps === true,
+      collectVisitedPaths: resultCache !== undefined,
       reserveHost: reservations.reserve,
       resourceFor: (target: string, slot: number) => allocations.get(target)?.resources?.[slot],
     };
@@ -1329,6 +1402,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
           });
 
     const hold = options.hold;
+    for (const result of cached.values()) recordResult(result);
     pendingNonRun = [];
     // Sampled around the scheduler alone, so setup and app startup do not count as test load.
     const loadMonitor = startSystemLoadMonitor();
@@ -1351,7 +1425,10 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
           return () => { receiveAppFailure = () => undefined; };
         },
         events: {
-          onResult: recordResult,
+          onResult: (result) => {
+            primeEntry(resultCache, result);
+            recordResult(result);
+          },
           onSerialGroup: (group) => {
             serialGroups.push(group);
             emit({ type: 'serial-group', group });
@@ -1452,6 +1529,9 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
     return await finish();
   } finally {
     for (const release of bridges) release();
+    await resultCache?.close();
+    // Like the record itself, the logs are advisory: one left behind fails nothing.
+    if (appReads !== undefined) await rm(appReads, { recursive: true, force: true }).catch((cause: unknown) => process.stderr.write(`e2e: ${appReads} could not be removed: ${errorMessage(cause)}\n`));
   }
 }
 
@@ -1520,12 +1600,16 @@ type SelectionRunOptions = Pick<
   | 'shard'
   | 'changedSince'
   | 'sinceLastRun'
+  | 'resultCache'
+  | 'explain'
   | 'targetIds'
   | 'passWithNoTests'
   | 'output'
   | 'maxFailures'
   | 'maxDuration'
   | 'repeatEach'
+  | 'strictCache'
+  | 'updateSnapshots'
 >;
 
 /**
@@ -1617,6 +1701,42 @@ function validateRunOptions(options: SelectionRunOptions): void {
     boundedInt(options.shard.index, 'shard.index', 1, total!);
   }
   changeBase(options);
+  validateResultCache(options);
+}
+
+/**
+ * A `resultCache` that names no supported framework is `INVALID_CONFIG`, as is one with
+ * an option that asks for every selected test to run again: a reused result
+ * would hide what that option exists to exercise or rewrite. So is an
+ * `explain` that is no boolean, or is true without a `resultCache`.
+ */
+function validateResultCache(options: SelectionRunOptions): void {
+  if (options.explain !== undefined && typeof options.explain !== 'boolean') {
+    throw new ConfigurationError('INVALID_CONFIG', `explain must be a boolean, got ${describeValue(options.explain)}`);
+  }
+
+  if (options.resultCache === undefined) {
+    if (options.explain === true) {
+      throw new ConfigurationError('INVALID_CONFIG', '--explain says why the result cache reuses or runs each test, so it needs --result-cache (resultCache)');
+    }
+
+    return;
+  }
+
+  if (!isResultCacheFramework(options.resultCache)) {
+    throw new ConfigurationError('INVALID_CONFIG', `resultCache must be one of ${RESULT_CACHE_FRAMEWORKS.map((name) => `'${name}'`).join(', ')}, got ${describeValue(options.resultCache)}`);
+  }
+
+  const conflict =
+    options.sinceLastRun === true ? '--since-last-run'
+    : options.repeatEach !== undefined && options.repeatEach > 1 ? '--repeat-each above 1'
+    : options.strictCache === true ? '--strict-cache'
+    : options.updateSnapshots === true ? '--update-snapshots'
+    : undefined;
+
+  if (conflict !== undefined) {
+    throw new ConfigurationError('INVALID_CONFIG', `--result-cache reuses passing results, so it cannot be combined with ${conflict}; pass one`);
+  }
 }
 
 /** Resolves the run's config: a supplied value, or the discovered file. */
@@ -1716,6 +1836,27 @@ function verdictExitCodes(results: readonly ResultRecord[], serialGroups: readon
     }
   }
   return codes;
+}
+
+/**
+ * Why a run that asks for the result cache runs every test anyway, or
+ * undefined when it may reuse: a config passed as a value may hold live
+ * values no file states, tests registered in memory (`e2e explore`) have
+ * no file to analyze, a stepped run holds each step of a test that must
+ * run, strict replay runs each test to prove its recordings replay,
+ * `--last-failed` asks to run again the tests that did not pass, and a
+ * secret from a provider has values only a worker learns, which no
+ * redaction here could keep out of a path the app reads and the record
+ * keeps.
+ */
+function resultCacheOff(options: Pick<RunOptions, 'rawConfig' | 'tests' | 'hold' | 'lastFailed'>, config: ResolvedRunConfig): string | undefined {
+  if (options.rawConfig !== undefined) return 'a config passed as a value has no file to fingerprint';
+  if (options.tests !== undefined) return 'tests registered in memory have no file to analyze';
+  if (options.hold?.steps === true) return '--step runs every test it holds';
+  if (config.cache.strict !== false) return 'strict replay (cache.strict) runs every test to prove its recordings';
+  if (options.lastFailed === true) return '--last-failed runs again every test that did not pass';
+  if ([...config.allSecrets.values()].some((secret) => typeof secret.value !== 'string')) return 'a secret from a provider has a value the runner cannot keep out of the paths the app reads';
+  return undefined;
 }
 
 /** `FinishedRun.redact`: the config's fixed secret values and the provider keys; a config that never loaded declared no values. */

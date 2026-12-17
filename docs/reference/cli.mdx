@@ -792,6 +792,8 @@ Test files, directories, or globs relative to the project root:
 | `--ignore-snapshots` | Turns on [`ignoreSnapshots`](/reference/config#ignoresnapshots) for this run: every [`toHaveScreenshot`](/reference/expect#screenshot-matchers) passes without comparing, and none is written. |
 | `--no-cache` | Turns the replay cache off for this run, whatever `config.cache` says. |
 | `--strict-cache` | Turns on `cache.strict` for this run. `agent.act` never calls a model: a recording that no longer replays fails with `REPLAY_STALE`, and a step with no replayable recording fails with `REPLAY_MISSING`. Retries replay too, and the run never writes the cache. With `--no-cache` it is `INVALID_CONFIG`. See [Fail on a stale recording](/cache#fail-on-a-stale-recording). |
+| `--result-cache <mode>` | Opt-in whole-test result cache for Next.js apps: `nextjs` (source analysis) or `nextjs-build` (resolved production `.next` manifests). Saves passing test results and reuses previous details for reporters when the test, what it visited and requested, and their imports haven't changed. See [`--result-cache`](#result-cache). |
+| `--explain` | Requires `--result-cache`. Prints per-test hit and miss explanations, changed files and routes, and reasons for broad reruns. |
 | `-u`, `--update-snapshots` | Writes each stored screenshot [`toHaveScreenshot`](/reference/expect#screenshot-matchers) finds missing or different, and passes the matcher. Without it, a missing one is written and fails; in CI it is only attached to the results. |
 | `-w`, `--watch` | Runs, then reruns when a test file or the config changes, or on a key. See [Watch mode](#watch-mode). |
 | `--step` | Runs the first step, then holds each later step until a key at its prompt, or until `--step next` in a shell without a terminal. Runs one worker. See [Step mode](#step-mode) and [Step commands](#step-commands). |
@@ -868,6 +870,137 @@ a fresh checkout, as in CI, there is no record and every test runs.
   and the branch as they are.
 - [`e2e list`](#e2e-list) records the working tree in git too, and writes
   no `since-last-run.json`.
+
+<a id="result-cache" />
+
+`--result-cache <mode>` opts into whole-test result caching for Next.js apps
+on local fresh Chromium contexts (`@e2e-dev/web`). It saves passing test
+results in `<output>/result-cache.json` and reuses their previous details for
+reporters when the test, what it visited and requested, and their imports
+haven't changed.
+
+- Separate from the [replay cache](/cache), which replays `agent.act`
+  actions inside a running test, and from [`--since-last-run`](#since-last-run),
+  which skips tests only when the entire working tree is unchanged.
+- Accepts `nextjs` or `nextjs-build`. Any other value is a usage error, exit
+  2. `nextjs` analyzes source files directly. `nextjs-build` reads `.next`
+  resolved route and middleware matchers and per-route server dependency
+  traces alongside the source import graph, assuming the current build is
+  served. Build each Next.js app from your current inputs before running, and
+  serve those exact outputs. A missing, malformed, or incompatible `.next`
+  build bypasses the cache with a notice and runs tests normally. Static
+  export and custom `distDir` aren't supported.
+- Both modes can limit changes to literal rewrite and redirect lists in a
+  plain Next.js config to the paths whose rules changed. Computed configs
+  and plugins can still invalidate the whole app. In `nextjs-build` mode,
+  matching rules from the production manifest also count per request.
+  For prerendered pages, the analyzer checks each path's HTML and navigation
+  data. If only the generated output for `/articles/pine` changes, a test of
+  `/articles/oak` can reuse its pass. A change to the shared page can still
+  rerun both tests. When the build lists the server output and the client
+  assets a route needs, the analyzer can compare those files for the route
+  entry. It still checks imported dependencies. Incomplete asset lists can
+  require checking the source instead.
+- For eligible JavaScript and TypeScript files, the analyzer compares parsed
+  statements. Formatting, ordinary comments and standalone type declarations
+  can change without a rerun. Comments such as bundler directives can still
+  trigger one. Bundled CSS can ignore formatting between rules and declarations.
+  Selectors, values and rule order still count, even for a global stylesheet.
+  Runtime file reads still count by content.
+- `--explain` requires `--result-cache`. It prints per-test hit and miss
+  explanations such as `hit: reused previous pass` and
+  `miss: changed: app/src/app/benchmark-labels.ts (serves /dest/42)`, along
+  with the paths that matched on hits and a count of reused tests. It can
+  name changed routing rules by path, prerendered pages, files read at
+  runtime and modules with unresolved imports that broadened a rerun.
+  Explanations may omit removed file names or inputs when the previous
+  record lacks details.
+- Cannot be combined with `--since-last-run`, `--strict-cache`,
+  `--repeat-each` above 1, or `--update-snapshots` (`INVALID_CONFIG`).
+- Needs a Git repository. File contents count, including uncommitted and
+  untracked files. Most Git-ignored files aren't tracked, though imported
+  dependencies and `.env*` files at each Next.js app root can be analyzed.
+  The analyzer saves parsed scripts and local import resolution data in
+  `<output>/dependency-graph.json`. Default full analysis checks file contents,
+  directory listings, and local import resolution each run, including new and
+  deleted files. Deleting the file forces fresh analysis. Static JS/TS imports
+  track named exports, module side effects still count, and build-tool evidence
+  for workspace entry points or finite string expressions in dynamic imports
+  can narrow invalidations. A package that depends on Next.js and holds a
+  configured app under `app/` can use the nested app's aliases without also
+  treating the package as a second app. A helper imported only by some tests
+  can then invalidate just those tests. Runtime reads can still add dependencies.
+  In bundled Next.js code, dynamic imports with a
+  known directory and pattern such as `` `../locales/${language}.json` `` can
+  depend on every matching file, including nested files and additions or
+  deletions. Node test files, unresolvable import names, and uncertain analysis
+  stay conservative and broaden as before. Shared, global, or unowned file
+  changes or unresolved rewrites can make every page a dependency and rerun
+  more or all tests. Ambiguous Next.js `Link` prefetch requests can also make
+  linked pages dependencies even without a click.
+- In source mode (`--result-cache nextjs`), the runner can reuse the saved
+  dependency graph across processes on unchanged runs and eligible edits to
+  isolated test files, pages (including unvisited pages whose dependencies stay
+  the same), shared JS/TS, and JSON data that keep the same imports, exports,
+  routes, and server requests. Broad changes, added or deleted files, new
+  imports, uncertain changes, or unsupported Git setups (such as no commits,
+  submodules, filters, or external links) can still require full analysis, and
+  `nextjs-build` always runs full analysis. On full runs, `nextjs` may run
+  analysis alongside the tests and keeps passing results only when their inputs
+  can be verified. Even after full analysis, unaffected tests can still reuse
+  passing results. Replay recordings and runtime inputs are still checked every
+  run. There are no speed guarantees: first runs and full-analysis runs can take
+  longer than running without `--result-cache`, while running without it still
+  executes every selected test.
+- Use only against an app served from your current source (rebuild first if
+  you serve a production build). Reuse requires a loopback host or a
+  configured `app.command`.
+- Supports App Router and Pages Router (including `src/`), multiple Next.js
+  apps under the e2e project root, route handlers and API routes, same-origin
+  browser requests, known rewrites and redirects (including conditional
+  config rewrites following possible branches for matching paths), `basePath`,
+  middleware, and workspace imports outside the root. The analyzer follows
+  static rewrite prefixes, imported string constants, and simple pathname
+  checks. It can read routing through `withSentryConfig` when the options
+  omit `tunnelRoute`. Unknown config or plugin behavior can still cause
+  broad reruns.
+- Known local server fetches and their redirects count across apps under
+  the same e2e project root. Browser redirects count when observed.
+  A dynamic URL alone adds no routes. The runner tracks loopback paths
+  observed through Node.js HTTP, HTTPS and Undici (including `fetch`) in
+  test workers and managed Node.js apps. It drops query strings and
+  fragments. Run without the result cache to check for changes in external
+  services or data.
+- The run bypasses the result cache with a notice and runs normally when Git is
+  unavailable, no Next.js app is found, `--last-failed` or `--step` is on,
+  `cache.strict` is set in the config, or the config uses provider-backed
+  secrets. Unsupported engines, persistent CDP sessions, external navigations,
+  and untracked worker traffic skip the cache and run normally.
+- Always runs serial tests, session tests, attempts that use `screen.pause()`
+  or launch another session, expected failures, screenshot assertions, tests
+  that use `request.*`, and tests with `video: 'on'` or `trace: 'on'`.
+- For tests with agent steps, reuse requires a valid, unchanged recording for
+  each agent step from the configured [replay cache](/cache). Those tests run
+  again with `--no-cache`.
+- Stores one config key per output directory, so changing run options such as
+  `--headed` can replace stored results.
+- With `--watch`, it applies to the first run only.
+- Reused passing results set `cached: true` in
+  [`report.json`](/reference/reporters#report-json) and reporter events. They
+  count as passed without incrementing `summary.executed`, retain prior
+  attempt details and timing in `report.json` without old artifact files, add
+  no new usage, and report zero duration in JUnit and CTRF (with
+  `cached: true` under `extra['e2e-inc.e2e']` in CTRF).
+- Both modes supplement static analysis by observing in-project file reads
+  and loaded modules from test workers and managed Node.js `app.command`
+  processes (via a `NODE_OPTIONS` preload). Server-side reads and requests aren't observed
+  for external or reused servers, and shared server or worker observations
+  can cause additional reruns. Unsupported reads such as globs, files both
+  read and written, redaction, or incomplete observation may prevent storing
+  a passing result. Neither mode can guarantee arbitrary runtime dependencies
+  or other HTTP clients, so run without `--result-cache` when external
+  services, data, environment variables, or unobserved runtime behavior can
+  change, or delete `<output>/result-cache.json` to clear saved results.
 
 `--last-failed` selects the tests the previous run did not pass. It reads them
 from the `report.json` this run overwrites, `<output>/report.json` (`--output`,
@@ -1100,7 +1233,7 @@ On a terminal, keys drive it as in vitest:
   `report.json` and the reporter files, and starts and stops the app command,
   unless it has nothing to run. To keep a dev server up across reruns, start it yourself and set
   [`reuseExisting`](/reference/config#command) on the command.
-- `--last-failed`, `--since-last-run`, and the test filters apply to the first run only, so a
+- `--last-failed`, `--since-last-run`, `--result-cache`, and the test filters apply to the first run only, so a
   rerun never calls a filter's model; a rerun that selects nothing passes
   empty.
 - On quit, the exit code is that of the last run that finished.

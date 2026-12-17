@@ -78,6 +78,7 @@ export class AttemptGuestSessions {
   private closing: Promise<void> | undefined;
   /** Whether a context may still file an artifact: until the ones `settle` closes have. */
   private filing = true;
+  private asked = false;
 
   constructor(private readonly steps: StepRecorder, private readonly artifacts: AttemptArtifacts, private readonly options: AttemptGuestOptions) {}
 
@@ -196,8 +197,14 @@ export class AttemptGuestSessions {
     for (const opening of this.opening.keys()) opening.abort();
   }
 
+  /** Whether the test asked to make any context beside its own, one that failed to open or has closed included. */
+  get launched(): boolean {
+    return this.asked;
+  }
+
   /** Register a context before it opens so teardown can cancel it and wait for cleanup. */
   session(made: GuestName, onTimeout?: () => void) {
+    this.asked = true;
     const opening = new AbortController();
     const pending: Opening = { onTimeout };
     if (this.closing) opening.abort();

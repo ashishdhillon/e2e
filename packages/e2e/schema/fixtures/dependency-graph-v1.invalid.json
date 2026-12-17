@@ -1,0 +1,56 @@
+{
+  "schemaVersion": "dependency-graph-1",
+  "analyzer": "main",
+  "checksum": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+  "imports": {
+    "src/app/page.tsx": {
+      "specifiers": [
+        "https://example.com/x?token=secret",
+        "/Users/me/app/secret.ts"
+      ],
+      "unknown": "no",
+      "requests": [
+        "/reset/ExampleSecret123"
+      ]
+    }
+  },
+  "exports": {
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.ts": {
+      "statements": [
+        {
+          "hash": "short",
+          "runs": false,
+          "names": [
+            "has space"
+          ],
+          "imports": []
+        }
+      ],
+      "declarations": [
+        [
+          "x",
+          [
+            -1
+          ]
+        ]
+      ],
+      "imports": [],
+      "exports": [
+        [
+          "y",
+          {
+            "statement": 0,
+            "bindings": [],
+            "specifier": "./z"
+          }
+        ]
+      ],
+      "stars": []
+    }
+  },
+  "resolutions": {
+    "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee": [
+      -2
+    ]
+  }
+}

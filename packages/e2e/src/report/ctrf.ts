@@ -319,18 +319,25 @@ function renderResult(result: ReportResult, groups: ReadonlyMap<string, ReportSe
           : undefined;
   const files = represented === undefined ? [] : attachments(represented, options, clean);
   const steps = represented?.steps ?? [];
+  // A pass reused from an earlier run took no time in this one, and its
+  // start would come before the run's own; report.json keeps its timing.
+  const timing =
+    represented === undefined ? { duration: 0 }
+    : result.cached === true ? { ...(represented.id === undefined ? {} : { attemptId: clean(represented.id) }), duration: 0 }
+    : attemptFields(represented, clean);
   const extra = {
     ...(status === 'failed' && error !== undefined && error.category !== 'test' ? { errorCategory: error.category } : {}),
     ...(expected === undefined ? {} : { expectedFailure: { reason: clean(expected.reason), ...(expected.error === undefined ? {} : { code: clean(expected.error.code), message: clean(expected.error.message) }) } }),
     ...(after === 0 ? {} : { cutAttempts: after }),
     ...(result.skip === undefined ? {} : { skipCause: result.skip.cause }),
+    ...(result.cached === true ? { cached: true } : {}),
   };
   return {
     testId: clean(result.id),
     name: clean(`${result.file} > ${result.titlePath.join(' > ')}${repeatSuffix(result.repeat)} [${result.targetId}]${agent}`),
     status,
     rawStatus: result.status,
-    ...(represented === undefined ? { duration: 0 } : attemptFields(represented, clean)),
+    ...timing,
     suite: [result.file, ...result.titlePath.slice(0, -1)].map(clean),
     ...(message === undefined ? {} : { message }),
     ...(status === 'failed' && error !== undefined && represented !== undefined ? { trace: errorBody(clean, error, failedStepActor(represented)) } : {}),

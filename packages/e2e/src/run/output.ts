@@ -26,6 +26,12 @@ export interface OutputLayout {
    */
   readonly sinceLastRun: string;
   /**
+   * `result-cache.json`, written by a `resultCache` run: the tests that
+   * passed, each with the app paths it visited and their fingerprint, which
+   * the next such run reuses while the fingerprint holds.
+   */
+  readonly resultCache: string;
+  /**
    * One directory per test, `results/<test>/`, holding its trace page
    * (`trace.md`) and its attempts' artifacts (`attempt-<n>/`); the report's
    * artifact paths are relative to it. The members of a serial group keep
@@ -48,6 +54,7 @@ export function outputLayout(output: string): OutputLayout {
     timings: path.join(output, 'timings.json'),
     withReruns: path.join(output, 'report-with-reruns.json'),
     sinceLastRun: path.join(output, 'since-last-run.json'),
+    resultCache: path.join(output, 'result-cache.json'),
     results: path.join(output, 'results'),
     sessions: path.join(output, 'sessions'),
     videos: (sessionId) => path.join(output, 'videos', sessionId),

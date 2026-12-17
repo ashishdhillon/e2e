@@ -18,7 +18,7 @@ import {
 } from './runner.ts';
 
 /** Options for executing a suite through the public runner API. */
-export type SuiteRunOptions = ListOptions & Pick<InternalRunOptions, 'interruptSignal' | 'onEvent'>;
+export type SuiteRunOptions = ListOptions & Pick<InternalRunOptions, 'resultCache' | 'explain' | 'interruptSignal' | 'onEvent'>;
 
 /** The completed run's report and output paths, without live engine or configuration handles. */
 export interface RunResult {
@@ -50,6 +50,8 @@ export async function runSuite(options: SuiteRunOptions = {}): Promise<RunResult
   const outcome = await ownedRun('runner.run', options, (owned) =>
     execute({
       ...toSelectionRunOptions(options),
+      resultCache: options.resultCache,
+      explain: options.explain,
       ...owned,
     }),
   );

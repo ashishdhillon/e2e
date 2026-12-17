@@ -134,6 +134,10 @@ export function web(options: WebOptions = {}): WebEngine {
       contextSettings(settings, validateOptions.overrides);
       validateApp(app, validateOptions, options, mode);
     },
+    // Only Chromium reports a service worker, whose requests no page reports
+    // (see `installRequestLog`). A persistent context is left out: tabs it
+    // held before the handle, or opened while it reconnected, went unwatched.
+    requests: settings.browserName === 'chromium' && mode === undefined,
     replayProfile: (overrides) => {
       const { viewport, locale, timezoneId } = contextSettings(settings, overrides);
       const defaultSize = viewport?.width === DEFAULT_VIEWPORT.width && viewport.height === DEFAULT_VIEWPORT.height;

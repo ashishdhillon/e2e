@@ -797,6 +797,7 @@
           "repeat": 0,
           "selected": true,
           "status": "passed",
+          "cached": true,
           "attempts": [
             {
               "id": "018f0f5c-7b2a-7abc-8abc-2123456789ab",

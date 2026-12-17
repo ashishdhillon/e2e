@@ -293,6 +293,25 @@ export interface DownloadRoute {
   settled(): Promise<void>;
 }
 
+/**
+ * One URL the app requested or showed, as a `request` event reported it,
+ * or `untracked`: the handle may have missed some, such as a worker's, or
+ * sent one that was not well formed.
+ */
+export type AppRequest =
+  | { readonly kind: 'document' | 'data' | 'asset' | 'navigation'; readonly url: string; readonly prefetch: boolean; readonly redirectedFrom: string | undefined }
+  | { readonly kind: 'untracked' };
+
+/**
+ * Where the requests a handle launched with `trackRequests` reports go.
+ * What arrives before a sink is set waits, up to a bound; a sink set after
+ * some were dropped hears an `untracked` one first.
+ */
+export interface RequestRoute {
+  /** Sends every request from now on, and every one still waiting, to `sink`; undefined holds them again. */
+  route(sink: ((request: AppRequest) => void) | undefined): void;
+}
+
 /** What the app did on its own, as the session passes it on: a log line, or where it went. */
 export type AppEvent = { readonly kind: 'log'; readonly entry: AppLogEntry } | { readonly kind: 'navigation'; readonly line: string };
 
@@ -377,6 +396,8 @@ export interface TargetSession {
   readonly environment: EnvironmentFacts;
   /** Where the files the app downloads go; see `DownloadRoute`. */
   readonly downloads: DownloadRoute;
+  /** Where the app's requests go; present only when the session was opened with `trackRequests` on an engine that declares `requests`. */
+  readonly requests?: RequestRoute | undefined;
   /** Reads the handle's persisted storage for a session envelope. */
   readonly captureState?: ((operation: EngineCall) => Promise<EngineStorageData>) | undefined;
   /** Replaces the handle's persisted storage with what `captureState` read. */

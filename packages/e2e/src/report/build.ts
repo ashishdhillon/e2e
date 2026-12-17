@@ -411,6 +411,12 @@ export interface ReportResult {
   skip?: SkipInfo | undefined;
   /** Why the test was expected to fail, when its last attempt was marked `test.fail`; the attempt holds the failure. */
   expectedFailure?: { reason: string } | undefined;
+  /**
+   * Set when the run reused this passing result from an earlier run
+   * (`--result-cache`) instead of running the test: `attempts` are that
+   * run's, without their artifacts, and count toward no usage of this run.
+   */
+  cached?: true;
   attempts: readonly ReportAttempt[];
 }
 
@@ -587,14 +593,22 @@ function reportLabel(label: string): string {
   return points.length <= MAX_STEP_LABEL_CODE_POINTS ? label : `${points.slice(0, MAX_STEP_LABEL_CODE_POINTS - 1).join('')}…`;
 }
 
-function serializeStep(step: StepRecord): ReportStep {
+/**
+ * A step record as the report writes it: its label cut, its source named,
+ * and its error without the stack. Still a record, so a reused result
+ * (`resultCache`) can carry the step as the report shows it.
+ */
+export function reportedStep(step: StepRecord): StepRecord & { source: ReportSource } {
   const { error, source, ...rest } = step;
-  return {
-    ...rest,
-    label: reportLabel(step.label),
-    source: source ?? UNKNOWN_STEP_SOURCE,
-    error: error === undefined ? undefined : serializeErrorRecord(error),
-  };
+  const reported = { ...rest, label: reportLabel(step.label), source: source ?? UNKNOWN_STEP_SOURCE };
+
+  if (error === undefined) {
+    return reported;
+  }
+
+  const { stack: _stack, ...kept } = error;
+
+  return { ...reported, error: kept };
 }
 
 /** SerializedError minus the stack, which never enters the report. */
@@ -632,7 +646,7 @@ function serializeAttempt(attempt: AttemptRecord): ReportAttempt {
             ...(attempt.expectedFailure.error === undefined ? {} : { error: serializeErrorRecord(attempt.expectedFailure.error) }),
           },
         }),
-    steps: attempt.steps.map(serializeStep),
+    steps: attempt.steps.map(reportedStep),
     ...(attempt.appLog === undefined ? {} : { appLog: attempt.appLog }),
   };
 }
@@ -646,7 +660,7 @@ function serializeSerialMember(member: SerialMemberRecord): ReportSerialMember {
     startedAt: member.startedAt,
     durationMs: member.durationMs,
     // A member skipped at selection has no steps; one that skipped itself keeps the steps that ran.
-    steps: member.steps.map(serializeStep),
+    steps: member.steps.map(reportedStep),
     ...(member.appLog === undefined ? {} : { appLog: member.appLog }),
     error: member.error === undefined ? undefined : serializeErrorRecord(member.error),
     ...(member.failure === undefined ? {} : { failure: member.failure }),
@@ -702,6 +716,7 @@ function serializeResult(config: ResolvedConfig | undefined, result: ResultRecor
     status: result.status,
     skip: result.status === 'skipped' ? result.skip : undefined,
     ...expectedFailureField(result),
+    ...(result.cached === true ? { cached: true as const } : {}),
     attempts: result.serialGroupId !== undefined ? [] : result.attempts.map(serializeAttempt),
   };
 }
@@ -833,7 +848,8 @@ function computeUsage(options: {
     }
   };
 
-  for (const result of options.results) {
+  // A reused result spent nothing in this run: its attempts are an earlier run's.
+  for (const result of options.results.filter((each) => each.cached !== true)) {
     for (const attempt of result.attempts) {
       countArtifacts(attempt.artifacts);
       for (const step of attempt.steps) countStep(step);

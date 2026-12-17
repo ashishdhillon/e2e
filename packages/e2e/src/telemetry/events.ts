@@ -229,9 +229,17 @@ interface ReportScope {
   readonly secondaryErrors: readonly ReportError[];
 }
 
-/** Every scope the run recorded, across plain results and serial groups. */
+/**
+ * Every scope the run recorded, across plain results and serial groups. A
+ * result reused from an earlier run (`--result-cache`) carries that run's
+ * attempts, so it adds none.
+ */
 function* scopes(report: Report1Document): Generator<ReportScope> {
-  for (const result of report.run.results) yield* result.attempts;
+  for (const result of report.run.results) {
+    if (result.cached !== true) {
+      yield* result.attempts;
+    }
+  }
   for (const group of report.run.serialGroups) {
     for (const attempt of group.attempts) {
       yield attempt;
@@ -245,10 +253,11 @@ function* scopes(report: Report1Document): Generator<ReportScope> {
  * result that made an attempt, and one per serial member that ran, by index,
  * since a serial group's attempt runs every member again. A serial member's
  * result carries no attempts of its own, so it counts once, through its group.
+ * A result reused from an earlier run made no attempt in this one.
  */
 function testSteps(report: Report1Document): ReportStep[][] {
   const tests: ReportStep[][] = report.run.results
-    .filter((result) => result.attempts.length > 0)
+    .filter((result) => result.cached !== true && result.attempts.length > 0)
     .map((result) => result.attempts.flatMap((attempt) => attempt.steps));
   for (const group of report.run.serialGroups) {
     const members = new Map<number, ReportStep[]>();
@@ -435,7 +444,7 @@ export function runCompletedEvent(report: Report1Document, context: RunContext):
   // Run-level first, then each scope's in the order it recorded them: the first is the one that decided the status.
   const errors = [...run.errors, ...recorded.flatMap(errorsOf)];
   const primary = errors[0];
-  const attempts = [...run.results, ...run.serialGroups].map((unit) => unit.attempts.length);
+  const attempts = [...run.results.filter((result) => result.cached !== true), ...run.serialGroups].map((unit) => unit.attempts.length);
   const tests = testSteps(report);
 
   return {

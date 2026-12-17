@@ -9,6 +9,7 @@ import { InfrastructureError } from '@e2e-dev/core/lib/internal/errors';
 import { SecretLedger, StreamRedactor, type SecretList } from '@e2e-dev/core/lib/internal/redact';
 import { sleep } from '@e2e-dev/core/lib/internal/time';
 import { processSecrets, processSecretsBeside } from '@e2e-dev/core/lib/run/secrecy';
+import { RUNTIME_READS_DIR_ENV, RUNTIME_READS_ROOT_ENV } from './runtime-reads.ts';
 
 const INHERITED_ENV = ['PATH', 'HOME', 'TMPDIR', 'TMP', 'TEMP', 'SystemRoot', 'COMSPEC'] as const;
 
@@ -75,6 +76,18 @@ function childEnv(
   const byName = new Map<string, readonly [string, string]>();
   for (const entry of [...defaults, ...inherited, ...Object.entries(command.env ?? {})]) byName.set(fold(entry[0]), entry);
   return { env: Object.fromEntries(byName.values()), inherited };
+}
+
+/**
+ * `env` with what makes an app command, and every Node process it starts,
+ * preload `runtime-reads-preload.ts` and note what it uses inside `root`
+ * into `directory`.
+ */
+function runtimeReadsEnv(env: Readonly<Record<string, string>>, root: string, directory: string): Record<string, string> {
+  const built = new URL('./runtime-reads-preload.js', import.meta.url);
+  const preload = fs.existsSync(built) ? built : new URL('./runtime-reads-preload.ts', import.meta.url);
+
+  return { ...env, NODE_OPTIONS: `${env.NODE_OPTIONS ?? ''} --import=${preload.href}`.trim(), [RUNTIME_READS_ROOT_ENV]: root, [RUNTIME_READS_DIR_ENV]: directory };
 }
 
 /** Every spawned process group still running, for the forced exit that cannot wait on `stop`. */
@@ -162,6 +175,8 @@ export interface ManagedProcessHooks {
   readonly ready?: (label: string, url: string | undefined, durationMs: number, reused: boolean) => void;
   /** The owned command exited after URL readiness and before `stop` was requested. */
   readonly unexpectedExit?: (cause: InfrastructureError) => void;
+  /** The private directory a spawned command, and every Node process it starts, notes the project files it uses into, for the result cache. */
+  readonly runtimeReads?: string | undefined;
 }
 
 /**
@@ -262,7 +277,7 @@ export class ManagedProcess {
     try {
       child = spawn(this.command.executable, [...(this.command.args ?? [])], {
         cwd: path.resolve(this.projectRoot, this.command.cwd ?? '.'),
-        env,
+        env: this.hooks.runtimeReads === undefined ? env : runtimeReadsEnv(env, this.projectRoot, this.hooks.runtimeReads),
         detached: process.platform !== 'win32',
         stdio: logFd === undefined ? 'ignore' : ['ignore', logFd, logFd],
       });

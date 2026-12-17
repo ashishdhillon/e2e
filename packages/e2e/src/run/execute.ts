@@ -59,6 +59,8 @@ import { ModelAdapters } from '@e2e-dev/core/lib/run/model-adapters';
 import { videoDisposition, type AttemptRecordings, type RecordingSource } from './recording-modes.ts';
 import { EngineHost, type EngineHostOptions } from '@e2e-dev/core/lib/run/engine-host';
 import { numberedAppLogLines } from '../report/failure-text.ts';
+import { VisitedPaths } from './visited-paths.ts';
+import { observedReads } from './runtime-reads.ts';
 
 export interface ExecutionEvents {
   onResult?(result: ResultRecord): void;
@@ -150,6 +152,8 @@ export interface TargetExecutorOptions extends EngineHostOptions {
   readonly events?: ExecutionEvents;
   /** The virtual file of tests registered in memory, and the agents they run as; see `InMemoryAttempts`. */
   readonly inMemory?: InMemoryAttempts | undefined;
+  /** Whether each ordinary attempt records the app paths it visited (`AttemptRecord.visited`), for the result cache. */
+  readonly collectVisitedPaths?: boolean | undefined;
 }
 
 /**
@@ -304,7 +308,7 @@ export class TargetExecutor implements SerialHost {
   }
 
   /** Load a named setup session only once the handle is ready to restore it. */
-  async launchSession(plan: { attemptId: string; recordings: AttemptRecordings; session: string | undefined }, artifactsDir: string, signal: AbortSignal, record: Pick<AttemptRecord, 'cleanup' | 'secondaryErrors'>): Promise<TargetSession> {
+  async launchSession(plan: { attemptId: string; recordings: AttemptRecordings; session: string | undefined; trackRequests?: boolean }, artifactsDir: string, signal: AbortSignal, record: Pick<AttemptRecord, 'cleanup' | 'secondaryErrors'>): Promise<TargetSession> {
     // Additional contexts use the current host directly. Only an independent attempt can replace it.
     if (this.engine.needsReplacement) {
       await this.disposeEngine();
@@ -314,6 +318,7 @@ export class TargetExecutor implements SerialHost {
     return this.engine.launchSession({
       attemptId: plan.attemptId,
       traced: plan.recordings.trace !== undefined,
+      trackRequests: plan.trackRequests === true,
       video: plan.recordings.video?.policy,
       onVideoUnavailable: () => this.videoUnavailable(plan.recordings.video?.source),
       session: session === undefined ? undefined : () => this.options.sessionStore.load(session, this.sessionIdentity),
@@ -626,6 +631,8 @@ export class TargetExecutor implements SerialHost {
     // Set once the test clock exists, before the first step that could wait.
     let holds: AttemptHolds | undefined;
     let heldTools: HeldTestTools | undefined;
+    /** Set at a `screen.pause()`, where a person may act on the app with no step to show it. */
+    let paused = false;
     const hold = this.options.hold;
     const steps = new StepRecorder(attemptId, {
       ...(hold === undefined
@@ -641,6 +648,10 @@ export class TargetExecutor implements SerialHost {
                       'remove the screen.pause() call before you commit',
                     ),
                   );
+                }
+
+                if (request.kind === 'pause') {
+                  paused = true;
                 }
 
                 return holds?.hold(request, signal) ?? Promise.resolve();
@@ -784,6 +795,8 @@ export class TargetExecutor implements SerialHost {
     };
     const inMemory = this.options.inMemory?.file === pair.test.file ? this.options.inMemory : undefined;
     let contextRecordings: ContextRecordings | undefined;
+    /** The app paths the attempt visits, when the run collects them. */
+    let visits: VisitedPaths | undefined;
 
     // A rejection nobody caught, handed in by the process while this attempt
     // is in flight. Set while the body's race is pending, so the rejection
@@ -820,10 +833,13 @@ export class TargetExecutor implements SerialHost {
         beforeEach: this.realms.hooksFor(realm, registered, 'beforeEach'),
         afterEach: this.realms.hooksFor(realm, registered, 'afterEach'),
       });
+      const base = this.target.app.base;
+      const collectsPaths = this.options.collectVisitedPaths === true && context.kind === 'ordinary' && base !== undefined;
       const session =
         shared?.session ??
-        (await this.launchSession({ attemptId, session: pair.options.session, recordings }, artifacts.dir, attemptAbort.signal, record));
+        (await this.launchSession({ attemptId, session: pair.options.session, recordings, trackRequests: collectsPaths }, artifacts.dir, attemptAbort.signal, record));
       openSession = session;
+      visits = collectsPaths ? new VisitedPaths(session, base) : undefined;
       // A serial group's session serves one member at a time; what the app
       // logs from here is this attempt's.
       session.appLog.route((event, at) => {
@@ -1187,6 +1203,13 @@ export class TargetExecutor implements SerialHost {
       };
       for (const cause of await heldTools?.settleRecordings() ?? []) cleanupFailure(cause);
 
+      // A context the test launched beside its own, or a pause, may have
+      // reached the app in ways the paths of the test's own session miss.
+      const visited = visits?.finish(redact);
+      if (visited !== undefined && !guests.launched && !paused) record.visited = visited;
+      // The record keeps these paths, so none may hold a secret the attempt knows.
+      const runtimeReads = visits === undefined ? undefined : observedReads();
+      if (runtimeReads?.every((key) => redact(key) === key) === true) record.runtimeReads = runtimeReads;
       // A serial member's recording ends with the member, not the group.
       if (openSession !== null && shared !== undefined) {
         await this.engine.stopRunningRecording(openSession, artifacts.sink, cleanupFailure);

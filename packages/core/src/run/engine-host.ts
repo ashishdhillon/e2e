@@ -47,6 +47,8 @@ export interface SessionPlan {
   /** Resolve saved state after opening the handle and checking its storage support. */
   readonly session: RestoredState | (() => Promise<RestoredState>) | undefined;
   readonly traced: boolean;
+  /** See `HandleSessionOptions.trackRequests`. */
+  readonly trackRequests?: boolean;
   readonly video: VideoPolicy | undefined;
   readonly onVideoUnavailable?: () => void;
 }
@@ -248,6 +250,7 @@ export class EngineHost {
       targetName: this.target.name,
       artifactsDir,
       traced: plan.traced,
+      ...(plan.trackRequests === true ? { trackRequests: true } : {}),
       ...(this.debug.enabled ? { onTiming: this.debug.record.bind(this.debug) } : {}),
       onEvent: plan.onEvent ?? this.options.onEvent,
       redact: (text) => sessionLedger(session, this.config.allSecrets).redact(text),

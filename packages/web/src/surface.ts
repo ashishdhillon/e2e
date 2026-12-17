@@ -65,6 +65,7 @@ import { screensOf } from './screens.ts';
 import { storageOf } from './storage-state.ts';
 import type { BrowserLease, LeaseDownloads } from './provider.ts';
 import { installAppLog } from './app-log.ts';
+import { installRequestLog } from './request-log.ts';
 import { environmentFacts, TraceFeed } from './trace-feed.ts';
 import { DialogRouter } from './dialogs.ts';
 import { applyPostSteps, frameSelectors, projectExpression } from './locators.ts';
@@ -290,6 +291,7 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
           leftOut: (page) => session.isLeftOut(page),
           withScreen: (page, kind, chars, deliver) => { session.withScreen(page, kind, chars, deliver); },
         }, this.browserName);
+        if (options.trackRequests === true) installRequestLog(target, this.emit);
         await installConfiguredHeaders(target, worker.credentialScope, settings.headers);
         if (granted.length > 0) await grantPermissions(target, granted, permissions === 'all');
         for (const stored of routes) await target.route(stored.predicate, stored.handler);

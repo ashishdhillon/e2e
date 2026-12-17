@@ -12,7 +12,8 @@ import type { ReportResult, ReportSerialGroup, ReportSummary } from './build.ts'
  * not marked `selected: false`) and add up
  * to `selected`; a result executed when it made an attempt, or, for a serial
  * member, when one of its group's attempts ran its body (a body that skipped
- * itself included).
+ * itself included). A result the run reused (`cached`) is passed, but its
+ * attempts are an earlier run's, so it did not execute.
  */
 export function summarizeResults(results: readonly ReportResult[], serialGroups: readonly ReportSerialGroup[]): ReportSummary {
   const ranMembers = new Set(
@@ -22,7 +23,7 @@ export function summarizeResults(results: readonly ReportResult[], serialGroups:
   );
   const summary: ReportSummary = { discovered: results.length, selected: 0, executed: 0, passed: 0, failed: 0, interrupted: 0, flaky: 0, skipped: 0 };
   for (const result of results) {
-    if (result.attempts.length > 0 || (result.serialGroupId !== undefined && ranMembers.has(`${result.serialGroupId}\u0000${result.testId}`))) {
+    if ((result.attempts.length > 0 && result.cached !== true) || (result.serialGroupId !== undefined && ranMembers.has(`${result.serialGroupId}\u0000${result.testId}`))) {
       summary.executed += 1;
     }
     // A row an older report wrote without `selected` was selected.

@@ -31,6 +31,7 @@ import type {
 } from './protocol.ts';
 import { inHeldTestToolCall } from './held-test-tool-scope.ts';
 import { TargetWorker, type TargetWorkerDeps } from './session.ts';
+import { observeReads } from '../runtime-reads.ts';
 import { isAbandonedRejection } from '@e2e-dev/core/lib/internal/abandoned';
 import { claimRunCodeStray } from '../../session-tools/code-strays.ts';
 
@@ -215,6 +216,9 @@ async function bootstrap(
     (line) => process.stderr.write(`e2e: [warning] ${line}\n`),
   );
 
+  // Before any test file loads, so what one reads as it loads counts.
+  if (message.collectVisitedPaths === true) observeReads(config.projectRoot, [config.output, config.cache.dir]);
+
   let collectCounter = 0;
   const importUnit = (unit: RunUnitMessage): Promise<ModuleRegistration> => {
     collectCounter += 1;
@@ -251,6 +255,7 @@ async function bootstrap(
     loadTests,
     debug,
     holdSteps: message.holdSteps,
+    collectVisitedPaths: message.collectVisitedPaths,
     services: copyServiceValues(message.services, (call, args) => {
       serviceCallCount += 1;
 

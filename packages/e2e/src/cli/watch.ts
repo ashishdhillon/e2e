@@ -43,8 +43,9 @@ export const NO_FILTERS: WatchFilters = { file: undefined, title: undefined };
 
 /**
  * The options of the next run: the command line's, with the trigger's
- * selection over them. `--last-failed` and the test filters are the first
- * run's alone, so a save or a key never calls a filter's model; `f` asks for
+ * selection over them. `--last-failed`, `--result-cache` with its
+ * `--explain`, and the test filters are the first run's alone, so a save or a key never calls a
+ * filter's model or reuses a result; `f` asks for
  * `--last-failed` again, against the report the run before wrote, and a run with
  * nothing failed is then an empty pass, not `NO_TESTS`. A changed file
  * runs whole, inside every other filter of the command line, in place of
@@ -65,6 +66,8 @@ export function planRun(base: RunOptions, filters: WatchFilters, trigger: WatchT
     lastFailed: false,
     changedSince: undefined,
     sinceLastRun: undefined,
+    resultCache: undefined,
+    explain: undefined,
     passWithNoTests: true,
     files: filters.file === undefined ? base.files : [filters.file],
     grep: filters.title === undefined ? base.grep : [filters.title],

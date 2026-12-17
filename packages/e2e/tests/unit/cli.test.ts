@@ -898,6 +898,8 @@ describe('e2e --version and --help', () => {
       '--ignore-snapshots',
       '--no-cache',
       '--strict-cache',
+      '--result-cache',
+      '--explain',
       '-u',
       '-w',
       '--step',

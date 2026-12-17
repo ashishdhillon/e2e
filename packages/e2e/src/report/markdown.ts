@@ -149,13 +149,16 @@ function runIcon(run: ReportRun, results: readonly ReportResult[]): string {
 }
 
 /**
- * The headline: the counts, and how many tests the test filters left out,
- * so a filtered pull request run never reads as the whole suite passing.
+ * The headline: the counts, how many passes the run reused from an earlier
+ * run (`--result-cache`), and how many tests the test filters left out, so
+ * a filtered or cached pull request run never reads as the whole suite
+ * running and passing.
  */
 function headline(run: ReportRun, results: readonly ReportResult[], counts: ReadonlyMap<string, number>, options: MarkdownReportOptions): string {
   const summary = countText(tally(results)) || (run.errors.length > 0 ? 'no tests ran' : 'no tests selected');
+  const cached = results.filter((result) => result.cached === true).length;
   const leftOut = totalLeftOut(counts);
-  return `### ${runIcon(run, results)} ${pageName(options)}: ${summary}${leftOut === 0 ? '' : `, ${leftOut} left out by filters`}`;
+  return `### ${runIcon(run, results)} ${pageName(options)}: ${summary}${cached === 0 ? '' : `, ${cached} reused from an earlier run`}${leftOut === 0 ? '' : `, ${leftOut} left out by filters`}`;
 }
 
 /** How many tests the test filters left out in all, from `leftOutTests`' counts: a test is left out by one filter. */
@@ -230,11 +233,12 @@ function agentTotals(steps: readonly ReportStep[]): { steps: number; replayed: n
  * The input tokens of every model-backed step in the run, and the part of them
  * the provider served from its prompt cache: the share the terminal shows.
  * `run.usage.modelTokens` adds the output, so it is not the denominator. A
- * serial member's steps live on its group's attempts, not on its result.
+ * serial member's steps live on its group's attempts, not on its result. A
+ * reused result's steps are an earlier run's, so they count for nothing here.
  */
 function modelInput(run: ReportRun): { input: number; cached: number } {
   const steps = [
-    ...run.results.flatMap((result) => result.attempts.flatMap((attempt) => attempt.steps)),
+    ...run.results.filter((result) => result.cached !== true).flatMap((result) => result.attempts.flatMap((attempt) => attempt.steps)),
     ...run.serialGroups.flatMap((group) => group.attempts.flatMap((attempt) => attempt.members.flatMap((member) => member.steps))),
   ];
   let input = 0;
@@ -249,10 +253,11 @@ function modelInput(run: ReportRun): { input: number; cached: number } {
 /**
  * `41 agent steps · 12 replayed from cache · 128.4k tokens (62% cached) · $0.31`,
  * under the headline of a run that used the agent; a deterministic run has
- * nothing to say here.
+ * nothing to say here. A reused result's steps are an earlier run's, so
+ * they are left out.
  */
 function spendLine(run: ReportRun, entries: readonly Entry[]): string | undefined {
-  const totals = agentTotals(entries.flatMap((entry) => entry.final.final.steps));
+  const totals = agentTotals(entries.filter((entry) => entry.result.cached !== true).flatMap((entry) => entry.final.final.steps));
   if (totals.steps === 0 && run.usage.modelTokens === 0) return undefined;
   const parts = [plural(totals.steps, 'agent step')];
   if (totals.replayed > 0) parts.push(`${totals.replayed} replayed from cache`);
@@ -476,11 +481,20 @@ function row(cells: readonly string[]): string {
   return `| ${cells.join(' | ')} |`;
 }
 
-/** `⚠️ | title (1 failed attempt first) | 1 step · 4 calls | 3.4s`: one test's row, how it ended noted when it did not simply pass or failed as `test.fail` expected. The file's row above names the target. */
+/**
+ * `⚠️ | title (1 failed attempt first) | 1 step · 4 calls | 3.4s`: one test's
+ * row, how it ended noted when it did not simply pass or failed as
+ * `test.fail` expected. A pass reused from an earlier run says so, with no
+ * agent work or time, since this run spent none. The file's row above names
+ * the target.
+ */
 function testRow({ result, final }: Entry, withAgent: boolean): string {
   const skipped = result.status === 'skipped';
+  const cached = result.cached === true;
   const expected = result.attempts.at(-1)?.expectedFailure;
-  const note = skipped
+  const note = cached
+    ? 'reused from an earlier run'
+    : skipped
     ? `skipped: ${cell(result.skip?.reason ?? 'skipped', MAX_CELL_CHARS, IN_TABLE)}`
     : expected?.error !== undefined
       ? `failed as expected: ${cell(expected.reason, MAX_CELL_CHARS, IN_TABLE)}, ${cell(expected.error.code, MAX_CELL_CHARS, IN_TABLE)}: ${cell(expected.error.message, MAX_CELL_CHARS, IN_TABLE)}`
@@ -488,14 +502,19 @@ function testRow({ result, final }: Entry, withAgent: boolean): string {
         ? `${plural(final.failedAttempts, 'failed attempt')} first`
         : '';
   const name = `${testName(result, IN_TABLE)}${note === '' ? '' : ` (${note})`}`;
-  return row([ICON[statusBucket(result.status)], name, ...(withAgent ? [agentCell(final.final.steps)] : []), skipped ? '' : formatDuration(final.durationMs)]);
+  return row([ICON[statusBucket(result.status)], name, ...(withAgent ? [cached ? '' : agentCell(final.final.steps)] : []), skipped || cached ? '' : formatDuration(final.durationMs)]);
 }
 
-/** `⚠️ | **tests/billing.e2e.ts** · 1 failed, 2 passed | 3 steps · 19 calls | 41.2s`: a file's row above its tests, the glyph its worst result's. */
+/**
+ * `⚠️ | **tests/billing.e2e.ts** · 1 failed, 2 passed | 3 steps · 19 calls | 41.2s`:
+ * a file's row above its tests, the glyph its worst result's. Its agent work
+ * and time are this run's, so passes reused from an earlier run add neither.
+ */
 function fileRow(group: FileGroup, manyTargets: boolean, withAgent: boolean): string {
   const results = group.entries.map((entry) => entry.result);
-  const time = formatDuration(group.entries.reduce((total, entry) => total + entry.final.durationMs, 0));
-  const agent = withAgent ? [agentCell(group.entries.flatMap((entry) => entry.final.final.steps))] : [];
+  const ran = group.entries.filter((entry) => entry.result.cached !== true);
+  const time = formatDuration(ran.reduce((total, entry) => total + entry.final.durationMs, 0));
+  const agent = withAgent ? [agentCell(ran.flatMap((entry) => entry.final.final.steps))] : [];
   return row([ICON[worstBucket(results)], `**${fileLabel(group.file, group.target, manyTargets, IN_TABLE)}** · ${countText(tally(results))}`, ...agent, time]);
 }
 
@@ -507,7 +526,7 @@ function fileRow(group: FileGroup, manyTargets: boolean, withAgent: boolean): st
  */
 function allTests(groups: readonly FileGroup[], total: number, manyTargets: boolean): string[] {
   if (total === 0) return [];
-  const withAgent = groups.some((group) => group.entries.some((entry) => entry.final.final.steps.some((step) => step.kind === 'agent')));
+  const withAgent = groups.some((group) => group.entries.some((entry) => entry.result.cached !== true && entry.final.final.steps.some((step) => step.kind === 'agent')));
   const header = ['', 'Test', ...(withAgent ? ['Agent'] : []), 'Time'];
   const lines = [row(header), row(header.map(() => '---'))];
   let budget = MAX_LISTED_TESTS;

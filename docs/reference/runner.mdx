@@ -66,6 +66,8 @@ process.exitCode = result.exitCode;
 | `config` | `'e2e.ci.config.ts'` | `string \| E2EConfig` | discovered `e2e.config.ts` |
 | `files` | `['tests/signup.e2e.ts:12']` | `readonly string[]` | the configured suite |
 | `targets`, `tags`, `grep`, and the other [`list` options](#list) | `{ grep: [/checkout/] }` | as in `list` | - |
+| `resultCache` | `'nextjs'` | `'nextjs' \| 'nextjs-build'` | - |
+| `explain` | `true` | `boolean` | - |
 | `interruptSignal` | `controller.signal` | `AbortSignal` | - |
 | `onEvent` | `(event) => {}` | `RunEventSink` | - |
 
@@ -74,6 +76,15 @@ process.exitCode = result.exitCode;
 - `files` takes paths, globs, bare names, or `file:line`.
 - `changedSince` works as [`--changed-since`](/filters).
 - `sinceLastRun` works as [`--since-last-run`](/reference/cli#since-last-run).
+- `resultCache` works as [`--result-cache`](/reference/cli#result-cache)
+  (`'nextjs'` for source mode, `'nextjs-build'` for resolved production
+  `.next` manifests). It saves passing test results and reuses previous
+  details for reporters when the test, what it visited and requested, and
+  their imports haven't changed. It cannot be combined with `sinceLastRun`,
+  and passing `config` as a value bypasses the result cache with a notice;
+  use a file config instead.
+- `explain` requires `resultCache`. It delivers the same per-test hit and
+  miss explanations as `--explain` through `onEvent` `notice` events.
 - Aborting `interruptSignal` interrupts tests and executes teardown.
 - `onEvent` receives typed progress events. Terminal progress is off. It
   must not block. A throwing or rejecting callback is disabled without

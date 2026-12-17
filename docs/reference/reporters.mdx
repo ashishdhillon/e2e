@@ -155,6 +155,9 @@ reporters: ['list', 'junit'],
   `<system-out>[[ATTACHMENT|<path>]]</system-out>`, which GitLab CI shows in
   the pipeline test report. The path is relative to `$CI_PROJECT_DIR`, or to
   the project root when that is unset; screenshots outside it get no link.
+- A passing result reused by [`--result-cache`](/reference/cli#result-cache)
+  keeps its `<testcase>` name and passing status, reports zero `time` in this
+  run, and adds a reuse note in `<system-out>`.
 
 #### `markdown`
 
@@ -167,7 +170,9 @@ reporters: ['list', 'markdown'],
 It does what `junit` does with `summary.md`, through
 [`renderMarkdownReport`](#rendermarkdownreport), and takes the same
 `outputFile`: `markdown({ outputFile: 'reports/summary.md' })`. For each
-failure it quotes the app's first 3 errors, as [`list`](#list) does.
+failure it quotes the app's first 3 errors, as [`list`](#list) does. When
+[`--result-cache`](/reference/cli#result-cache) reuses passing results, the
+page shows reused counts and labels.
 
 <a id="rendermarkdownreport" />
 
@@ -237,6 +242,8 @@ reporters: ['list', 'ctrf'],
   or of a group attempt no test ran in, are in `report.json` only.
 - Every text copied from the report passes the run's secret redaction
   again. A link the redaction would change is left out.
+- A passing result reused by [`--result-cache`](/reference/cli#result-cache)
+  reports `duration: 0` and sets `cached: true` under `extra['e2e-inc.e2e']`.
 - Data CTRF has no field for, such as each step's e2e status and the run's
   model tokens and cost, is under the `e2e-inc.e2e` key of each `extra`.
 
@@ -715,7 +722,10 @@ type RunEventFact =
 - `durationMs` and [`systemLoad`](#system-load) on `run-finished` match the
   report's `run.durationMs` and `run.systemLoad`.
 - `test-finished` carries the full result record, including every attempt's
-  artifacts.
+  artifacts. A passed result reused by
+  [`--result-cache`](/reference/cli#result-cache) sets `cached: true`, keeps
+  the prior attempt details without old artifact files, and adds no new usage
+  to this run.
 - `explore` appears only in an `e2e explore` run: `started`, `planning`,
   `step-started`, `step-finished`, `finding`, and `finished`. The record of
   all of it is `run.explore` in the report.
@@ -977,6 +987,11 @@ jq '.run.serialGroups[] | (.attempts | map(select(.cutRetry != true)) | last).me
 
 - [`FinishedRun`](#onrunfinished) hands a reporter the same document as
   `run.report`.
+- A passed result reused by [`--result-cache`](/reference/cli#result-cache)
+  sets `cached: true` in `run.results`, retaining the prior attempt details
+  and timing without old artifact files and with no new usage counted toward
+  this run. Reused results count as passed but do not increment
+  `summary.executed`.
 - [What a run captures](/reference/config#what-a-run-captures) lists the
   files `artifacts` names.
 

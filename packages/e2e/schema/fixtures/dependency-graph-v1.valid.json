@@ -1,0 +1,97 @@
+{
+  "schemaVersion": "dependency-graph-1",
+  "analyzer": "0000000000000000000000000000000000000000000000000000000000000000",
+  "checksum": "e79b536f490595f55634e44a8729bcef777e0544455e78cc9cad19aa8fcff907",
+  "imports": {
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.tsx": {
+      "specifiers": [
+        "react",
+        "./button",
+        "@/lib/utils",
+        "node:fs"
+      ],
+      "unknown": false
+    },
+    "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.d.ts": {
+      "specifiers": [],
+      "unknown": false
+    },
+    "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.ts": {
+      "specifiers": [
+        "./locale"
+      ],
+      "unknown": true
+    }
+  },
+  "exports": {
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.tsx": {
+      "statements": [
+        {
+          "hash": "1111111111111111111111111111111111111111111111111111111111111111",
+          "runs": false,
+          "names": [],
+          "imports": []
+        },
+        {
+          "hash": "2222222222222222222222222222222222222222222222222222222222222222",
+          "runs": false,
+          "names": [
+            "cn",
+            "Button"
+          ],
+          "imports": [
+            "./icons"
+          ]
+        }
+      ],
+      "declarations": [
+        [
+          "Button",
+          [
+            1
+          ]
+        ]
+      ],
+      "imports": [
+        [
+          "cn",
+          "@/lib/utils",
+          "cn"
+        ],
+        [
+          "React",
+          "react",
+          null
+        ]
+      ],
+      "exports": [
+        [
+          "Button",
+          {
+            "statement": 1,
+            "bindings": [
+              "Button"
+            ]
+          }
+        ],
+        [
+          "helper",
+          {
+            "specifier": "./helper",
+            "name": "default"
+          }
+        ]
+      ],
+      "stars": [
+        "./types"
+      ]
+    },
+    "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.ts": null
+  },
+  "resolutions": {
+    "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee": [
+      1,
+      3
+    ]
+  }
+}

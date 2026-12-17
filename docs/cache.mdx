@@ -421,6 +421,58 @@ The `cached` percentage in AI usage is the provider's prompt cache. It
 lowers the cost of a model call. The replay cache skips the call.
 </Note>
 
+## Test result cache (Next.js)
+
+The replay cache skips model calls inside a running test. For Next.js apps
+on Chromium with `@e2e-dev/web`, `--result-cache nextjs` (source mode) or
+`--result-cache nextjs-build` (resolved `.next` production manifests) caches
+whole passing test results and reuses previous reporter details when the
+test, the routes and requests it touched, and their dependencies haven't
+changed. Both modes observe local HTTP requests, in-project file reads
+and modules in test workers and managed Node.js `app.command` processes.
+Dynamic URLs count when observed. External or reused servers run without
+this tracking. In `nextjs-build` mode, build
+each app from your current inputs first and serve those exact outputs.
+
+<CodeGroup>
+```bash npm
+npx e2e run --result-cache nextjs
+npx e2e run --result-cache nextjs --explain
+```
+
+```bash pnpm
+pnpm exec e2e run --result-cache nextjs
+pnpm exec e2e run --result-cache nextjs --explain
+```
+
+```bash bun
+bunx e2e run --result-cache nextjs
+bunx e2e run --result-cache nextjs --explain
+```
+</CodeGroup>
+
+Unlike [`--since-last-run`](/reference/cli#since-last-run), which reruns
+everything after any file edit, `--result-cache` tracks changes per visited
+route, and narrows to named exports where it can prove that's safe (falling
+back to the full file for side effects or dynamic patterns). Suppose
+`tests/pricing.e2e.ts` visits `/pricing` and `tests/settings.e2e.ts` visits
+`/settings`:
+
+- Edit `app/pricing/page.tsx` and only `tests/pricing.e2e.ts` reruns.
+  `tests/settings.e2e.ts` reuses its previous passing result.
+- Edit a shared layout or component imported by both pages and both tests
+  rerun.
+
+Pass `--explain` with `--result-cache` to see per-test hit and miss
+explanations, changed inputs, and why a broad rerun happened. Unresolved
+rewrites or shared file edits can make every page
+a dependency and rerun more or all tests. Run it against an app served from
+your current source, run without `--result-cache` when external data or
+unanalyzed runtime calls change, or delete `<output>/result-cache.json` to
+clear saved results. For supported Next.js features, flag rules, and limits,
+see [`--result-cache`](/reference/cli#result-cache) in the CLI reference, or
+`resultCache` and `explain` in [`e2e/runner`](/reference/runner#run).
+
 ## Next
 
 <CardGroup cols={2}>

@@ -208,6 +208,8 @@ export interface TestLine {
   readonly skipReason: string | undefined;
   /** Set when a test marked `test.fail` passed by failing: the reason and the first line of the failure it covered. */
   readonly expectedFailure?: { readonly reason: string; readonly errorLine: string } | undefined;
+  /** Set when the run reused the test's pass from an earlier run (`--result-cache`) instead of running it. */
+  readonly cached?: true;
   /** Cleanup-phase secondary errors of attempts whose cleanup failed. */
   readonly cleanupErrors: readonly SerializedError[];
   readonly steps: readonly ListedStep[];

@@ -376,6 +376,8 @@ export class ListReporter {
   private readonly skippedFailures: Failure[] = [];
   /** Every result a test filter left out, in the order they arrived, for the `Left out` row. */
   private readonly leftOut: { readonly testId: string; readonly skip: SkipInfo | undefined }[] = [];
+  /** How many selected results the run reused from an earlier run (`--result-cache`). */
+  private cachedResults = 0;
   /** Passed or flaky tests whose cleanup failed, for the summary's `Cleanup` row. */
   private readonly cleanupFailures: { readonly title: string; readonly error: SerializedError }[] = [];
   /** Report-relative paths of every `screen.screenshot` file, in result order, for the `Screenshots` row. */
@@ -897,6 +899,8 @@ export class ListReporter {
   private detailsOf(result: RunEventResult): ResultDetails {
     const configured = this.configuredModel?.agent === result.agent ? this.configuredModel : undefined;
     const passed = result.status === 'passed' || result.status === 'flaky';
+    // A reused result's attempts are an earlier run's: this run spent no time, tokens, or replays on them.
+    if (result.cached === true) return attemptDetails([], passed, configured);
     if (result.serialGroupId === undefined) return attemptDetails(result.attempts, passed, configured);
     const pending = this.pendingSerial.get(result.serialGroupId);
     if (pending === undefined) return attemptDetails([], passed, configured);
@@ -910,6 +914,7 @@ export class ListReporter {
     // counted them. The ones a filter left out are counted for the summary.
     if (result.skip?.filter !== undefined) this.leftOut.push({ testId: result.test.id, skip: result.skip });
     if (!result.selected) return;
+    if (result.cached === true) this.cachedResults += 1;
     const key = pairKey(result.test.id, result.agent, result.target.name, result.repeat);
     this.flushOutput(key);
     const steps = recordedSteps(this.pairs.get(key)?.steps ?? []);
@@ -950,6 +955,7 @@ export class ListReporter {
       firstErrorLine: error === undefined ? undefined : bounded(error.message).split('\n')[0],
       skipReason: result.skip === undefined ? undefined : bounded(result.skip.reason),
       ...expectedFailureLine(result),
+      ...(result.cached === true ? { cached: true as const } : {}),
       cleanupErrors,
       steps,
       replays,
@@ -1062,6 +1068,7 @@ export class ListReporter {
     const ai = segment === undefined ? '' : ` ${pc.dim(segment)}`;
     switch (line.status) {
       case 'passed':
+        if (line.cached === true) return [`   ${pc.green(F_CHECK)} ${title} ${pc.dim('(cached)')}`];
         return [
           `   ${pc.green(F_CHECK)} ${title}${this.expectedTag(line)} ${duration}${ai}`,
           ...this.expectedFailureLines(line),
@@ -1137,6 +1144,9 @@ export class ListReporter {
       ];
     const leftOut = this.leftOutText();
     if (leftOut !== undefined) rows.push(padTitle(pc, 'Left out') + leftOut);
+    if (this.cachedResults > 0) {
+      rows.push(padTitle(pc, 'Cached') + pc.dim(`${this.cachedResults} passed ${this.cachedResults === 1 ? 'test' : 'tests'} reused, not run`));
+    }
     const ai = usageText(this.runUsage);
     if (ai !== undefined) {
       const models = modelsText(this.runModels) ?? this.models;

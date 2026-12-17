@@ -35,6 +35,7 @@
     "results": [
       {
         "shard": 0,
+        "cached": false,
         "skip": { "cause": "filtered", "reason": "outside the shard", "otherShard": false },
         "tags": [""],
         "attempts": [

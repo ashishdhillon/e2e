@@ -61,8 +61,15 @@ function foldRerun(current: ReportResult, history: readonly ReportResult[]): Rep
     serialGroupId === undefined
       ? [...before.flatMap((result) => result.attempts), ...current.attempts].map((attempt, index) => ({ ...attempt, index }))
       : [];
-  const { skip, ...row } = current;
-  return { ...row, status, attempts, ...(status === 'skipped' && skip !== undefined ? { skip } : {}), ...(serialGroupId === undefined ? {} : { serialGroupId }) };
+  const { skip, cached, ...row } = current;
+  return {
+    ...row,
+    status,
+    attempts,
+    ...(status === 'skipped' && skip !== undefined ? { skip } : {}),
+    ...(serialGroupId === undefined ? {} : { serialGroupId }),
+    ...(cached === true && status === 'passed' && serialGroupId === undefined ? { cached } : {}),
+  };
 }
 
 /**

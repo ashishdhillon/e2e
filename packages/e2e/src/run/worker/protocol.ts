@@ -93,6 +93,8 @@ export interface WorkerBootstrap {
   readonly aiTrace: boolean;
   /** Whether each top-level step waits for the runner's `step-release` (`e2e run --step`). */
   readonly holdSteps: boolean;
+  /** Whether each attempt records the app paths it visited, for the result cache. */
+  readonly collectVisitedPaths?: boolean | undefined;
   /** Serialized service values from the runner for the `services` fixture. */
   readonly services: ServiceWire;
 }

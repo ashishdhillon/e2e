@@ -21,7 +21,7 @@ import type { ChildProcessSpawnOptions } from './worker/handle.ts';
 import { TargetWorker, type TargetWorkerDeps } from './worker/session.ts';
 
 export interface InProcessRunnerOptions extends Pick<ChildProcessSpawnOptions,
-  'runId' | 'artifactsRoot' | 'rerunDir' | 'headed' | 'holdSteps' | 'reserveHost' | 'resourceFor'> {
+  'runId' | 'artifactsRoot' | 'rerunDir' | 'headed' | 'holdSteps' | 'collectVisitedPaths' | 'reserveHost' | 'resourceFor'> {
   readonly config: ResolvedConfig;
   readonly selection: Selection;
   /**
@@ -185,6 +185,7 @@ class InProcessRunner implements UnitRunner {
       isolated: false,
       debug: this.options.debug,
       holdSteps: this.options.holdSteps,
+      collectVisitedPaths: this.options.collectVisitedPaths,
       inMemory,
       services: copyServiceValues(services.wire, services.call),
       loadTests: async (unit, reusable) => ({

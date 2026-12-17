@@ -92,6 +92,7 @@
     "dev-dependencies-in-production": "warn"
   },
   "ignoreUnresolvedImports": [
-    "**/dist/**"
+    "**/dist/**",
+    "./result-cache-validators.cjs"
   ]
 }

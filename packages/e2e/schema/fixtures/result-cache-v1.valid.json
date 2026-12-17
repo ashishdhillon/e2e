@@ -1,0 +1,145 @@
+{
+  "schemaVersion": "result-cache-1",
+  "key": "0000000000000000000000000000000000000000000000000000000000000000",
+  "checkpoint": {
+    "key": "3333333333333333333333333333333333333333333333333333333333333333",
+    "head": "7de37002cc4e21fcc123102093324829cc11981a",
+    "dirty": {
+      "0123456789abcdef01234567": "89abcdef0123456789abcdef",
+      "fedcba9876543210fedcba98": "none"
+    },
+    "inputs": [
+      "0123456789abcdef01234567",
+      "89abcdef0123456789abcdef"
+    ],
+    "guard": {
+      "paths": [
+        "missing:../tsconfig.json"
+      ],
+      "digest": "6666666666666666666666666666666666666666666666666666666666666666"
+    },
+    "digests": {
+      "4444444444444444444444444444444444444444444444444444444444444444": "5555555555555555555555555555555555555555555555555555555555555555"
+    },
+    "recipes": {
+      "4444444444444444444444444444444444444444444444444444444444444444": {
+        "base": "7777777777777777777777777777777777777777777777777777777777777777",
+        "pages": [
+          "89abcdef0123456789abcdef",
+          "fedcba9876543210fedcba98"
+        ],
+        "variants": [
+          0,
+          1
+        ],
+        "exceptions": [
+          "0123456789abcdef01234567"
+        ]
+      }
+    },
+    "pages": {
+      "89abcdef0123456789abcdef": {
+        "structure": "8888888888888888888888888888888888888888888888888888888888888888",
+        "variants": [
+          {
+            "hash": "9999999999999999999999999999999999999999999999999999999999999999",
+            "whole": true,
+            "demands": []
+          }
+        ]
+      },
+      "fedcba9876543210fedcba98": {
+        "structure": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "variants": [
+          {
+            "hash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "whole": false,
+            "demands": [
+              [0]
+            ]
+          },
+          {
+            "hash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "whole": false,
+            "demands": [
+              [0, 1],
+              [2]
+            ]
+          }
+        ]
+      }
+    },
+    "unvisited": {
+      "0123456789abcdef01234567": "",
+      "abcdef0123456789abcdef01": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+    }
+  },
+  "keyParts": {
+    "runner": "1111111111111111111111111111111111111111111111111111111111111111",
+    "configText": "2222222222222222222222222222222222222222222222222222222222222222"
+  },
+  "inputs": {
+    "files": [
+      "0123456789abcdef01234567",
+      "89abcdef0123456789abcdef"
+    ],
+    "sets": {
+      "fedcba9876543210fedcba98": [
+        0,
+        1
+      ]
+    }
+  },
+  "runtime": [
+    "list:content/posts",
+    "probe:.env.local",
+    "read:data/item.json"
+  ],
+  "entries": {
+    "796f9448ca33432eb89feae732745c219a76c105fc352ee33d9912e10bf09695": {
+      "testId": "tests/greeting.e2e.ts::greets%20the%20name%20you%20type",
+      "paths": [
+        "/"
+      ],
+      "fingerprint": "5d41402abc4b2a76b9719d911017c592",
+      "analysis": "5d41402abc4b2a76b9719d911017c592",
+      "inputs": "fedcba9876543210fedcba98",
+      "runtime": [
+        0,
+        1,
+        2
+      ],
+      "attempts": [
+        {
+          "id": "018f0f5c-7b2a-7abc-8abc-0123456789ab",
+          "index": 0,
+          "status": "passed",
+          "startedAt": "2026-07-24T12:00:00.000Z",
+          "durationMs": 1200,
+          "steps": [
+            {
+              "id": "018f0f5c-7b2a-7abc-8abc-0123456789ab:0",
+              "index": 0,
+              "kind": "app",
+              "api": "app.open",
+              "label": "",
+              "source": {
+                "file": "tests/greeting.e2e.ts",
+                "line": 21,
+                "column": 3
+              },
+              "status": "passed",
+              "startedAt": "2026-07-24T12:00:00.010Z",
+              "durationMs": 400,
+              "events": [],
+              "artifacts": []
+            }
+          ],
+          "artifacts": [],
+          "secondaryErrors": [],
+          "cleanup": "complete"
+        }
+      ]
+    }
+  }
+}

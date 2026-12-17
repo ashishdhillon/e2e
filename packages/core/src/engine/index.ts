@@ -154,6 +154,14 @@ export interface EngineDefinition<Resource, Platform extends string, Options ext
    */
   doctor?(options: EngineDoctorOptions): Promise<readonly EngineDoctorCheck[]>;
 
+  /**
+   * Every handle launched with `trackRequests` reports each URL the app
+   * requests or shows as `request` events, and an `untracked` one for
+   * requests it cannot see. Read at config load, before any handle opens:
+   * a run that reuses results reuses none on an engine without it, and its
+   * handles are never asked for requests.
+   */
+  readonly requests?: boolean;
   /** Effective non-secret settings that distinguish replays, including factory defaults. Omit for the default profile. */
   replayProfile?(overrides?: Options): object | undefined;
   /** Optional installation, resource reservation, or runtime limit outside the startup budget. */
@@ -525,6 +533,8 @@ export interface EngineLaunchOptions<Options extends object = object> {
   readonly basicAuth?: { readonly username: string; readonly password: string };
   /** The handle keeps a trace: the engine may emit `snapshot` events. */
   readonly traced?: boolean;
+  /** The handle emits `request` events (`Engine.requests`); set only by a run that reads them, as watching every request costs. */
+  readonly trackRequests?: boolean;
   /** Present with --debug. Use fixed phase names only, never commands, arguments or app content. */
   readonly onTiming?: (phase: string, durationMs: number) => void;
   /** Unprompted events on this handle: what the app did, where it went, what failed. */
@@ -590,6 +600,34 @@ export type EngineEvent =
       readonly type: 'navigation';
       /** Where the app went on its own, as one line: `navigated to /login`, `the app opened a new tab at /help`. */
       readonly line: string;
+    }
+  | {
+      /**
+       * One URL the app requested or showed, on any screen or frame of the
+       * handle, only when it was launched with `trackRequests`: a `document`
+       * (each hop of a redirect too), `data` the page reads (fetch, XHR,
+       * event source, web socket), an `asset` (script, stylesheet, image,
+       * font, media, beacon), or a `navigation` a frame committed, one in
+       * the same document or from the back-forward cache included. Never
+       * traced or told to a program's `onEvent`.
+       */
+      readonly type: 'request';
+      readonly kind: 'document' | 'data' | 'asset' | 'navigation';
+      /** The URL as requested. */
+      readonly url: string;
+      /** The app asked for it ahead of use (a prefetch), not to show it now. */
+      readonly prefetch?: boolean;
+      /**
+       * The URL whose redirect led here, on each hop of a redirect. A hop
+       * that is no prefetch makes the URL before it one the app needed,
+       * whatever its own event said.
+       */
+      readonly redirectedFrom?: string;
+    }
+  | {
+      /** The app may make requests the handle cannot report, such as a worker's. Sent only with `trackRequests`. */
+      readonly type: 'request';
+      readonly kind: 'untracked';
     }
   | {
       readonly type: 'download';

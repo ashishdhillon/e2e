@@ -1,0 +1,94 @@
+{
+  "schemaVersion": "result-cache-1",
+  "key": "main",
+  "checkpoint": {
+    "key": "3333333333333333333333333333333333333333333333333333333333333333",
+    "head": "main",
+    "dirty": {
+      "src/app/page.tsx": "modified"
+    },
+    "inputs": [
+      "src/app/page.tsx"
+    ],
+    "guard": {
+      "paths": [
+        ""
+      ]
+    },
+    "digests": {
+      "tests/greeting.e2e.ts": "not-a-digest"
+    },
+    "recipes": {
+      "tests/greeting.e2e.ts": {
+        "base": "not-a-digest",
+        "pages": [
+          "src/app/page.tsx"
+        ]
+      }
+    },
+    "pages": {
+      "src/app/page.tsx": {
+        "structure": "not-a-digest",
+        "variants": [
+          {
+            "hash": "not-a-digest",
+            "demands": [
+              [-1]
+            ]
+          }
+        ]
+      }
+    },
+    "unvisited": {
+      "src/app/other.tsx": "not-a-digest"
+    }
+  },
+  "keyParts": {
+    "runner": "not-a-digest"
+  },
+  "inputs": {
+    "files": [
+      "src/app/page.tsx"
+    ],
+    "sets": {
+      "x": [
+        -1
+      ]
+    }
+  },
+  "runtime": [
+    "read:../outside.txt",
+    "read:/etc/passwd",
+    "write:data/item.json"
+  ],
+  "entries": {
+    "796f9448ca33432eb89feae732745c219a76c105fc352ee33d9912e10bf09695": {
+      "testId": "tests/greeting.e2e.ts::greets%20the%20name%20you%20type",
+      "paths": [
+        "about"
+      ],
+      "fingerprint": "",
+      "attempts": [
+        {
+          "id": "018f0f5c-7b2a-7abc-8abc-0123456789ab",
+          "index": 0,
+          "status": "failed",
+          "startedAt": "2026-07-24T12:00:00.000Z",
+          "durationMs": 1200,
+          "steps": [],
+          "artifacts": [
+            {
+              "id": "screenshot"
+            }
+          ],
+          "secondaryErrors": [],
+          "cleanup": "failed"
+        }
+      ],
+      "inputs": "src/app/page.tsx",
+      "runtime": [
+        -1
+      ]
+    }
+  }
+}

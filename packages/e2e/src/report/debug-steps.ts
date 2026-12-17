@@ -73,13 +73,14 @@ function viaLabel(step: StepRecord): string | undefined {
   return step.model === undefined ? undefined : stepModelLabel(step.model);
 }
 
-/** Agent steps from every attempt and serial member, in record order. */
+/** Agent steps from every attempt and serial member this run performed, in record order: a result reused from an earlier run performed none. */
 function collectAgentSteps(
   results: readonly ResultRecord[],
   serialGroups: readonly SerialGroupRecord[],
 ): StepRecord[] {
   const steps: StepRecord[] = [];
   for (const result of results) {
+    if (result.cached === true) continue;
     for (const attempt of result.attempts) {
       steps.push(...attempt.steps.filter((step) => step.kind === 'agent'));
     }

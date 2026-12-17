@@ -1,0 +1,273 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://e2e.dev/schema/dependency-graph-v1.schema.json",
+  "title": "e2e dependency-graph-1",
+  "description": "What `e2e run --result-cache` parsed of each script, kept in `<output>/dependency-graph.json` so a later run parses only the scripts whose content changed. Records are keyed by the SHA-256 of a script's bytes and its extension, and hold no source text, file path, or path a script fetches. A performance cache: a runner that finds any other document, one of another analyzer, or one whose checksum does not match, parses every script.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "analyzer",
+    "checksum",
+    "imports",
+    "exports",
+    "resolutions"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": "dependency-graph-1"
+    },
+    "analyzer": {
+      "description": "The SHA-256 of the analyzer's modules, the parser's version, and the framework's redirecting exports. A runner with another analyzer reads no record.",
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "checksum": {
+      "description": "The SHA-256 of the JSON text of `[imports, exports, resolutions]`, as written.",
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "imports": {
+      "description": "What each script imports, by `<sha256><extension>`.",
+      "type": "object",
+      "propertyNames": {
+        "$ref": "#/$defs/recordKey"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/imports"
+      }
+    },
+    "exports": {
+      "description": "Each script's top-level statements as the analysis reads its exports, by `<sha256><extension>`; null for a script it cannot read that way.",
+      "type": "object",
+      "propertyNames": {
+        "$ref": "#/$defs/recordKey"
+      },
+      "additionalProperties": {
+        "oneOf": [
+          {
+            "type": "null"
+          },
+          {
+            "$ref": "#/$defs/module"
+          }
+        ]
+      }
+    },
+    "resolutions": {
+      "description": "Matching extension indexes keyed by the hash of the current directory listing and extensionless target name.",
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[a-f0-9]{64}$"
+      },
+      "additionalProperties": {
+        "type": "array",
+        "items": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    }
+  },
+  "$defs": {
+    "recordKey": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}(?:\\.d)?\\.[a-z]+$"
+    },
+    "specifier": {
+      "type": "string",
+      "description": "A module specifier as the script spells it, with no scheme but `node:`, no absolute or home path, query, fragment, or whitespace, and fewer than 300 characters.",
+      "not": {
+        "pattern": "^(?!node:)[a-zA-Z][a-zA-Z\\d+.-]*:|^[/~\\\\]|.[?#]|\\s|^[\\s\\S]{300}"
+      }
+    },
+    "name": {
+      "type": "string",
+      "pattern": "^[\\p{L}\\p{N}\\p{Mn}\\p{Mc}\\p{Pc}$\\u200c\\u200d]{1,256}$"
+    },
+    "imports": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "specifiers",
+        "unknown"
+      ],
+      "properties": {
+        "specifiers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/specifier"
+          }
+        },
+        "unknown": {
+          "description": "Whether the script imports a module named only at runtime, or does not parse.",
+          "type": "boolean"
+        }
+      }
+    },
+    "module": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "statements",
+        "declarations",
+        "imports",
+        "exports",
+        "stars"
+      ],
+      "properties": {
+        "statements": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "hash",
+              "runs",
+              "names",
+              "imports"
+            ],
+            "properties": {
+              "hash": {
+                "description": "The SHA-256 of the parsed statement without source positions, or a shared hash for erased type declarations.",
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              "runs": {
+                "type": "boolean"
+              },
+              "names": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/name"
+                }
+              },
+              "imports": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/specifier"
+                }
+              }
+            }
+          }
+        },
+        "declarations": {
+          "description": "The statements that declare each top-level binding, as `[name, indexes]`.",
+          "type": "array",
+          "items": {
+            "type": "array",
+            "prefixItems": [
+              {
+                "$ref": "#/$defs/name"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
+            ],
+            "minItems": 2,
+            "maxItems": 2
+          }
+        },
+        "imports": {
+          "description": "The import bindings, as `[local, specifier, imported]`, `imported` null for a namespace.",
+          "type": "array",
+          "items": {
+            "type": "array",
+            "prefixItems": [
+              {
+                "$ref": "#/$defs/name"
+              },
+              {
+                "$ref": "#/$defs/specifier"
+              },
+              {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/$defs/name"
+                  }
+                ]
+              }
+            ],
+            "minItems": 3,
+            "maxItems": 3
+          }
+        },
+        "exports": {
+          "description": "Each export, as `[name, what]`: the statement that declares it with the bindings it names, or a binding of another module.",
+          "type": "array",
+          "items": {
+            "type": "array",
+            "prefixItems": [
+              {
+                "$ref": "#/$defs/name"
+              },
+              {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "statement",
+                      "bindings"
+                    ],
+                    "properties": {
+                      "statement": {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      "bindings": {
+                        "type": "array",
+                        "items": {
+                          "$ref": "#/$defs/name"
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "specifier",
+                      "name"
+                    ],
+                    "properties": {
+                      "specifier": {
+                        "$ref": "#/$defs/specifier"
+                      },
+                      "name": {
+                        "oneOf": [
+                          {
+                            "type": "null"
+                          },
+                          {
+                            "$ref": "#/$defs/name"
+                          }
+                        ]
+                      }
+                    }
+                  }
+                ]
+              }
+            ],
+            "minItems": 2,
+            "maxItems": 2
+          }
+        },
+        "stars": {
+          "description": "The specifiers of `export * from`.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/specifier"
+          }
+        }
+      }
+    }
+  }
+}

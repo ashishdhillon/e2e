@@ -189,6 +189,19 @@ export interface AttemptRecord {
   environment?: Record<string, string>;
   /** Which of the attempt's outcomes keep a trace (`keeps`), when it keeps one at all; the runner's, never in the report. */
   trace?: Keep | undefined;
+  /**
+   * The app pathnames the attempt visited, sorted, for the result cache;
+   * absent when the run does not collect them or the attempt went somewhere
+   * they cannot name. The runner's, never in the report.
+   */
+  visited?: string[] | undefined;
+  /**
+   * The project files and local request paths the worker used up to the end of the attempt,
+   * as `observedReads` gives them, for the result cache; absent when the
+   * run does not collect them or the worker could not. The runner's, never
+   * in the report.
+   */
+  runtimeReads?: string[] | undefined;
   cleanup: 'complete' | 'failed' | 'forced';
 }
 
@@ -322,6 +335,8 @@ export interface ResultRecord {
   skip?: SkipInfo | undefined;
   attempts: AttemptRecord[];
   serialGroupId?: string;
+  /** Set when the run reused this passing result from an earlier run (`resultCache`) instead of running the test; its attempts are that run's. */
+  cached?: true;
 }
 
 /**

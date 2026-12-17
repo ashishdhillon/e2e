@@ -17,6 +17,8 @@ const GITIGNORE_ENTRIES = [
   CACHE_IGNORE_ENTRY,
   '.e2e/sessions/',
   '.e2e/report.json',
+  '.e2e/result-cache.json',
+  '.e2e/dependency-graph.json',
   '.e2e/ai-trace.json',
   '.e2e/timings.json',
   '.e2e/junit.xml',

@@ -45,7 +45,7 @@ import type {
 import { FIRST_SCREEN, type EngineCall, type LocatorAction } from './contract.ts';
 import { MAX_UNSETTLED, PendingErrors } from './pending-errors.ts';
 import { checkExtension, checkIntersection, checkStorage, handleShapeProblem, withScreenSteps } from './results.ts';
-import { acceptLogEvent, appLogEntry, logEventEntry, createAppLogRoute, createDownloadRoute, createEnvironmentFacts, redactHeardEvent, tell, type LogEvent } from './session-routes.ts';
+import { acceptLogEvent, appLogEntry, logEventEntry, createAppLogRoute, createDownloadRoute, createEnvironmentFacts, createRequestRoute, redactHeardEvent, tell, type LogEvent } from './session-routes.ts';
 import { engineCall, raceAbort } from './timing.ts';
 import {
   EngineError,
@@ -69,6 +69,8 @@ export interface HandleSessionOptions {
   readonly artifactsDir: string;
   /** Whether the attempt keeps a trace; without one, no screen is taken for it, from the engine or an observation. */
   readonly traced?: boolean;
+  /** Whether the handle reports the app's requests (`EngineLaunchOptions.trackRequests`), for `TargetSession.requests`; only on an engine that declares `requests`. */
+  readonly trackRequests?: boolean;
   /** The runner's phase collector, only when debugging. */
   readonly onTiming?: EngineLaunchOptions['onTiming'];
   /**
@@ -554,6 +556,8 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
     }
   };
   const appLog = createAppLogRoute();
+  const trackRequests = options.trackRequests === true && engine.requests === true;
+  const requests = createRequestRoute();
   // A download that could not be kept fails the attempt when it settles, as an engine's own failure does.
   const downloads = createDownloadRoute((cause) => {
     if (unkeptDownloads.length < MAX_UNSETTLED) unkeptDownloads.push(cause);
@@ -670,6 +674,9 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
       case 'snapshot':
         if (traced) pushScreen(event.snapshot);
         return;
+      case 'request':
+        if (trackRequests) requests.push(event);
+        return;
     }
   };
 
@@ -722,6 +729,8 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
     },
     environment,
     downloads,
+    // Present only when asked for, on an engine that reports requests.
+    requests: trackRequests ? requests : undefined,
     throwPending: () => pending.throwFirst(),
     verify: (operation, run) => pending.step(operation, run, true),
     // Present only while the open handle declares storage.
@@ -937,6 +946,7 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
           ...(openOptions.id === undefined ? {} : { id: openOptions.id }),
           ...(openOptions.basicAuth === undefined ? {} : { basicAuth: openOptions.basicAuth }),
           ...(traced ? { traced: true } : {}),
+          ...(trackRequests ? { trackRequests: true } : {}),
           ...(options.onTiming === undefined ? {} : { onTiming: options.onTiming }),
           onEvent: route,
           signal: openOptions.signal,

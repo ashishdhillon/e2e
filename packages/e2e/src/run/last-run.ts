@@ -386,12 +386,14 @@ function isError(value: unknown): value is ReportError {
 
 /**
  * Whether a result stands for a test its run did not carry out whole: left
- * out by a filter, never reached, or with an attempt cut short, which a retry
- * after a failure leaves under the earlier verdict. A test its `platforms`
+ * out by a filter, never reached, reused from an earlier run (`cached`), or
+ * with an attempt cut short, which a retry after a failure leaves under the
+ * earlier verdict. A test its `platforms`
  * or `targets` list keeps off the target is not left out: no run of that
  * target would ever carry it out, so it does not make its file partial.
  */
 function leftUnmeasured(result: ReportResult): boolean {
+  if (result.cached === true) return true;
   if ((result.selected === false && !isOffTarget(result.skip?.cause)) || result.status === 'interrupted' || result.attempts.some((attempt) => attempt.status === 'interrupted')) return true;
   return result.skip !== undefined && UNDELIVERED_SKIPS.has(result.skip.cause);
 }

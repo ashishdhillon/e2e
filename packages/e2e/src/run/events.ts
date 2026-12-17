@@ -202,7 +202,8 @@ export type RunEventFact =
        * `target` is the target the line is about, `app` for the app
        * process and its services, `collect` for a test file a narrowed
        * run skipped, `filter` for a test filter's progress and summary, or
-       * `run` for a recording the run asked for and will not make.
+       * `run` for a recording the run asked for and will not make, or for
+       * why the result cache reuses or runs a test (`--explain`).
        */
       readonly type: 'notice';
       readonly target: string;
@@ -442,10 +443,11 @@ export function toEventAttempt({ id, index, status, startedAt, durationMs, error
   return { id, index, status, startedAt, durationMs, ...(error === undefined ? {} : { error }) };
 }
 
-/** Strips the live target from a result, keeping its stable identity. */
+/** Strips the live target from a result, keeping its stable identity, and the app paths its attempts visited and the files they used, which are the result cache's alone. */
 export function toEventResult(record: ResultRecord): RunEventResult {
   return {
     ...encodeResult(record),
+    attempts: record.attempts.map(({ visited: _visited, runtimeReads: _runtimeReads, ...attempt }) => attempt),
     target: { name: record.target.name, platform: record.target.platform },
   };
 }

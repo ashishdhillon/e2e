@@ -23,6 +23,7 @@ import { bounded, failureLine } from '../report/format.ts';
 import type { RecordingMode } from '../types/project.ts';
 import type { BuiltinReporter } from '../run-types.ts';
 import { isRecordingMode, legacyTraceSpelling, RECORDING_MODES } from '../run/recording-modes.ts';
+import { RESULT_CACHE_FRAMEWORKS } from '../run/dependencies/index.ts';
 import { discoverConfig } from '../config/load.ts';
 import { isCiMode } from '@e2e-dev/core/lib/config/ci';
 import { runsFromCheckout } from '../telemetry/checkout.ts';
@@ -667,6 +668,11 @@ async function createProgram(version: string, telemetry: Telemetry, updateCheck:
     .option('--ignore-snapshots', 'pass every toHaveScreenshot without comparing, for a machine with no stored screenshots of its own')
     .option('--no-cache', 'run with the replay cache off, whatever the config says')
     .option('--strict-cache', 'agent.act replays or fails, with no model call: REPLAY_STALE for a recording that no longer replays, REPLAY_MISSING for a step with none; never writes the cache')
+    .addOption(
+      new Option('--result-cache <mode>', 'reuse a test\'s whole passing result while nothing it depends on has changed, apart from the replay cache; not with --since-last-run, --repeat-each above 1, --strict-cache, or --update-snapshots')
+        .choices(RESULT_CACHE_FRAMEWORKS),
+    )
+    .option('--explain', 'with --result-cache, say for each test why its pass is reused or it runs: why it is not eligible, what the record lacks, or which files it depends on changed')
     .option('-u, --update-snapshots', 'write the stored screenshots toHaveScreenshot finds missing or different, and pass')
     .option('-w, --watch', 'run, then run again whenever a test or source file or the config changes or a key asks: a (all), r (current), f (failed), u, p, t, q; not in CI')
     .option(
@@ -709,6 +715,8 @@ async function createProgram(version: string, telemetry: Telemetry, updateCheck:
           'e2e run --repeat-each 5 --no-cache tests/checkout.e2e.ts',
           'E2E_CACHE_DIR=~/.cache/my-app/e2e e2e run',
           'CI=1 e2e run --strict-cache',
+          'e2e run --result-cache nextjs',
+          'e2e run --result-cache nextjs-build --explain',
           'e2e run --update-snapshots tests/home.e2e.ts',
           'e2e run --agent ux tests/onboarding.e2e.ts',
           'e2e run --agent buyer,admin tests/checkout.e2e.ts',
@@ -746,6 +754,8 @@ async function createProgram(version: string, telemetry: Telemetry, updateCheck:
           /** Commander negation: `--no-cache` parses as `cache: false`. */
           cache?: boolean;
           strictCache?: boolean;
+          resultCache?: RunOptions['resultCache'];
+          explain?: boolean;
           updateSnapshots?: boolean;
           watch?: boolean;
           step?: boolean;
@@ -798,6 +808,8 @@ async function createProgram(version: string, telemetry: Telemetry, updateCheck:
           ignoreSnapshots: options.ignoreSnapshots,
           noCache: options.cache === false,
           strictCache: options.strictCache,
+          resultCache: options.resultCache,
+          explain: options.explain,
           updateSnapshots: options.updateSnapshots,
           debug: options.debug,
           aiTrace: options.aiTrace,

@@ -231,7 +231,7 @@ export function failedSkipIds(results: readonly ResultRecord[], serialGroups: re
  * time limit cut or never reached. Any other test that skipped itself is
  * owed none.
  */
-function owedIds(document: Report1Document, owes: RunOwes): ReadonlySet<string> {
+export function owedIds(document: Report1Document, owes: RunOwes): ReadonlySet<string> {
   const { results, serialGroups, errors } = document.run;
   const owed = new Set([...lastFailedIds(document), ...owes.failedSkips]);
   const unplaced = errors.some((error) => !isSuiteHookFailure(error) && error.code !== 'RUN_TIMEOUT');

@@ -96,7 +96,7 @@
     "NOTICE"
   ],
   "scripts": {
-    "build": "node scripts/prepare-build.ts && tsc --project tsconfig.build.json && node scripts/write-sibling-versions.ts && node ../../scripts/stamp-dist.ts",
+    "build": "node scripts/prepare-build.ts && tsc --project tsconfig.build.json && node scripts/build-validators.ts && node scripts/write-sibling-versions.ts && node ../../scripts/stamp-dist.ts",
     "prepublishOnly": "node ../../scripts/check-dist.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
@@ -120,6 +120,7 @@
     "oxc-parser": "0.163.0",
     "oxc-transform": "0.163.0",
     "picocolors": "1.1.1",
+    "postcss": "8.5.35",
     "toml-eslint-parser": "1.0.3",
     "yaml": "2.9.1",
     "zod": "4.6.7"

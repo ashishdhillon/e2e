@@ -146,22 +146,31 @@ function renderResult(result: ReportResult, groups: ReadonlyMap<string, ReportSe
   // The agent joins the name only when it is not `default`, so a suite that
   // never names one keeps the case names its CI history is keyed on.
   const agent = result.agent === 'default' ? '' : ` [${result.agent}]`;
+  // A pass reused from an earlier run took no time in this one; report.json keeps the time it took then.
+  const durationMs = result.cached === true ? 0 : final.durationMs;
   const open = `<testcase ${attributes({
     name: `${result.titlePath.join(' > ')}${repeatSuffix(result.repeat)} [${result.targetId}]${agent}`,
     classname: result.file,
-    time: seconds(final.durationMs),
+    time: seconds(durationMs),
   })}`;
   const expected = expectedNote(result);
   switch (result.status) {
     case 'passed': {
-      if (expected === undefined) return { lines: [`${open}/>`], outcome: 'passed', durationMs: final.durationMs };
+      if (result.cached === true) {
+        return {
+          lines: [`${open}>`, ...systemOut(['reused from an earlier run, not run again']), '</testcase>'],
+          outcome: 'passed',
+          durationMs,
+        };
+      }
+      if (expected === undefined) return { lines: [`${open}/>`], outcome: 'passed', durationMs };
       // A test.fail pass failed as expected; its failure screenshot shows that failure.
       const attachment = screenshotAttachment(toldAttempt(result, final), options);
       const lines = [expected, ...(attachment === undefined ? [] : [`[[ATTACHMENT|${attachment}]]`])];
       return {
         lines: [`${open}>`, ...systemOut(lines), '</testcase>'],
         outcome: 'passed',
-        durationMs: final.durationMs,
+        durationMs,
       };
     }
     case 'flaky': {
@@ -172,7 +181,7 @@ function renderResult(result: ReportResult, groups: ReadonlyMap<string, ReportSe
       return {
         lines: [`${open}>`, ...systemOut(lines), '</testcase>'],
         outcome: 'passed',
-        durationMs: final.durationMs,
+        durationMs,
       };
     }
     case 'skipped':
@@ -182,7 +191,7 @@ function renderResult(result: ReportResult, groups: ReadonlyMap<string, ReportSe
       return {
         lines: [`${open}>`, `  <skipped ${attributes({ message })}/>`, '</testcase>'],
         outcome: 'skipped',
-        durationMs: final.durationMs,
+        durationMs,
       };
     }
     default: {
@@ -202,7 +211,7 @@ function renderResult(result: ReportResult, groups: ReadonlyMap<string, ReportSe
           '</testcase>',
         ],
         outcome: element,
-        durationMs: final.durationMs,
+        durationMs,
       };
     }
   }
