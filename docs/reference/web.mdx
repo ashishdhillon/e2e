@@ -681,8 +681,10 @@ returns `null` right away, the agent's semantic tree lists elements in same-site
 frames without bounding boxes, and `tap({ position })`, `click({ position })`,
 and `locator.screenshot()` wait until the action timeout and fail with
 `LOCATOR_NOT_FOUND`. Plain locator actions like `tap()`, `click()`, and `fill()`
-still act on elements in mirrored, rotated, and 3D frames, though a plain tap
-can miss inside a frame turned by a motion path.
+still act on elements in mirrored, rotated, and 3D frames. A plain tap can
+miss inside a frame turned by a motion path, and on Chromium a plain tap or
+click in a frame turned inside a transformed `transform-style: preserve-3d`
+element can fail with `ACTION_FAILED`.
 
 - On Chromium, elements have boxes whenever the frame renders as an upright,
   unmirrored rectangle, including 3D transforms that only shrink or enlarge it
