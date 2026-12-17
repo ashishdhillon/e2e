@@ -78,6 +78,8 @@ const ROUTES: Readonly<Record<string, string>> = {
   // A whole turn draws the frame upright, but only the browser's drawing can say so, which a turn by no angle does not need.
   '/upright-middle': framed('rotate:360deg'),
   '/nested-upright': '<!doctype html><style>body{margin:0}</style><iframe style="display:block;border:0;width:400px;height:200px" src="/upright-middle"></iframe>',
+  // A form names its fields as its own properties, so this one hides the form's `matches`.
+  '/in-form': framed('', (iframe) => `<form><input type="hidden" name="matches">${iframe}</form>`),
   '/dialog-tilted': framed('', (iframe) => `<div style="perspective:250px"><dialog style="margin:0;padding:0;border:0;width:300px;height:140px;transform:rotateY(20deg)">${iframe}</dialog></div><script>document.querySelector('dialog').showModal()</script>`),
 };
 
@@ -207,6 +209,7 @@ describe('an iframe a CSS transform draws', () => {
         '/barely-widened': { x: 0, y: 0, width: expect.closeTo(2001, 2), height: 40 },
         '/barely-narrowed': { x: 0, y: 0, width: expect.closeTo(999.2, 2), height: 40 },
         // Drawn without the perspective above it, the dialog's turn only narrows it: by cos 20deg about its middle.
+        '/in-form': { x: 50, y: 50, width: 100, height: 40 },
         '/dialog-tilted': { x: expect.closeTo(150 - 100 * Math.cos(Math.PI / 9), 3), y: 50, width: expect.closeTo(100 * Math.cos(Math.PI / 9), 3), height: 40 },
       });
     } finally {
@@ -241,7 +244,7 @@ describe('an iframe a CSS transform draws', () => {
       const opened = await openHandle(worker);
       try {
         const boxes: Record<string, SemanticNode['rect']> = {};
-        for (const route of ['/moved', '/scaled', '/unchanged', '/upright-middle', '/turned']) {
+        for (const route of ['/moved', '/scaled', '/unchanged', '/upright-middle', '/turned', '/in-form']) {
           await opened.handle.navigate({ url: `${url}${route}` }, call());
           await expect.poll(async () => named((await opened.handle.observe({}, call())).root, 'Left')).toBeDefined();
           boxes[route] = named((await opened.handle.observe({}, call())).root, 'Left')?.rect;
@@ -252,6 +255,7 @@ describe('an iframe a CSS transform draws', () => {
           '/unchanged': { x: 50, y: 50, width: 100, height: 40 },
           '/upright-middle': undefined,
           '/turned': undefined,
+          '/in-form': { x: 50, y: 50, width: 100, height: 40 },
         });
       } finally {
         await opened.close();

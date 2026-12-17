@@ -34,7 +34,6 @@ import {
   SECURE_FIELD_SELECTOR,
   type AllCandidateFilter,
   type FrameChild,
-  type FrameInset,
   type JsonTransfer,
   type RawObservedNode,
   type SemanticMode,
@@ -829,7 +828,7 @@ export async function walkFrames(walk: Walk, frameId: string, framePath: readonl
       }
       throw cause;
     }
-    const inset = raw.frameInset as FrameInset;
+    const inset = raw.frameInset;
     children.set(index, scale === null ? { tree: withoutBoxes(inner.tree), inset } : scaledChild({ tree: inner.tree, inset }, scale));
     frameDocuments.set(ids[index]!, child);
     for (const [id, document] of inner.documentOf) documentOfId.set(id, document);

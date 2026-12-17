@@ -1240,7 +1240,6 @@ export class CdpPage {
       return { x: drawnRatio(own.drawn.width / around.x, own.laid.width), y: drawnRatio(own.drawn.height / around.y, own.laid.height) };
     } finally {
       this.releaseGroup(parent.frameId, objectGroup);
-      if (parent.parentId !== undefined) this.releaseGroup(parent.parentId, objectGroup);
     }
   }
 

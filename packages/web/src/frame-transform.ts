@@ -81,7 +81,8 @@ export function readFrame(frame: Element): FrameRead {
   let flat = true;
   // An element in the top layer (a modal dialog, an open popover, a fullscreen element) is drawn by its own transform only.
   for (let node: Element | null = frame, top = false; node !== null && !top && flat; node = drawnParent(node)) {
-    top = node.matches(':modal, :popover-open, :fullscreen');
+    // A form's field named `matches` hides the form's own method.
+    top = Element.prototype.matches.call(node, ':modal, :popover-open, :fullscreen');
     const style = getComputedStyle(node);
     flat = !drawsTransform(node, style) || plain(style);
   }
