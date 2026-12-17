@@ -51,6 +51,7 @@ import { menuItems, pressMenuPath } from './menu.ts';
 import { nativeCombo } from './native-keys.ts';
 import { locateIn, readWindow, snapshotOf, type ReadContext, type WindowRead } from './locate.ts';
 import { checkLaunchOptions, type ElectronAppDeclaration, type ResolvedElectronOptions } from './options.ts';
+import { retryWhileCommitting } from './page.ts';
 import { Recorder } from './video.ts';
 import { closedScreen, ROOT_ID, Windows, type AppWindow } from './windows.ts';
 
@@ -598,7 +599,7 @@ export class ElectronSurface {
   async reloadWindow(window: AppWindow, operation: EngineCall): Promise<void> {
     const api = 'screen.reload';
     if (window.page.isClosed()) throw new TestError('ACTION_FAILED', `${api}: the window has closed`);
-    await withBudget(operation, api, (budget) => budget.send(() => window.page.reload()));
+    await withBudget(operation, api, (budget) => window.page.reload(budget, operation.signal));
   }
 
   /** The document title, falling back to the OS title for an empty or unresponsive page. */
@@ -693,13 +694,23 @@ export class ElectronSurface {
   async back(operation: EngineCall): Promise<void> {
     const window = this.requireWindow(operation);
     await this.act(operation, 'back', window, async (budget) => {
-      const { session } = window.page;
-      const { currentIndex, entries } = await session.send('Page.getNavigationHistory');
-      const previous = entries[currentIndex - 1];
-      if (previous === undefined) throw notActionable('the window has no page to go back to');
       const { page } = window;
-      const before = { document: page.generation, withinDocument: page.sameDocumentNavigations, inChildFrames: page.childFrameNavigations };
-      await budget.send(() => session.send('Page.navigateToHistoryEntry', { entryId: previous.id }));
+      const { session } = page;
+      const { previous, before } = await retryWhileCommitting(
+        async () => {
+          const { currentIndex, entries } = await session.send('Page.getNavigationHistory');
+          const entry = entries[currentIndex - 1];
+          if (entry === undefined) throw notActionable('the window has no page to go back to');
+          const snapshot = { document: page.generation, withinDocument: page.sameDocumentNavigations, inChildFrames: page.childFrameNavigations };
+          await budget.send(() => session.send('Page.navigateToHistoryEntry', { entryId: entry.id }));
+          return { previous: entry, before: snapshot };
+        },
+        budget.waits,
+        operation.signal,
+        () => {
+          if (budget.sent) budget.withdraw();
+        },
+      );
       // The command answers as the navigation starts: the step ends once the window shows the entry, a document that
       // loaded or, for an entry of the same document (a fragment, pushState, at the same URL too), the navigation to it,
       // as web()'s back waits for load. An entry only a frame inside the page made moves no part of the page's own
