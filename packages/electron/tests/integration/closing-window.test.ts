@@ -99,14 +99,17 @@ describe('a window closed by its own input on Electron', () => {
   type Session = Context<ReturnType<typeof electron>>;
   type Popup = Awaited<ReturnType<Session['waitForScreen']>>;
 
-  /** Opens the popup once per input, runs the input on it, and checks that only the opener is left. */
+  /**
+   * Opens the popup once per input, runs the input on it, and waits until only the opener is left. An input that
+   * closes its window can be done before the window's close reaches the engine, so the popup can still be listed.
+   */
   async function closeWith(inputs: [string, (popup: Popup) => Promise<void>][]): Promise<void> {
     await using session = await launch(host);
     await session.app.open();
     for (const [name, input] of inputs) {
       const popup = await session.waitForScreen(() => session.screen.getByRole('button', 'Open').click());
       await input(popup);
-      expect(await session.screens(), name).toHaveLength(1);
+      await expect.poll(async () => (await session.screens()).length, { message: name }).toBe(1);
     }
   }
 
