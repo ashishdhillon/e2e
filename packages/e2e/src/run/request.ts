@@ -3,8 +3,8 @@
 import { validateHeaderName, validateHeaderValue } from 'node:http';
 import { Readable } from 'node:stream';
 import { ReadableStream } from 'node:stream/web';
-import { isArrayBuffer } from 'node:util/types';
-import { ConfigurationError, errorMessage, messageWithCauses, TestError } from '@e2e-dev/core/lib/internal/errors';
+import { isArrayBuffer, isUint8Array } from 'node:util/types';
+import { ConfigurationError, errorMessage, messageWithCauses, TestError, withCallerCause } from '@e2e-dev/core/lib/internal/errors';
 import { validateJsonValue } from '@e2e-dev/core/lib/internal/json-value';
 import { isPlainObject, rejectUnknownOptions } from '@e2e-dev/core/lib/internal/options';
 import { MAX_TIMER_MS, stepTimeout, withAbort, withScopedBudget } from '@e2e-dev/core/lib/internal/time';
@@ -171,8 +171,10 @@ async function exchange(
   } catch (cause) {
     if (scoped.aborted) throw cause;
     if (caller?.aborted === true) throw new TestError('ACTION_FAILED', `${label} was aborted by its signal`);
-    // Fetch can include arbitrary text thrown by the upload iterator in its cause.
-    if (isUploadStream(init.body)) throw new TestError('ACTION_FAILED', `${label} failed during a streamed upload`);
+    if (init.body instanceof GuardedUpload && init.body.failure !== undefined) {
+      const error = new TestError('ACTION_FAILED', `${label} failed during a streamed upload`);
+      throw withCallerCause(error, init.body.failure.cause);
+    }
     throw new TestError('ACTION_FAILED', `${label} failed: ${networkReason(cause)}`, { cause });
   } finally {
     scoped.removeEventListener('abort', cancel);
@@ -408,7 +410,7 @@ function requestInit(api: string, method: string, url: URL, options: APIRequestO
     }
     if (init.duplex !== 'half') throw new TestError('INVALID_ARGUMENT', 'request: a streamed body requires duplex: "half"');
     if (init.keepalive) throw new TestError('INVALID_ARGUMENT', 'request: keepalive cannot be used with a streamed body');
-    body = guardedUpload(body);
+    body = new GuardedUpload(body);
   }
   // Node and Bun accept async iterables, which the DOM's BodyInit omits.
   if (body !== undefined) init.body = body as BodyInit;
@@ -462,15 +464,31 @@ type UploadStream = ReadableStream<Uint8Array | string> | AsyncIterable<Uint8Arr
 type SentBody = string | FormData | Blob | Uint8Array<ArrayBuffer> | UploadStream;
 
 /**
- * A server can respond while Fetch is still reading the upload. An iterator
- * failure then rejects a response read, outside the request step. Keep its
- * private text out of both errors and their cause chains.
+ * Fetch can reject a response read if the upload fails after headers arrive.
+ * Give Fetch a safe error and keep the original for the caller of the request.
  */
-async function* guardedUpload(body: UploadStream) {
-  try {
-    yield* body;
-  } catch {
-    throw new Error('upload stream failed');
+class GuardedUpload {
+  readonly #source: UploadStream;
+  failure?: Error;
+
+  constructor(body: UploadStream) {
+    // File streams can emit an error before Fetch asks for the first chunk.
+    this.#source = body instanceof Readable ? Readable.toWeb(body, { strategy: { highWaterMark: 0 } }) : body;
+  }
+
+  /** Check chunks here because Fetch can quote an invalid value in an error. */
+  async *[Symbol.asyncIterator]() {
+    try {
+      for await (const chunk of this.#source) {
+        if (typeof chunk !== 'string' && !isUint8Array(chunk)) {
+          throw new TypeError('upload chunks must be strings or Uint8Arrays');
+        }
+        yield chunk;
+      }
+    } catch (cause) {
+      this.failure = withCallerCause(new Error('upload stream failed'), cause);
+      throw this.failure;
+    }
   }
 }
 

@@ -12,7 +12,7 @@ import { runInNewContext } from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
 import { StepRecorder, type StepCacheInfo } from '@e2e-dev/core/lib/run/steps';
 import { AgentError } from '@e2e-dev/core/lib/agent/error';
-import { ConfigurationError, InfrastructureError } from '@e2e-dev/core/lib/internal/errors';
+import { ConfigurationError, InfrastructureError, TestError, withCallerCause } from '@e2e-dev/core/lib/internal/errors';
 import { processSecrets } from '@e2e-dev/core/lib/run/secrecy';
 
 const pass = async (): Promise<void> => undefined;
@@ -107,6 +107,21 @@ describe('StepRecorder.lastVerifiedStepIndex', () => {
     expect(`${caught?.message} ${caught?.stack}`).not.toContain('hunter2');
     // The test's own error is not rewritten.
     expect(thrown.message).toContain('hunter2');
+  });
+
+  it('omits private request causes from the step record and the redacted error copy', async () => {
+    const reason = new Error('the caller stopped at hunter2');
+    const thrown = withCallerCause(new TestError('ACTION_FAILED', 'GET /x printed hunter2'), reason);
+    const steps = new StepRecorder('attempt', { redact: text => text.replaceAll('hunter2', '[SECRET]'), redactThrown: true });
+    const caught = await steps.run('resource', 'request.get', 'GET /x', () => Promise.reject(thrown)).then(() => undefined, (cause: Error) => cause);
+    expect(caught).not.toBe(thrown);
+    expect(caught).not.toHaveProperty('cause');
+    expect(caught?.message).toBe('GET /x printed [SECRET]');
+    expect(thrown.cause).toBe(reason);
+    expect(reason.message).toBe('the caller stopped at hunter2');
+    const recorded = JSON.stringify(steps.all());
+    expect(recorded).toContain('GET /x printed [SECRET]');
+    expect(recorded + (caught?.stack ?? '')).not.toContain('the caller stopped');
   });
 
   it.each([

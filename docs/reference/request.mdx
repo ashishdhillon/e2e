@@ -117,7 +117,8 @@ A `GET` or `HEAD` request takes no body.
 - Set `duplex: 'half'` to upload a `ReadableStream` or an async iterable of
   byte or text chunks. Streams have no default content type. Fetch reads the
   stream once, so it cannot replay the upload on a 307 or 308 redirect. Leave
-  `keepalive` off for streamed uploads.
+  `keepalive` off for streamed uploads. If an upload stream throws before the
+  call returns, `error.cause` holds the original error. Reports omit it.
 - `referrer` takes an absolute URL, `'about:client'`, or `''` for no referrer.
   `referrerPolicy` controls how much of the URL goes into the `Referer` header.
 - The fixture passes `cache`, `integrity`, `keepalive`, and `priority` to the

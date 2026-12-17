@@ -102,12 +102,44 @@ it('refuses invalid options and unavailable streams before sending anything', as
   expect(JSON.stringify(report)).not.toMatch(/bad-referrer-value|private-iterator/);
 });
 
-it('keeps an upload iterator error out of the report', async () => {
+it('keeps upload errors available to the caller and out of the report', async () => {
   const server = await serve((_request, response) => { response.end(); });
   const report = await runRequest(`
-  async function* upload() { throw new Error('private-upload-diagnostic'); }
-  await assert.rejects(request.post('${server.url}', { body: upload(), duplex: 'half' }), { code: 'ACTION_FAILED' });`);
-  expect(JSON.stringify(report)).not.toContain('private-upload-diagnostic');
+  const reason = new Error('private-' + 'upload-diagnostic');
+  async function* upload() { throw reason; }
+  async function* invalid() { yield Number('98765' + '49120'); }
+  await assert.rejects(request.post('${server.url}', { body: upload(), duplex: 'half' }),
+    (error) => error.code === 'ACTION_FAILED' && error.cause === reason);
+  await assert.rejects(request.post('${server.url}', { body: invalid(), duplex: 'half' }),
+    (error) => error.code === 'ACTION_FAILED' && error.cause instanceof TypeError);`);
+  const recorded = JSON.stringify(report);
+  expect(recorded).toContain('failed during a streamed upload');
+  expect(recorded).not.toMatch(/private-upload-diagnostic|9876549120/);
+});
+
+it('catches a file open error even before Fetch starts reading the upload', async () => {
+  const server = await serve((_request, response) => { response.end(); });
+  const report = await runRequest(`
+  const { createReadStream } = await import('node:fs');
+  const body = createReadStream('private-' + 'missing-upload.csv');
+  await assert.rejects(request.put('${server.url}', { body, duplex: 'half' }),
+    (error) => error.code === 'ACTION_FAILED' && error.cause?.code === 'ENOENT');`);
+  const recorded = JSON.stringify(report);
+  expect(recorded).toContain('failed during a streamed upload');
+  expect(recorded).not.toContain('private-missing-upload.csv');
+});
+
+it('keeps the connection error when a streamed upload cannot reach the server', async () => {
+  const server = createServer();
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/upload`;
+  await new Promise<void>((resolve) => server.close(() => resolve()));
+  const report = await runRequest(`
+  const { createReadStream } = await import('node:fs');
+  const body = createReadStream(new URL(import.meta.url));
+  await assert.rejects(request.put('${url}', { body, duplex: 'half' }),
+    (error) => error.code === 'ACTION_FAILED' && error.cause?.cause?.code === 'ECONNREFUSED');`);
+  expect(JSON.stringify(report)).toContain('ECONNREFUSED');
 });
 
 it('keeps a late upload failure out of the report after response headers arrive', async () => {
