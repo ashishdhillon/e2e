@@ -361,7 +361,9 @@ Redaction matches strings. These pass through:
 - video: it masks nothing and is labeled `redaction: "incomplete"`. A
   recording a hosted browser or device service keeps stays with that
   service, and the report holds only its URL.
-  Experimental `compareVideos` can send unmasked video. Once e2e learns an
+  Experimental `compareVideos` gives `ffmpeg` and `ffprobe` access to the full
+  unmasked recordings. Use a [trusted installation](/reference/screen#comparevideos-experimental).
+  Native review can send unmasked video. Once e2e learns an
   app secret, `compareVideos` blocks uploads for the rest of the process,
   including after the session closes. Run native review in a fresh process
   with synthetic data only. A recording can show sensitive information the

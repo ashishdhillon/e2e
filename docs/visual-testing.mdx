@@ -185,9 +185,12 @@ instead of saving an unmasked image.
 A screenshot can miss a panel that disappears during a transition. Record the
 same action on two versions of your app with
 [screen.startRecording](/reference/screen#screen-startrecording).
-Set `video: 'off'` on the test. Keep the arrays that `screen.stopRecording()` returns. Give
-each recording its own start time in milliseconds to align the actions. The
-example uses two synthetic pages with a three-second animation.
+Set `E2E_FFMPEG_PATH` to the absolute path of a trusted `ffmpeg` executable
+and place `ffprobe` in the same directory.
+
+Set `video: 'off'` on the test. Keep the arrays that `screen.stopRecording()`
+returns. Give each recording its own start time in milliseconds to align the
+actions. The example uses two synthetic pages with a three-second animation.
 
 ```ts
 import { expect, test } from 'e2e';

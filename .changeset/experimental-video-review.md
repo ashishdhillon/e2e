@@ -7,6 +7,7 @@ Add experimental `compareVideos` in `e2e/experimental/video` to compare two reco
 ```ts
 import { compareVideos } from 'e2e/experimental/video';
 
+// Set E2E_FFMPEG_PATH to an absolute ffmpeg path with ffprobe in the same directory.
 const result = await compareVideos({
   reference: { videos: before, startMs: 120 },
   candidate: { videos: after, startMs: 120 },

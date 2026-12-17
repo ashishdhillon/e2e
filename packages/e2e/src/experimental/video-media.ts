@@ -1,6 +1,7 @@
 /** Local preparation shared by native review and the optional Rust comparator. */
 import { execFile } from 'node:child_process';
-import { lstat } from 'node:fs/promises';
+import { lstat, stat } from 'node:fs/promises';
+import path from 'node:path';
 import { recordedVideoInfo } from '@e2e-dev/core/lib/run/app';
 import type { RecordedVideo } from '@e2e-dev/core/lib/types';
 import { z } from 'zod';
@@ -22,7 +23,7 @@ function run(tool: string, program: string, args: string[], stdin?: Buffer): Pro
   return new Promise((resolve, reject) => {
     const child = execFile(program, args, {
       encoding: 'buffer', timeout: 15_000, maxBuffer: 36_000_000, windowsHide: true,
-      env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot },
+      env: { SystemRoot: process.env.SystemRoot },
     }, (error, stdout) => {
       if (error?.code === 'ENOENT') reject(new Error(`compareVideos: ${tool} was not found.`));
       else if (error) reject(new Error(`compareVideos: ${tool} failed. Check the executable and recording format.`));
@@ -48,8 +49,8 @@ function recordingForComparison(videos: readonly RecordedVideo[], route: 'native
   return recording;
 }
 
-/** Reject incomplete source clocks before FFmpeg's frame rate conversion can hide a gap. */
-async function inspect({ videos, startMs: start }: VideoWindow, durationMs: number, route: 'native' | 'pixels') {
+/** Check both recordings before handing either unmasked file to a tool. */
+function sourceWindow({ videos, startMs: start }: VideoWindow, durationMs: number, route: 'native' | 'pixels') {
   if (!Number.isSafeInteger(start) || start < 0) throw new Error('compareVideos needs a nonnegative integer startMs.');
   const recording = recordingForComparison(videos, route);
   if (!recording?.file.endsWith('.webm')) {
@@ -61,9 +62,14 @@ async function inspect({ videos, startMs: start }: VideoWindow, durationMs: numb
   if (!Number.isFinite(capturedMs) || end > capturedMs) {
     throw new Error('compareVideos needs continuous coverage up to the end of each window. Keep recording until then.');
   }
-  const stat = await lstat(file);
-  if (!stat.isFile() || stat.size > 32 * 1024 * 1024) throw new Error('compareVideos requires a regular WebM up to 32 MiB.');
-  const bytes = await run('ffprobe', 'ffprobe', [
+  return { videos, file, start, end };
+}
+
+/** Reject incomplete source clocks before FFmpeg's frame rate conversion can hide a gap. */
+async function inspect({ videos, file, start, end }: ReturnType<typeof sourceWindow>, ffprobe: string) {
+  const info = await lstat(file);
+  if (!info.isFile() || info.size > 32 * 1024 * 1024) throw new Error('compareVideos requires a regular WebM up to 32 MiB.');
+  const bytes = await run('ffprobe', ffprobe, [
     '-v', 'error', '-select_streams', 'v', '-show_entries', 'frame=best_effort_timestamp_time:stream=width,height',
     '-of', 'json', ...input(file),
   ]);
@@ -87,13 +93,29 @@ async function inspect({ videos, startMs: start }: VideoWindow, durationMs: numb
   return { videos, file, start, ...stream };
 }
 
+/** The recorder's cached encoder need not include a probe. Never search PATH for either tool. */
+async function comparisonTools() {
+  const ffmpeg = process.env.E2E_FFMPEG_PATH ?? '';
+  const absolute = path.isAbsolute(ffmpeg) && (process.platform !== 'win32' || path.parse(ffmpeg).root.length > 1);
+  // dirname('/tools/bin/') would select a probe in the parent directory.
+  const encoder = absolute ? await stat(ffmpeg).catch(() => undefined) : undefined;
+  if (!encoder?.isFile()) {
+    throw new Error('compareVideos: set E2E_FFMPEG_PATH to the absolute path of an ffmpeg executable with ffprobe in the same directory.');
+  }
+  const ffprobe = path.format({ dir: path.dirname(ffmpeg), base: process.platform === 'win32' ? 'ffprobe.exe' : 'ffprobe' });
+  return { ffmpeg, ffprobe };
+}
+
 /** Build a silent reference-left MP4 or stacked RGB pairs at the same 25 fps. */
 export async function preparePair(reference: VideoWindow, candidate: VideoWindow, durationMs: number, native: boolean): Promise<Buffer> {
   if (!Number.isInteger(durationMs) || durationMs < 200 || durationMs > 10_000 || durationMs % 40 !== 0) {
     throw new Error('compareVideos needs a durationMs of 200 to 10000 in 40 ms steps.');
   }
   const route = native ? 'native' : 'pixels';
-  const [left, right] = await Promise.all([inspect(reference, durationMs, route), inspect(candidate, durationMs, route)]);
+  const before = sourceWindow(reference, durationMs, route);
+  const after = sourceWindow(candidate, durationMs, route);
+  const { ffmpeg, ffprobe } = await comparisonTools();
+  const [left, right] = await Promise.all([inspect(before, ffprobe), inspect(after, ffprobe)]);
   if (left.width !== right.width || left.height !== right.height) throw new Error('compareVideos requires equal recording dimensions.');
   const count = durationMs / 40;
   // Keep the frame visible at the start. Rounding up prevents a later frame from appearing early.
@@ -110,7 +132,7 @@ export async function preparePair(reference: VideoWindow, candidate: VideoWindow
         '-pix_fmt', 'yuv420p', '-movflags', 'frag_keyframe+empty_moov+default_base_moof', '-f', 'mp4',
       ]
     : ['-pix_fmt', 'rgb24', '-f', 'rawvideo'];
-  const bytes = await run('ffmpeg', process.env.E2E_FFMPEG_PATH || 'ffmpeg', [
+  const bytes = await run('ffmpeg', ffmpeg, [
     '-v', 'error', '-nostdin', '-xerror', '-copyts', ...input(left.file), ...input(right.file), '-filter_complex_threads', '1',
     '-filter_complex', filter.join(';'), '-map', '[pair]', '-an', '-map_metadata', '-1', '-map_chapters', '-1', '-threads', native ? '2' : '1',
     '-frames:v', String(count), ...format, 'pipe:1',

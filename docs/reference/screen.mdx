@@ -595,8 +595,12 @@ stall from an app freeze. It does not manage baselines or update snapshots.
 
 Each recording must be one unchanged local WebM. Both recordings need equal
 dimensions up to 1280 by 720, with at most 500 frames and 32 MiB per
-recording. Install `ffprobe` and `ffmpeg` on `PATH`. Set `E2E_FFMPEG_PATH` to
-select a different `ffmpeg`.
+recording.
+
+Set `E2E_FFMPEG_PATH` to the absolute path of a trusted `ffmpeg` executable,
+and install `ffprobe` in the same directory. On Windows, use `ffmpeg.exe`
+and `ffprobe.exe`. Comparison never searches `PATH` for either tool. Both
+programs can read the full unmasked recordings, even for short windows.
 
 Native review requires `libx264` and an HTTP or HTTPS app. Once e2e learns
 an app secret, it refuses uploads for the rest of the process, including

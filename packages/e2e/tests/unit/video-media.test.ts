@@ -1,16 +1,18 @@
 /** Check the decoder boundary and both source clocks without requiring system codecs in CI. */
 import path from 'node:path';
-import { beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { comparePixels, preparePair } from '../../src/experimental/video-media.ts';
 
-const { execute, eligible, stat } = vi.hoisted(() => ({ execute: vi.fn(), eligible: vi.fn(), stat: vi.fn() }));
+const { execute, eligible, stat, executable } = vi.hoisted(() => ({ execute: vi.fn(), eligible: vi.fn(), stat: vi.fn(), executable: vi.fn() }));
 vi.mock('node:child_process', () => ({ execFile: execute }));
-vi.mock('node:fs/promises', () => ({ lstat: stat }));
+vi.mock('node:fs/promises', () => ({ lstat: stat, stat: executable }));
 vi.mock('@e2e-dev/core/lib/run/app', () => ({ recordedVideoInfo: eligible }));
 
 const reference = { videos: [], startMs: 0 };
 const candidate = { videos: [], startMs: 40 };
 const helper = path.resolve('e2e-video-pixels');
+const ffmpeg = path.resolve('trusted tools', process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg');
+const ffprobe = path.resolve('trusted tools', process.platform === 'win32' ? 'ffprobe.exe' : 'ffprobe');
 const rgb = Buffer.alloc(5 * 2 * 200 * 120 * 3);
 const left = { file: '/left.webm', capturedMs: 400, http: true, hasAppSecrets: false };
 const right = { ...left, file: '/right.webm' };
@@ -34,17 +36,56 @@ function outputs(...results: (Buffer | Error | string)[]) {
 
 beforeEach(() => {
   vi.resetAllMocks();
-  vi.unstubAllEnvs();
+  vi.stubEnv('E2E_FFMPEG_PATH', ffmpeg);
   eligible.mockImplementation(videos => videos === reference.videos ? left : right);
   stat.mockResolvedValue({ isFile: () => true, size: 1 });
+  executable.mockResolvedValue({ isFile: () => true });
+});
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
+
+it.each([true, false])('requires an explicit installation before starting any tool (native: %s)', async native => {
+  const invalid = [undefined, '', 'ffmpeg', path.join('bin', 'ffmpeg')];
+  if (process.platform === 'win32') invalid.push('C:ffmpeg.exe', '\\bin\\ffmpeg.exe');
+  for (const value of invalid) {
+    vi.stubEnv('E2E_FFMPEG_PATH', value);
+    outputs(probe(), probe(), rgb);
+    await expect(preparePair(reference, candidate, 200, native).then(bytes => bytes.length)).rejects.toThrow(/E2E_FFMPEG_PATH/);
+    expect(executable).not.toHaveBeenCalled();
+    expect(execute).not.toHaveBeenCalled();
+  }
+});
+
+it('rejects a directory or missing encoder before selecting a probe', async () => {
+  executable.mockResolvedValueOnce({ isFile: () => false }).mockRejectedValueOnce(new Error('private path'));
+  for (const value of [path.dirname(ffmpeg) + path.sep, ffmpeg]) {
+    vi.stubEnv('E2E_FFMPEG_PATH', value);
+    outputs(probe(), probe(), 'silent');
+    await expect(preparePair(reference, candidate, 200, true)).rejects.toThrow(
+      /^compareVideos: set E2E_FFMPEG_PATH to the absolute path of an ffmpeg executable with ffprobe in the same directory\.$/,
+    );
+    expect(execute).not.toHaveBeenCalled();
+  }
+});
+
+it.each([true, false])('uses only the selected installation even if PATH or the setting changes (native: %s)', async native => {
+  vi.stubEnv('PATH', path.resolve('other tools'));
+  outputs(probe(), probe(), rgb);
+  const pending = preparePair(reference, candidate, 200, native);
+  vi.stubEnv('E2E_FFMPEG_PATH', path.resolve('other tools', 'ffmpeg'));
+  await expect(pending).resolves.toEqual(rgb);
+  expect(executable).toHaveBeenCalledWith(ffmpeg);
+  expect(execute.mock.calls.map(([program]) => program)).toEqual([ffprobe, ffprobe, ffmpeg]);
+  for (const [, , options] of execute.mock.calls) expect(options.env).toEqual({ SystemRoot: process.env.SystemRoot });
 });
 
 it('selects the two requested windows and removes audio and metadata from native review', async () => {
-  vi.stubEnv('E2E_FFMPEG_PATH', '/opt/local/ffmpeg');
   outputs(probe(), probe(), 'silent');
   await expect(preparePair(reference, candidate, 200, true)).resolves.toEqual(Buffer.from('silent'));
   const [tool, args, options] = execute.mock.calls[2]!;
-  expect(tool).toBe('/opt/local/ffmpeg');
+  expect(tool).toBe(ffmpeg);
   expect(args).toEqual(expect.arrayContaining(['-an', '-map_metadata', '-1', 'libx264', 'mp4', '/left.webm', '/right.webm']));
   expect(args.join(' ')).toContain('-map_chapters -1');
   // A busy 10-second pair must fit the process output limit, including the encoder buffer.
@@ -52,7 +93,6 @@ it('selects the two requested windows and removes audio and metadata from native
   expect(args[args.lastIndexOf('-threads') + 1]).toBe('2');
   expect(args.join(' ')).toMatch(/setpts=PTS-0\/TB.*setpts=PTS-0\.04\/TB.*hstack/);
   expect(eligible).toHaveBeenCalledWith(reference.videos);
-  expect(options.env).toEqual({ PATH: process.env.PATH, SystemRoot: process.env.SystemRoot });
   expect(options.shell).toBeUndefined();
 });
 
@@ -111,6 +151,7 @@ it('identifies a missing executable without disclosing its path', async () => {
   const missing = Object.assign(new Error('/private/recording'), { code: 'ENOENT' });
   outputs(missing, missing);
   await expect(preparePair(reference, candidate, 200, false)).rejects.toThrow(/^compareVideos: ffprobe was not found\.$/);
+  expect(execute.mock.calls.map(([program]) => program)).toEqual([ffprobe, ffprobe]);
   outputs(probe(), probe(), missing);
   await expect(preparePair(reference, candidate, 200, true)).rejects.toThrow(/^compareVideos: ffmpeg was not found\.$/);
   outputs(missing);

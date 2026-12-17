@@ -191,8 +191,11 @@ full list, integrations and reporters included, is under
   process, including in a session that closed before recording. It requests
   deletion after review and throws on unconfirmed deletion. Use only
   synthetic footage.
-  Local pixel comparison passes unmasked frames to the executable you
-  choose. Use a trusted build.
+  Use a trusted FFmpeg installation for local and native comparison. Both
+  `ffmpeg` and `ffprobe` can read the full unmasked recordings. `compareVideos`
+  requires an absolute `E2E_FFMPEG_PATH` and looks for `ffprobe` only in
+  the same directory. The local Rust helper receives unmasked frames from
+  the selected windows, so use a trusted build.
 - `readyUrl` probes against the app the runner starts
 - Playwright browser downloads, once, when Chromium is missing
 - GitHub Releases for [ffmpeg-static](https://github.com/eugeneware/ffmpeg-static/releases)
