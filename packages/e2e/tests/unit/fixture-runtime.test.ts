@@ -1023,8 +1023,8 @@ describe('coordinate input', () => {
     await expect(fixtures.screen.swipe({ direction: 'up', to: { x: 1, y: 1 } } as never)).rejects.toMatchObject({
       code: 'INVALID_ARGUMENT', message: expect.stringContaining('swipe options has no key "direction"'),
     });
-    await expect(fixtures.screen.swipe({ direction: 'up', duration: 300 } as never)).rejects.toMatchObject({
-      code: 'INVALID_ARGUMENT', message: expect.stringContaining('swipe options has no key "duration"'),
+    await expect(fixtures.screen.swipe({ direction: 'up', duration: 15 })).rejects.toMatchObject({
+      code: 'INVALID_ARGUMENT', message: 'swipe duration must be an integer from 16 through 10000, got 15',
     });
     await expect(fixtures.screen.swipe({ from: { x: 1, y: 1 } } as never)).rejects.toMatchObject({
       code: 'INVALID_ARGUMENT', message: 'swipe to requires a point { x, y } of finite numbers or percentages',

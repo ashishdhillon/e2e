@@ -1082,7 +1082,7 @@ dispatch on a handle without it.
 | `setInputFiles` | `paths`; empty clears the input | yes | - |
 | `setInputFilePayloads` | `files` with `name`, `mimeType`, and `Uint8Array` `buffer`. An empty `files` array clears the input. The runner uses it to clear when the engine declares this action without `setInputFiles`. | yes | - |
 | `dragTo` | `target`: a `NodeRef` or a `ViewportPoint` | yes | yes |
-| `swipe` | `direction`, `momentum?`, `continuation?` | yes | yes |
+| `swipe` | `direction`, `distance`, `durationMs`, `continuation?` | yes | yes |
 | `scrollTo` | `edge`: `'top'`, `'bottom'`, `'left'`, or `'right'`. Not in `LOCATOR_ACTION_KINDS`, so list it explicitly. | yes | - |
 | `swipeTo` | `target`, `durationMs?` | - | yes |
 
@@ -1091,10 +1091,36 @@ an agent tool an engine adds through [`extend`](#agent-tools).
 
 #### Locator actions
 
-On a viewport swipe, `continuation: true` means the same
-`screen.scrollUntilVisible()` call has already swiped and checked the target
-again. Engines can use it to shorten the wait between swipes. The first
-swipe, standalone swipes and agent replay omit it.
+A `swipe` scrolls `distance`, greater than `0` and up to `1`, of the target box
+along `direction`. On a locator, the target is the node itself. On the
+observation root, scroll the viewport or the scroll container under its center.
+Touch engines run each drag for `durationMs`, and wheel engines ignore it. The
+harness always sets both fields. `screen.swipe()` and the agent's `scroll`
+default to `0.5` and `400` ms, while `scrollUntilVisible()` and `scroll_to`
+default to `SCROLL_STEP`.
+
+When a `swipe` or `scrollIntoView` runs out of time before sending any input,
+throw `OPERATION_TIMEOUT`. If input may have gone out, throw
+`ACTION_MAY_HAVE_COMMITTED` with an `OPERATION_TIMEOUT` `cause`. If you refuse
+early because the remaining time can't fit the gesture, attach an
+`OPERATION_TIMEOUT` `cause` in both cases: throw `OPERATION_TIMEOUT` when no
+input went out, or `ACTION_MAY_HAVE_COMMITTED` when some input already did. On
+a `swipe`, `scrollUntilVisible()` treats all of these as its timeout expiring.
+
+When `scrollUntilVisible()` or the agent's `scroll_to({ text })` calls
+`scrollIntoView`, it caps `timeoutMs` at 10 seconds. If that call throws one
+of those timeout errors or `NOT_ACTIONABLE`, the search reads the target again
+and succeeds if it still reads as visible. `scroll_to({ target })` uses the
+normal action timeout.
+
+`scrollUntilVisible()` and `scroll_to({ text })` call `scrollIntoView` after
+finding the target, even if it matched on the first check. Leave a node alone
+when it's already fully in view. For example, the web engine scrolls only when
+part of the node lies outside the viewport, and the mobile engine drags a node
+toward its container's middle only when an edge cuts it off.
+
+Only repeat viewport swipes inside `screen.scrollUntilVisible()` set
+`continuation: true`, so engines can shorten the wait between swipes.
 
 ```ts
 async perform(ref, action, call) {
@@ -1140,16 +1166,21 @@ export type LocatorAction =
       readonly files: readonly { readonly name: string; readonly mimeType: string; readonly buffer: Uint8Array }[];
     }
   | { readonly kind: 'dragTo'; readonly target: NodeRef }
-  | {
-      readonly kind: 'swipe';
-      readonly direction: ScrollDirection;
-      readonly momentum?: Momentum;
-      readonly continuation?: true;
-    }
+  | SwipeAction
   | {
       readonly kind: 'scrollTo';
       readonly edge: ScrollEdge;
     };
+
+export type SwipeAction = {
+  readonly kind: 'swipe';
+  readonly direction: ScrollDirection;
+  readonly distance: number;
+  readonly durationMs: number;
+  readonly continuation?: true;
+};
+
+export const SCROLL_STEP = { distance: 0.65, durationMs: 800 } as const;
 
 export type LocatorActionKind = LocatorAction['kind'];
 
@@ -1220,11 +1251,7 @@ export type PointerAction =
   | { readonly kind: 'tap' | 'doubleTap' | 'secondaryTap' | 'hover' }
   | { readonly kind: 'longPress'; readonly durationMs?: number }
   | { readonly kind: 'dragTo'; readonly target: ViewportPoint }
-  | {
-      readonly kind: 'swipe';
-      readonly direction: ScrollDirection;
-      readonly momentum?: Momentum;
-    }
+  | Omit<SwipeAction, 'continuation'>
   | {
       readonly kind: 'swipeTo';
       readonly target: ViewportPoint;
@@ -2487,7 +2514,7 @@ extend() {
 `LocatorExpression`, `CustomLocatorExpression`, `NodeRef`, `SemanticNode`,
 `ViewportPoint`, `ViewportSize`, `ViewportIntersection`, `ObservationPixels`,
 `LocatorAction`, `LocatorActionKind`, `PointerAction`, `PointerActionKind`,
-`ScrollDirection`, `ScrollEdge`, `Momentum`, `SelectOption`, `Key`,
+`SwipeAction`, `ScrollDirection`, `ScrollEdge`, `SCROLL_STEP`, `SelectOption`, `Key`,
 `KeyModifier`, `KeyName`, `ParsedKey`, `LogLevel`, `LogLocation`, `FIRST_SCREEN`, `LOCATOR_ACTION_KINDS`,
 `POINTER_ACTION_KINDS`, `KEY_NAMES`, `parseKey`, `EngineErrorCode`,
 `Locator`, `Screen`, `ScreenQueries`, `ScreenScope`, `Secret`, `isSecret`, `TextMatch`,

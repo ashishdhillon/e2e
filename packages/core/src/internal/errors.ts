@@ -214,6 +214,14 @@ function isEngineErrorCode(value: unknown): value is EngineErrorCode {
   return typeof value === 'string' && (ENGINE_ERROR_CODES as readonly string[]).includes(value);
 }
 
+/**
+ * Maximum retries after the engine reports a node as stale. The first retry
+ * covers a re-render between reading and acting, and the second covers another
+ * render tick right before the retry lands. A node that disappears faster than
+ * that is reported as gone.
+ */
+export const MAX_STALE_RELOCATIONS = 2;
+
 /** Every error category, for checking one read off the wire. */
 export const ERROR_CATEGORIES: ReadonlySet<unknown> = new Set<ErrorCategory>([
   'test',

@@ -923,10 +923,10 @@ describe('context device members', () => {
     const screen = await screenRootOf(h);
     await sleep(30);
 
-    await h.handle.perform!(screen.ref, { kind: 'swipe', direction: 'down' }, testCall());
+    await h.handle.perform!(screen.ref, { kind: 'swipe', direction: 'down', distance: 0.5, durationMs: 400 }, testCall());
 
     expect(Date.now() - dismissedAt).toBe(120);
-    expect(h.fake.lastArgs('interactions.scroll')).toEqual({ direction: 'down', postGestureStabilization: false });
+    expect(h.fake.lastArgs('interactions.pan')).toEqual({ x: 195, y: 633, dx: 0, dy: -422, durationMs: 400 });
   });
 
   it('counts a back, home, remote or hardware button press, shake, lock, unlock, alert, keyboard, rotation, fold, or locale change as an action, so a control that arrives with it waits out the transition budget', async () => {

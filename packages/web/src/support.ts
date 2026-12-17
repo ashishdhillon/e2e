@@ -3,10 +3,11 @@
 import { statSync, type Stats } from 'node:fs';
 import { setTimeout } from 'node:timers/promises';
 import type { ElementHandle, Frame, FrameLocator, Locator as PwLocator, Mouse, Page } from 'playwright-core';
-import { EngineError, withinCleanupBudget, type EngineCall, type Momentum, type ScrollDirection, type ViewportPoint, type ViewportSize } from '@e2e-dev/core/engine';
+import { EngineError, withinCleanupBudget, type EngineCall, type ScrollDirection, type ViewportPoint, type ViewportSize } from '@e2e-dev/core/engine';
 import { ConfigurationError, InfrastructureError, TestError } from '@e2e-dev/core/engine';
 import type { BrowserName } from './browser-connection.ts';
 import type { ClockHost } from './clock.ts';
+import { CLOSED_SHADOW_ROOTS_KEY } from './closed-shadow.ts';
 
 export const DEFAULT_VIEWPORT = { width: 1280, height: 720 } as const;
 
@@ -538,17 +539,24 @@ export function staleOr(cause: unknown, operation: string): Error {
   return translatePwError(cause, operation);
 }
 
-export async function performViewportSwipe(
+/**
+ * Sends a wheel event at `point` for `distance` of the nearest element under
+ * `point` that scrolls in `direction`, or the viewport if none does. Sends no
+ * further input once `signal` aborts.
+ */
+export async function performPointSwipe(
   page: Page,
+  point: ViewportPoint,
   direction: ScrollDirection,
-  momentum: Momentum,
+  distance: number,
+  signal?: AbortSignal,
 ): Promise<void> {
-  const viewport = await currentViewport(page);
-  const distance = swipeDistance(
-    direction === 'up' || direction === 'down' ? viewport.height : viewport.width,
-    momentum,
-  );
-  const [deltaX, deltaY] = wheelDelta(direction, distance);
+  signal?.throwIfAborted();
+  await page.mouse.move(point.x, point.y);
+  signal?.throwIfAborted();
+  const extent = await page.evaluate(scrollExtent, { direction, at: point, closedRootsKey: CLOSED_SHADOW_ROOTS_KEY });
+  signal?.throwIfAborted();
+  const [deltaX, deltaY] = wheelDelta(direction, Math.max(1, Math.round(extent * distance)));
   await wheelRendered(page, deltaX, deltaY);
 }
 
@@ -599,7 +607,7 @@ export async function performPointDrag(
 export async function performElementSwipe(
   target: ActionTarget,
   direction: ScrollDirection,
-  momentum: Momentum,
+  distance: number,
   timeout: number,
 ): Promise<void> {
   // A node the pointer already hovers takes the wheel where it is; one hit at
@@ -616,11 +624,8 @@ export async function performElementSwipe(
       retryable: false,
     });
   }
-  const distance = swipeDistance(
-    direction === 'up' || direction === 'down' ? box.height : box.width,
-    momentum,
-  );
-  const [deltaX, deltaY] = wheelDelta(direction, distance);
+  const extent = direction === 'up' || direction === 'down' ? box.height : box.width;
+  const [deltaX, deltaY] = wheelDelta(direction, Math.max(1, Math.round(extent * distance)));
   const page = await targetPage(target);
   if (aimed.aim === 'centre') await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
   await wheelRendered(page, deltaX, deltaY);
@@ -670,9 +675,74 @@ function wheelAim(element: Element): WheelAim {
   return hit !== null && element.contains(hit) ? { aim: 'centre', box } : { aim: 'blocked' };
 }
 
-function swipeDistance(extent: number, momentum: Momentum): number {
-  const ratio = momentum === 'fast' ? 1.5 : momentum === 'slow' ? 0.75 : 0.5;
-  return Math.round(extent * ratio);
+/**
+ * Runs in the page and returns the client size along the swipe axis of the
+ * container a wheel event at `at` will scroll. Walks up from the hit element
+ * to the nearest overflowing ancestor that scrolls on that axis. Skips
+ * containers within 1 px of their end in `direction` so fractional zoomed
+ * offsets don't block wheel chaining, unless `overscroll-behavior` stops the
+ * chain.
+ *
+ * Pierces open and closed shadow roots to find the hit element, and walks
+ * across slots and shadow hosts on the way up, matching `scrollTo`. Falls back
+ * to the viewport size when nothing scrolls or when the target is inside an
+ * iframe.
+ */
+export function scrollExtent({ direction, at, closedRootsKey }: { direction: ScrollDirection; at: ViewportPoint; closedRootsKey: string }): number {
+  const vertical = direction === 'up' || direction === 'down';
+  const axis = vertical ? 'overflowY' : 'overflowX';
+  const closedRoots = (globalThis as Record<symbol, unknown>)[Symbol.for(closedRootsKey)] as WeakMap<Element, ShadowRoot> | undefined;
+  let node = document.elementFromPoint(at.x, at.y);
+  while (node !== null) {
+    const root: ShadowRoot | null | undefined = node.shadowRoot ?? closedRoots?.get(node);
+    const inner = root?.elementFromPoint(at.x, at.y) ?? null;
+    if (inner === null || inner === node) break;
+    node = inner;
+  }
+
+  // The root element scrolls the viewport, and `body` does too unless the root
+  // sets non-`visible` overflow on either axis (CSS Overflow 3, section 3.3)
+  // or either element has containment, which makes `body` scroll on its own.
+  // Any `containerType` other than `normal` or `scroll-state` implies
+  // containment without appearing in `contain`, and older browsers lack
+  // `containerType`.
+  const contained = (style: CSSStyleDeclaration): boolean =>
+    style.contain !== 'none' || (style.containerType ?? 'normal').split(' ').some((type) => type !== 'normal' && type !== 'scroll-state');
+  const rootStyle = getComputedStyle(document.documentElement);
+  const bodyScrollsViewport = document.body !== null && rootStyle.overflowX === 'visible' && rootStyle.overflowY === 'visible'
+    && !contained(rootStyle) && !contained(getComputedStyle(document.body));
+
+  // Closed shadow roots hide slots from `assignedSlot`, so look them up in the closed-roots registry.
+  const slotOf = (element: Element): Element | null => {
+    if (element.assignedSlot !== null) return element.assignedSlot;
+    const root = element.parentElement === null ? undefined : closedRoots?.get(element.parentElement);
+    return root === undefined ? null : [...root.querySelectorAll('slot')].find((slot) => slot.assignedNodes().includes(element)) ?? null;
+  };
+  const parentOf = (element: Element): Element | null => {
+    const slot = slotOf(element);
+    if (slot !== null) return slot;
+    if (element.parentElement !== null) return element.parentElement;
+    const parent = element.parentNode;
+    // Check nodeType instead of `instanceof ShadowRoot` because pages can overwrite the global.
+    return parent !== null && parent.nodeType === 11 && 'host' in parent ? (parent as ShadowRoot).host : null;
+  };
+
+  while (node !== null && node !== document.documentElement) {
+    const clientExtent = vertical ? node.clientHeight : node.clientWidth;
+    const scrollSize = vertical ? node.scrollHeight : node.scrollWidth;
+    const style = getComputedStyle(node);
+    const scrolls = !(node === document.body && bodyScrollsViewport) && /auto|scroll|overlay/.test(style[axis]);
+    if (scrollSize > clientExtent && scrolls && clientExtent > 0) {
+      // A right-to-left container's `scrollLeft` runs from 0 at its right
+      // edge to negative values, so its end is to the left.
+      const offset = Math.abs(vertical ? node.scrollTop : node.scrollLeft);
+      const towardEnd = (direction === 'down' || direction === 'right') !== (!vertical && style.direction === 'rtl');
+      const room = towardEnd ? scrollSize - clientExtent - offset : offset;
+      if (room > 1 || style[vertical ? 'overscrollBehaviorY' : 'overscrollBehaviorX'] !== 'auto') return clientExtent;
+    }
+    node = parentOf(node);
+  }
+  return vertical ? window.innerHeight : window.innerWidth;
 }
 
 function wheelDelta(direction: ScrollDirection, distance: number): [number, number] {

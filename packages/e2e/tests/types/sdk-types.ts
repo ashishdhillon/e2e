@@ -1061,10 +1061,14 @@ test.describe.only('asynchronous', async () => {});
 test.describe('checkout', { only: 'debugging' }, () => {});
 
 type SwipeAction = Extract<import('../../src/engine/index.ts').LocatorAction, { kind: 'swipe' }>;
-({ kind: 'swipe', direction: 'down' }) satisfies SwipeAction;
-({ kind: 'swipe', direction: 'down', continuation: true }) satisfies SwipeAction;
+({ kind: 'swipe', direction: 'down', distance: 0.5, durationMs: 400 }) satisfies SwipeAction;
+({ kind: 'swipe', direction: 'down', distance: 0.5, durationMs: 400, continuation: true }) satisfies SwipeAction;
 // @ts-expect-error Only a repeat swipe carries the hint.
-({ kind: 'swipe', direction: 'down', continuation: false }) satisfies SwipeAction;
+({ kind: 'swipe', direction: 'down', distance: 0.5, durationMs: 400, continuation: false }) satisfies SwipeAction;
+// @ts-expect-error An engine swipe always names its distance.
+({ kind: 'swipe', direction: 'down', durationMs: 400 }) satisfies SwipeAction;
+// @ts-expect-error An engine swipe always names its drag duration.
+({ kind: 'swipe', direction: 'down', distance: 0.5 }) satisfies SwipeAction;
 
 declare const payloadUploadAction: Extract<import('../../src/engine/index.ts').LocatorAction, { kind: 'setInputFilePayloads' }>;
 payloadUploadAction.files[0]!.buffer satisfies Uint8Array;
@@ -1113,7 +1117,17 @@ void (screen.doubleTapAt(point, { timeout: 1_000 }) satisfies Promise<void>);
 void screen.doubleTapAt({ x: 1 });
 // @ts-expect-error viewport double-taps accept action timeout, not locator modifiers.
 void screen.doubleTapAt(point, { modifiers: ['Shift'] });
+void screen.swipe({ direction: 'up', distance: 0.8, duration: 150 });
+// @ts-expect-error momentum was removed: use distance and duration.
 void screen.swipe({ direction: 'up', momentum: 'fast' });
+// @ts-expect-error a swipe along a path takes no distance.
+void screen.swipe({ from: point, to: point, distance: 0.5 });
+// @ts-expect-error a swipe in a direction takes no end point.
+void screen.swipe({ direction: 'up', to: point });
+void screen.scrollUntilVisible(screen.getByRole('button'), { direction: 'down', distance: 0.5, duration: 1_500, timeout: 1_000 });
+// @ts-expect-error momentum was removed from scrollUntilVisible: use distance and duration.
+void screen.scrollUntilVisible(screen.getByRole('button'), { momentum: 'slow' });
+void screen.getByRole('list').swipe({ direction: 'left', distance: 0.25, duration: 600, timeout: 1_000 });
 void screen.swipe({ from: point, to: point });
 void screen.swipe({ from: point, to: point, duration: 300 });
 void screen.getByRole('image').tap({ position: point, timeout: 1_000 });
@@ -1161,7 +1175,6 @@ void screen.getByRole('image').tap({ position: { x: '50%', y: 0 } });
 void executorContext.actions.tapAt({ x: '50%', y: 0 });
 // @ts-expect-error a locator swipe is directional; the path form is screen.swipe.
 void screen.getByRole('image').swipe({ from: point, to: point });
-// @ts-expect-error a directional swipe takes no duration.
 void screen.swipe({ direction: 'up', duration: 300 });
 // @ts-expect-error only WebApp has a base URL
 void appFixture.baseUrl;
@@ -3162,7 +3175,17 @@ test('request', async ({ request }) => {
   await request.get('/api/orders', { params: new URLSearchParams([['id', '1'], ['id', '2']]) });
   await request.get('/api/orders', { params: 'page=2&open=true' });
   await request.fetch('/api/orders', { headers: new Map([['x-n', 'm']]) });
-  await request.get('/api/orders', { headers: { 'x-n': 1, flag: false, empty: null, missing: undefined } });
+  await request.get('/api/orders', { headers: { 'x-n': 1, flag: false, count: 2n } });
+  const optionalHeaders: { 'x-a'?: string } = {};
+  await request.get('/api/orders', { headers: optionalHeaders });
+  const fetchHeaders: HeadersInit = {};
+  await request.get('/api/orders', { headers: fetchHeaders });
+  // @ts-expect-error header values reject undefined so unset env vars do not send "undefined"
+  await request.get('/api/orders', { headers: { authorization: undefined } });
+  // @ts-expect-error header values reject null so missing values do not send "null"
+  await request.get('/api/orders', { headers: { 'x-empty': null } });
+  // @ts-expect-error tuple header entries also reject null and undefined
+  await request.get('/api/orders', { headers: [['x-empty', null], ['x-missing', undefined]] });
   await request.get('/api/orders', { headers: [['x-n', 1], ['flag', false]] });
   await request.get('/api/orders', { headers: new Headers({ accept: 'application/json' }) });
   await request.get('/api/orders', { headers: [['accept', 'text/a'], ['accept', 'text/b']] });

@@ -69,8 +69,9 @@ A `GET` or `HEAD` request takes no body.
 
 - `headers` accepts a plain object, a `Headers` instance, or an iterable of
   `[name, value]` pairs such as a `Map`. Values become strings, so
-  `{ 'x-n': 1 }` sends `x-n: 1`. Omit the key to skip a header. A value of
-  `null` or `undefined` sends the text `null` or `undefined`. A `Secret`
+  `{ 'x-n': 1 }` sends `x-n: 1`. Omit the key to skip a header. TypeScript
+  rejects `null` and `undefined` values; at runtime they still become the
+  text `null` or `undefined`. A `Secret`
   handle as a value fails with `INVALID_ARGUMENT`.
   Header names are case-insensitive. `request` joins
   repeated values in order, just like `fetch`. For example,
@@ -224,7 +225,7 @@ export interface APIRequest {
   head(url: string, options?: APIRequestOptions): Promise<WebResponse>;
 }
 
-type RequestHeaderValue = string | number | boolean | bigint | null | undefined;
+type RequestHeaderValue = string | number | boolean | bigint;
 
 export interface APIRequestOptions {
   readonly headers?: Readonly<Record<string, RequestHeaderValue>> | Headers | Iterable<readonly [string, RequestHeaderValue]>;

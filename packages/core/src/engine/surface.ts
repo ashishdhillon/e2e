@@ -13,12 +13,11 @@ import type {
   LocatorAction,
   LocatorActionKind,
   LocatorExpression,
-  Momentum,
   NodeRef,
   PointerAction,
   PointerActionKind,
-  ScrollDirection,
   SemanticNode,
+  SwipeAction,
   ViewportIntersection,
   ViewportPoint,
   ViewportSize,
@@ -358,12 +357,7 @@ export interface TargetSession {
    * Performs a viewport-level swipe: `perform(root, swipe)` on the observation
    * root, observing first when no observation has named it yet.
    */
-  swipe(
-    direction: ScrollDirection,
-    momentum: Momentum | undefined,
-    operation: EngineCall,
-    continuation?: boolean,
-  ): Promise<void>;
+  swipe(action: SwipeAction, operation: EngineCall): Promise<void>;
   /**
    * The observation root's ref, which a screen-wide action such as
    * `scrollTo` is performed on; observes first when no observation has

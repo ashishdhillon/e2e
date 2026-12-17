@@ -276,7 +276,7 @@ describe('web engine lifecycle', () => {
         await handle.performAt({ x: 180, y: 380 }, { kind: 'longPress', durationMs: 120 }, op());
         await handle.performAt({ x: 190, y: 390 }, { kind: 'hover' }, op());
         await handle.performAt({ x: 200, y: 400 }, { kind: 'dragTo', target: { x: 300, y: 450 } }, op());
-        await handle.performAt({ x: 210, y: 410 }, { kind: 'swipe', direction: 'down' }, op());
+        await handle.performAt({ x: 210, y: 410 }, { kind: 'swipe', direction: 'down', distance: 0.5, durationMs: 400 }, op());
         // A fractional path lands on whole pixels: the browser would truncate it a pixel early.
         await handle.performAt({ x: 220.6, y: 420.4 }, { kind: 'swipeTo', target: { x: 320.5, y: 460.5 } }, op());
         const [log] = await handle.locate(selectorNode('#log'), op());
@@ -669,11 +669,113 @@ describe('web engine lifecycle', () => {
         // The viewport swipe arrives as a swipe on the root, addressed from an earlier observation.
         const page = await testPage(handle);
         await page.setContent('<div style="height: 5000px">tall</div>');
-        await handle.perform(first.root.ref, { kind: 'swipe', direction: 'down' }, operation());
+        await handle.perform(first.root.ref, { kind: 'swipe', direction: 'down', distance: 0.5, durationMs: 400 }, operation());
         await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(0);
         expect(await page.evaluate(() => window.scrollY)).toBe(360);
-        await handle.perform(first.root.ref, { kind: 'swipe', direction: 'up', momentum: 'fast' }, operation());
+        await handle.perform(first.root.ref, { kind: 'swipe', direction: 'up', distance: 0.8, durationMs: 150 }, operation());
         await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0);
+      });
+    });
+
+    it('swipes the scroll container under the viewport centre by a share of that container, in the document and inside a shadow root', async () => {
+      await inHandle(async (handle) => {
+        await handle.navigate({ url: `${app.url}/` }, operation());
+        const page = await testPage(handle);
+        await page.setContent(`
+          <body style="margin: 0; height: 3000px">
+            <div id="pane" style="position: fixed; top: 200px; left: 0; right: 0; height: 300px; overflow: auto">
+              <div style="height: 3000px"></div>
+            </div>
+          </body>`);
+        const offsets = () => page.evaluate(() => [document.querySelector('#pane')?.scrollTop ?? -1, window.scrollY]);
+        const swipe = { kind: 'swipe', direction: 'down', distance: 0.5, durationMs: 400 } as const;
+        const observation = await handle.observe({}, operation());
+        await handle.perform(observation.root.ref, swipe, operation());
+        await expect.poll(offsets).toEqual([150, 0]);
+
+        // The same pane is found and measured inside an open shadow root.
+        await page.setContent(`<body style="margin: 0; height: 3000px"><div id="host"></div></body>`);
+        await page.evaluate(() => {
+          const root = document.querySelector('#host')?.attachShadow({ mode: 'open' });
+          if (root !== undefined) root.innerHTML = '<div id="pane" style="position: fixed; top: 200px; left: 0; right: 0; height: 300px; overflow: auto"><div style="height: 3000px"></div></div>';
+        });
+        const shadowOffsets = () => page.evaluate(() => [document.querySelector('#host')?.shadowRoot?.querySelector('#pane')?.scrollTop ?? -1, window.scrollY]);
+        const again = await handle.observe({}, operation());
+        await handle.perform(again.root.ref, swipe, operation());
+        await expect.poll(shadowOffsets).toEqual([150, 0]);
+
+        // `body` scrolls independently when the root element sets `overflow`.
+        await page.setContent(`<!DOCTYPE html>
+          <html style="overflow: hidden">
+            <body style="margin: 250px 0 0; height: 300px; overflow: auto"><div style="height: 3000px"></div></body>
+          </html>`);
+        const bodyOffsets = () => page.evaluate(() => [document.body.scrollTop, window.scrollY]);
+        const body = await handle.observe({}, operation());
+        await handle.perform(body.root.ref, swipe, operation());
+        await expect.poll(bodyOffsets).toEqual([150, 0]);
+
+        // It does too when the root element clips only the other axis.
+        await page.setContent(`<!DOCTYPE html>
+          <html style="overflow-x: clip">
+            <body style="margin: 250px 0 0; height: 300px; overflow: auto"><div style="height: 3000px"></div></body>
+          </html>`);
+        const clipped = await handle.observe({}, operation());
+        await handle.perform(clipped.root.ref, swipe, operation());
+        await expect.poll(bodyOffsets).toEqual([150, 0]);
+
+        // A distance shorter than a pixel of the container still scrolls one pixel.
+        await page.setContent(`
+          <body style="margin: 0; height: 3000px">
+            <div id="pane" style="position: fixed; top: 200px; left: 0; right: 0; height: 300px; overflow: auto">
+              <div style="height: 3000px"></div>
+            </div>
+          </body>`);
+        const short = await handle.observe({}, operation());
+        await handle.perform(short.root.ref, { ...swipe, distance: 0.001 }, operation());
+        await expect.poll(offsets).toEqual([1, 0]);
+      });
+    });
+
+    it('swipes the viewport by its own size when the pane under the centre is at its end, unless the pane stops the scroll from chaining, in either text direction', async () => {
+      await inHandle(async (handle) => {
+        await handle.navigate({ url: `${app.url}/` }, operation());
+        const page = await testPage(handle);
+        const swipe = { kind: 'swipe', direction: 'down', distance: 0.5, durationMs: 400 } as const;
+        const atEnd = async (overscroll: string) => {
+          await page.setContent(`
+            <body style="margin: 0; height: 5000px">
+              <div id="pane" style="position: fixed; top: 310px; left: 0; right: 0; height: 100px; overflow: auto; overscroll-behavior: ${overscroll}">
+                <div style="height: 1000px"></div>
+              </div>
+            </body>`);
+          // Replacing the content keeps the window's scroll offset.
+          await page.evaluate(() => {
+            window.scrollTo(0, 0);
+            const pane = document.querySelector('#pane');
+            if (pane !== null) pane.scrollTop = pane.scrollHeight;
+          });
+          return handle.observe({}, operation());
+        };
+
+        // The browser chains the wheel to the window, which scrolls half the viewport rather than half the pane.
+        const chained = await atEnd('auto');
+        await handle.perform(chained.root.ref, swipe, operation());
+        await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(360);
+
+        const contained = await atEnd('contain');
+        await handle.perform(contained.root.ref, swipe, operation());
+        await expect.poll(() => page.evaluate(() => [document.querySelector('#pane')?.scrollTop ?? -1, window.scrollY])).toEqual([900, 0]);
+
+        // A right-to-left pane starts at its right edge, with its content to the left.
+        await page.setContent(`
+          <body style="margin: 0">
+            <div id="pane" dir="rtl" style="position: fixed; top: 0; left: 340px; width: 600px; height: 720px; overflow: auto">
+              <div style="width: 3000px; height: 10px"></div>
+            </div>
+          </body>`);
+        const rtl = await handle.observe({}, operation());
+        await handle.perform(rtl.root.ref, { ...swipe, direction: 'left' }, operation());
+        await expect.poll(() => page.evaluate(() => document.querySelector('#pane')?.scrollLeft)).toBe(-300);
       });
     });
 
@@ -685,7 +787,7 @@ describe('web engine lifecycle', () => {
           <body style="margin: 0"><ul aria-label="Feed" style="display: contents"><li style="display: block; height: 400px">Item</li></ul></body>`);
         const [feed] = await handle.locate(byRole('list'), operation());
         await expect(
-          handle.perform(feed!.ref, { kind: 'swipe', direction: 'down' }, operation()),
+          handle.perform(feed!.ref, { kind: 'swipe', direction: 'down', distance: 0.5, durationMs: 400 }, operation()),
         ).rejects.toMatchObject({ code: 'NOT_ACTIONABLE' });
       });
     });
@@ -1006,7 +1108,7 @@ describe('web engine lifecycle', () => {
       expect(snapshot.pixels).toBeDefined();
 
       await page.setContent('<div style="height: 5000px">tall</div>');
-      await handle.perform(snapshot.root.ref, { kind: 'swipe', direction: 'down' }, operation());
+      await handle.perform(snapshot.root.ref, { kind: 'swipe', direction: 'down', distance: 0.5, durationMs: 400 }, operation());
       await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(0);
       expect(await page.evaluate(() => window.scrollY)).toBe(Math.round(measured.height / 2));
     });

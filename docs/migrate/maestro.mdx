@@ -132,7 +132,7 @@ The device calls on `context` run only on a device, so a test that uses them dec
 | `inputText`, `pressKey` with no field | `screen.keyboard.type('text')`, `screen.keyboard.press('Enter')`, `screen.keyboard.press('Backspace')` |
 | `inputRandomEmail`, `inputRandomText`, `faker` | `unique()` around a value in `act` params, so the cache still replays; any npm faker for the rest |
 | `copyTextFrom`, `pasteText` | `await locator.textContent()`, then `.fill(text)` |
-| `swipe: { direction: UP }`, `scroll` | `screen.swipe({ direction: 'down' })`; Maestro names the finger's direction, e2e the content's |
+| `swipe: { direction: UP }`, `scroll` | `screen.swipe({ direction: 'down' })`. Maestro uses finger direction, and e2e uses content direction |
 | `swipe: { start, end }`, `scrollUntilVisible` | `screen.swipe({ from, to })` in points on iOS, [density-independent pixels (dp)](/reference/mobile#coordinates) by default on Android, or percentages, `screen.scrollUntilVisible(locator, { direction })` |
 
 </Accordion>
@@ -180,7 +180,7 @@ on purpose.
 | The grant-all default, names such as `bluetooth` and `storage` | `app.permissions: 'all'`, which on Android grants every runtime permission the app declares, or accept the prompt with `context.alert('accept')` |
 | `pressKey: tab` | Tap the next field |
 | `addMedia` | On an iOS simulator, `xcrun simctl addmedia` before the app launches; Android is unchecked. See "Photos for a picker test" under [Control the device](/mobile#control-the-device) |
-| `scrollUntilVisible: { centerElement, visibilityPercentage }` | No exact match. After it resolves, read `boundingBox()`, then `screen.swipe({ direction, momentum: 'slow' })` if the node is off center |
+| `scrollUntilVisible: { centerElement, visibilityPercentage }` | No exact match. On a device, `scrollUntilVisible` stops at the first visible match and drags it toward the middle of its container only when an edge cuts it off ([Mobile scrolling](/reference/mobile#scrolling)) |
 | Device logs and crash reports beside a failure | `adb logcat` or `xcrun simctl spawn <udid> log stream`, collected in a fixture |
 | `maestro hierarchy` as a terminal command | A one-line test that calls `screen.debug()` |
 | `--device-locale` | `context.setLocale('de-DE')` before the app launches, see [Run the app in another language](/mobile#run-the-app-in-another-language) |
