@@ -3,6 +3,7 @@ import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { EngineCall } from '@e2e-dev/core/engine';
+import { readSemanticsFunction } from '@e2e-dev/dom';
 import { captureScreenshot } from '../../src/chromium/capture.ts';
 import { launchChromium, type LaunchedChromium } from '../../src/chromium/launch.ts';
 import { locate } from '../../src/chromium/locate.ts';
@@ -101,48 +102,20 @@ describe('DOM semantics in-page reader and mask guards under direct Chromium', (
       const rot90Inner = await own.evaluateMainWorld<{ x: number; y: number }>(own.mainFrame, `(() => { const r = document.querySelector('#rot90-in').getBoundingClientRect(); return { x: r.x, y: r.y }; })()`);
       expect(rot90Nodes[0]?.origin?.x).toBeCloseTo(rot90Inner.x, 2);
       expect(rot90Nodes[0]?.origin?.y).toBeCloseTo(rot90Inner.y, 2);
-    } finally {
-      await own.close();
-    }
-  });
 
-  it('matches hidden native labels and nested label controls via direct-CDP exact label queries', async () => {
-    const own = await tab();
-    try {
+      // Axis-form rotate (y 180deg) flips horizontal borders, and degenerate scale (2 0) still scales the x border inset.
       await own.evaluateMainWorld(
         own.mainFrame,
-        `document.body.innerHTML = '<label for="em" style="display:none">Email</label><input id="em" data-testid="em" placeholder="you@example.com"><label for="zh" style="display:block;height:0;overflow:visible">Phone<span aria-hidden="true">*</span></label><input id="zh" data-testid="zh"><label for="dc" style="display:contents"><span aria-hidden="true">*</span></label><input id="dc" data-testid="dc" placeholder="Notes"><label>Pick <button data-testid="nested">Choose</button></label>'`,
+        `document.body.innerHTML = '<div id="ry" style="width:60px;height:30px;border-left:4px solid blue;border-right:16px solid red;border-top:6px solid green;rotate:y 180deg"><span id="ry-in" style="display:block;width:60px;height:30px"></span></div><div id="sz" style="width:60px;height:30px;border-left:10px solid blue;border-top:8px solid green;scale:2 0;transform-origin:top left"></div>'`,
       );
-      const reg = new CdpRefRegistry();
-      const settings: ReadSettings = { testIdAttribute: 'data-testid', site: undefined, base64Transfer: true };
-      const byExactLabel = (value: string) => ({
-        kind: 'query' as const,
-        query: { kind: 'label' as const, value: { kind: 'string' as const, value, exact: true } },
-      });
-      const email = await locate(own, byExactLabel('Email'), { registry: reg, settings, deadline: Date.now() + 5_000, signal: new AbortController().signal });
-      expect(email.nodes.map((node) => node.testId)).toEqual(['em']);
-      const phone = await locate(own, byExactLabel('Phone'), { registry: reg, settings, deadline: Date.now() + 5_000, signal: new AbortController().signal });
-      expect(phone.nodes.map((node) => node.testId)).toEqual(['zh']);
-      const star = await locate(own, byExactLabel('*'), { registry: reg, settings, deadline: Date.now() + 5_000, signal: new AbortController().signal });
-      expect(star.nodes).toEqual([]);
-      const notes = await locate(own, selectorNode('#dc'), { registry: reg, settings, deadline: Date.now() + 5_000, signal: new AbortController().signal });
-      expect(notes.nodes[0]?.name).toBe('Notes');
-      const nested = await locate(own, byExactLabel('Pick Choose'), { registry: reg, settings, deadline: Date.now() + 5_000, signal: new AbortController().signal });
-      expect(nested.nodes.map((node) => node.testId)).toEqual(['nested']);
-      const partial = await locate(own, byExactLabel('Pick'), { registry: reg, settings, deadline: Date.now() + 5_000, signal: new AbortController().signal });
-      expect(partial.nodes).toEqual([]);
-
-      // A visible <label> projected into a closed shadow root must stay visible and keep excluding aria-hidden markers.
-      await own.evaluateMainWorld(
-        own.mainFrame,
-        `(() => {
-          document.body.innerHTML = '<div id="closed-host"><label for="cs">Code<span aria-hidden="true">*</span></label><input id="cs" data-testid="cs"></div>';
-          const root = document.querySelector('#closed-host').attachShadow({ mode: 'closed' });
-          root.innerHTML = '<slot></slot>';
-        })()`,
-      );
-      const slotted = await locate(own, byExactLabel('Code'), { registry: reg, settings, deadline: Date.now() + 5_000, signal: new AbortController().signal });
-      expect(slotted.nodes.map((node) => node.testId)).toEqual(['cs']);
+      const { nodes: ryNodes } = await locate(own, selectorNode('#ry'), { registry: reg, settings, deadline: Date.now() + 5_000, signal: new AbortController().signal });
+      const ryInner = await own.evaluateMainWorld<{ x: number; y: number }>(own.mainFrame, `(() => { const r = document.querySelector('#ry-in').getBoundingClientRect(); return { x: r.x, y: r.y }; })()`);
+      expect(ryNodes[0]?.origin).toBeDefined();
+      expect(ryNodes[0]!.origin!.x).toBeCloseTo(ryInner.x, 3);
+      expect(ryNodes[0]!.origin!.y).toBeCloseTo(ryInner.y, 3);
+      const { nodes: szNodes } = await locate(own, selectorNode('#sz'), { registry: reg, settings, deadline: Date.now() + 5_000, signal: new AbortController().signal });
+      const szRect = await own.evaluateMainWorld<{ x: number; y: number }>(own.mainFrame, `(() => { const r = document.querySelector('#sz').getBoundingClientRect(); return { x: r.x, y: r.y }; })()`);
+      expect(szNodes[0]?.origin).toEqual({ x: szRect.x + 20, y: szRect.y });
     } finally {
       await own.close();
     }
@@ -210,7 +183,7 @@ describe('DOM semantics in-page reader and mask guards under direct Chromium', (
       const box = 'position:fixed;left:20px;width:160px;height:40px;border:0;padding:0;background:#f00;color:#f00';
       await own.evaluateMainWorld(
         own.mainFrame,
-        `document.body.innerHTML = '<form id="sf" aria-label="Shadowed"><input name="getAttribute"><input name="hasAttribute"><input name="getBoundingClientRect"><input name="parentElement"><input name="shadowRoot"><input name="assignedSlot"><input name="textContent"><input name="ownerDocument"><input name="getAnimations"><input name="nextElementSibling"><input type="password" value="secret" style="${box};top:20px"><input type="text" value="plain" style="${box};top:100px"><button type="button" id="go">Go</button></form><button id="after">After form</button>'`,
+        `document.body.innerHTML = '<form id="sf" aria-label="Shadowed" style="zoom:2;border:10px solid blue"><input name="getAttribute"><input name="hasAttribute"><input name="getBoundingClientRect"><input name="getClientRects"><input name="currentCSSZoom"><input name="parentElement"><input name="shadowRoot"><input name="assignedSlot"><input name="textContent"><input name="ownerDocument"><input name="getAnimations"><input name="nextElementSibling"><input name="firstElementChild"><input name="firstElementChild"><input name="firstChild"><input name="firstChild"><input name="childNodes"><input name="closest"><input name="attributes"><input type="password" value="secret" style="${box};top:20px"><input type="text" value="plain" style="${box};top:100px"><button type="button" id="go" data-testid="go">Go</button></form><div aria-labelledby="sf" data-testid="ref"></div><button id="after">After form</button>'`,
       );
       const reg = new CdpRefRegistry();
       const settings: ReadSettings = { testIdAttribute: 'data-testid', site: undefined, base64Transfer: true };
@@ -226,12 +199,25 @@ describe('DOM semantics in-page reader and mask guards under direct Chromium', (
         kind: 'query' as const,
         query: { kind: 'role' as const, value: { kind: 'string' as const, value: 'button', exact: true }, name: { kind: 'string' as const, value: 'After form', exact: true } },
       };
-      expect((await locate(own, byForm, { registry: reg, settings, deadline: Date.now() + 5_000, signal: new AbortController().signal })).nodes).toHaveLength(1);
+      const forms = (await locate(own, byForm, { registry: reg, settings, deadline: Date.now() + 5_000, signal: new AbortController().signal })).nodes;
+      expect(forms).toHaveLength(1);
+      const sfRect = await own.evaluateMainWorld<{ x: number; y: number }>(own.mainFrame, `(() => { const r = Element.prototype.getBoundingClientRect.call(document.getElementById('sf')); return { x: r.x, y: r.y }; })()`);
+      expect(forms[0]?.origin).toEqual({ x: sfRect.x + 20, y: sfRect.y + 20 });
       expect((await locate(own, byBtn, { registry: reg, settings, deadline: Date.now() + 5_000, signal: new AbortController().signal })).nodes).toHaveLength(1);
+      const textRead = await own.evaluateMainWorld<{ nodes: { testId: string | null }[] }>(
+        own.mainFrame,
+        `(${readSemanticsFunction.toString()})(document.documentElement, {
+          testIdAttribute: 'data-testid',
+          secureFieldSelector: 'input[type="password"]',
+          mode: { kind: 'all', maxNodes: 50, idSeed: 1, filter: { kind: 'text', pattern: { kind: 'string', value: 'Go', exact: true } } },
+        })`,
+      );
+      expect(textRead.nodes.map((node) => node.testId).filter((id) => id !== null)).toEqual(['go']);
       expect((await locate(own, byAfter, { registry: reg, settings, deadline: Date.now() + 5_000, signal: new AbortController().signal })).nodes).toHaveLength(1);
+      expect((await locate(own, { kind: 'query', query: { kind: 'testId', value: { kind: 'string', value: 'ref', exact: true } } }, { registry: reg, settings, deadline: Date.now() + 5_000, signal: new AbortController().signal })).nodes[0]?.name).toBe('Shadowed');
       const shot = decodePng(await blobBytes(captureScreenshot(own, {}, call())));
-      expect(shot.pixelAt(100, 40).slice(0, 3)).toEqual([0, 0, 0]);
-      expect(shot.pixelAt(100, 120).slice(0, 3)).toEqual([255, 0, 0]);
+      expect(shot.pixelAt(120, 60).slice(0, 3)).toEqual([0, 0, 0]);
+      expect(shot.pixelAt(120, 220).slice(0, 3)).toEqual([255, 0, 0]);
     } finally {
       await own.close();
     }

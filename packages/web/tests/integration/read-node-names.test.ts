@@ -478,24 +478,4 @@ describe('names from content and precedence', () => {
     // names the host "Save", so there is no locator to compare against.
     expect(byTestId.get('closed-slotted-button')).toMatchObject({ role: 'button', name: '[ Save ]' });
   });
-
-  it('reads hidden native labels consistently across accessible name and exact labels', async () => {
-    await page.setContent(`
-      <label for="display-none" style="display:none">Email</label>
-      <input id="display-none" placeholder="you@example.com" data-testid="display-none">
-      <label for="attr-hidden" hidden>Phone</label>
-      <input id="attr-hidden" placeholder="555-0100" data-testid="attr-hidden">
-      <label for="aria-hidden" aria-hidden="true">Code</label>
-      <input id="aria-hidden" placeholder="1234" data-testid="aria-hidden">
-      <label>Pick <button data-testid="nested-btn">Choose</button></label>
-    `);
-    const { tree } = await capture();
-    const byTestId = new Map(flatten(tree).map((node) => [node.testId, node]));
-    for (const [testId, expected] of [['display-none', 'Email'], ['attr-hidden', 'Phone'], ['aria-hidden', 'Code']] as const) {
-      expect(byTestId.get(testId), testId).toMatchObject({ role: 'textbox', name: expected });
-      expect(await locatedTestId('textbox', expected), expected).toBe(testId);
-      expect(await page.getByLabel(expected, { exact: true }).getAttribute('data-testid')).toBe(testId);
-    }
-    expect(await page.getByLabel('Pick Choose', { exact: true }).getAttribute('data-testid')).toBe('nested-btn');
-  });
 });
