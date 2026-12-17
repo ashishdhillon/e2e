@@ -97,6 +97,18 @@ it('selects the two requested windows and removes audio and metadata from native
 });
 
 it.each([
+  [119, true, 'hstack=shortest=1,format=yuv444p,pad=iw:ih+1'],
+  [120, true, 'hstack=shortest=1'],
+  [119, false, 'vstack=shortest=1'],
+] as const)('limits padding to odd-height native video (%i rows, native: %s)', async (height, native, stack) => {
+  const metadata = probe(undefined, 200, height);
+  outputs(metadata, metadata, native ? 'silent' : rgb);
+  await preparePair(reference, candidate, 200, native);
+  const args = execute.mock.calls[2]![1];
+  expect(args[args.indexOf('-filter_complex') + 1]).toContain(`[v0][v1]${stack}[pair]`);
+});
+
+it.each([
   ['late start', [40, 80, 120, 160, 200]],
   ['truncated end', [0, 40, 80, 120]],
   ['gap', [0, 121, 160, 200]],
