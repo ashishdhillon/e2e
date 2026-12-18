@@ -266,26 +266,53 @@ describe('locator action options', () => {
         expect.objectContaining({ api: 'locator.tap', label: 'getByLabel("Agree") at (1, 1)', status: 'passed' }),
       ]);
     });
+  });
 
-    it('marks a click at a position with pointer: "mouse", while a tap there and tapAt stay plain taps', async () => {
-      const box = { ...BOX, rect: { x: 10, y: 20, width: 100, height: 40 } };
-      const at: PointerAction[] = [];
-      const { screen } = await screenOver({
-        locate: async (expression) => resolveExpression(expression, [box]),
-        observe: () => snapshot([box]),
-        perform: () => undefined,
-        performAt: (_point, action) => {
-          at.push(action);
-        },
-        timeoutMs: 1_000,
-      });
-
-      await screen.getByLabel('Agree').tap({ position: { x: 1, y: 1 } });
-      await screen.getByLabel('Agree').click({ position: { x: 1, y: 1 } });
-      await screen.tapAt({ x: 5, y: 5 });
-
-      expect(at).toEqual([{ kind: 'tap' }, { kind: 'tap', pointer: 'mouse' }, { kind: 'tap' }]);
+  it('sets pointer: "mouse" on click() and dblclick() forms while tap(), doubleTap(), and tapAt() omit it', async () => {
+    const box = { ...BOX, rect: { x: 10, y: 20, width: 100, height: 40 } };
+    const received: LocatorAction[] = [];
+    const at: PointerAction[] = [];
+    const { screen } = await screenOver({
+      locate: async (expression) => resolveExpression(expression, [box]),
+      observe: () => snapshot([box]),
+      perform: (_ref, action) => {
+        received.push(action);
+      },
+      performAt: (_point, action) => {
+        at.push(action);
+      },
+      timeoutMs: 1_000,
     });
+
+    const locator = screen.getByLabel('Agree');
+    await locator.click();
+    await locator.dblclick();
+    await locator.click({ count: 2 });
+    await locator.click({ count: 3 });
+    await locator.tap();
+    await locator.doubleTap();
+    await locator.tap({ count: 3 });
+
+    expect(received).toEqual([
+      { kind: 'tap', pointer: 'mouse' },
+      { kind: 'doubleTap', pointer: 'mouse' },
+      { kind: 'doubleTap', pointer: 'mouse' },
+      { kind: 'multiTap', count: 3, pointer: 'mouse' },
+      { kind: 'tap' },
+      { kind: 'doubleTap' },
+      { kind: 'multiTap', count: 3 },
+    ]);
+    for (const action of received.slice(4)) {
+      expect(Object.hasOwn(action, 'pointer')).toBe(false);
+    }
+
+    await locator.tap({ position: { x: 1, y: 1 } });
+    await locator.click({ position: { x: 1, y: 1 } });
+    await screen.tapAt({ x: 5, y: 5 });
+
+    expect(at).toEqual([{ kind: 'tap' }, { kind: 'tap', pointer: 'mouse' }, { kind: 'tap' }]);
+    expect(Object.hasOwn(at[0]!, 'pointer')).toBe(false);
+    expect(Object.hasOwn(at[2]!, 'pointer')).toBe(false);
   });
 
   it('longPress sends a duration from 100 through 10000 and none when unset, so the engine default holds', async () => {

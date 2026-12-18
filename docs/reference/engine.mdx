@@ -1219,6 +1219,11 @@ export const LOCATOR_ACTION_KINDS = [
 - `multiTap` is `count` taps in a row: one multi-click for mouse clicks in a
   browser, `count` taps in sequence on a touchscreen, or presses at the
   device's cadence on a device. Two taps are a `doubleTap`.
+- `click()` and `dblclick()` send `pointer: 'mouse'` on `tap`, `doubleTap`, and
+  `multiTap` (and on `tap` in `performAt` for `click({ position })`) to every
+  engine, while `tap()`, `doubleTap()`, and `screen.tapAt()` omit it.
+  Touchscreen-emulating engines dispatch a mouse click when
+  `pointer === 'mouse'`; other engines ignore the field.
 - `scrollTo` scrolls a container to one of its edges, as far as it goes. On a
   node, that is the node when it scrolls along the edge's axis, else its
   nearest ancestor that does; an engine that cannot tell which node scrolls
