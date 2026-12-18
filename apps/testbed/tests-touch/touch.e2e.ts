@@ -37,3 +37,29 @@ test('click stays a mouse click', async ({ screen }) => {
   await expect(screen.getByLabel('Pad state')).toHaveText('tapped at 40,30');
   expect(await screen.evaluate(() => window.heard)).toEqual(['pointerdown:mouse', 'mousedown', 'click:mouse']);
 });
+
+test('swipe scrolls a list at least its distance', async ({ screen }) => {
+  await screen.navigate('/scroll');
+
+  await screen.getByRole('list', 'Pane').swipe({ direction: 'down' });
+
+  // Half of the 200px pane.
+  await expect.poll(async () => Number(await screen.getByRole('status', 'Pane position').textContent())).toBeGreaterThanOrEqual(100);
+  await expect(screen.getByRole('status', 'Scroll position')).toHaveText('0');
+});
+
+test('longPress holds a finger down for its duration', async ({ screen }) => {
+  await screen.navigate('/pointer');
+  await screen.evaluate(() => {
+    window.heard = [];
+    const pad = document.getElementById('pad');
+    let down = 0;
+    pad?.addEventListener('touchstart', () => (down = performance.now()));
+    pad?.addEventListener('touchend', () => window.heard.push(`held ${performance.now() - down >= 590 ? 'long' : 'short'}`));
+    return null;
+  });
+
+  await screen.getByRole('image', 'Pointer pad').longPress({ duration: 600 });
+
+  expect(await screen.evaluate(() => window.heard)).toEqual(['held long']);
+});

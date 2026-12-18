@@ -56,9 +56,9 @@ here.
   Its own config, since it makes the default agent the scripted executor; it
   runs as `test:scroll`, its own CI step, and never inside `test`, whose
   forwarded arguments (`--changed-since`) would not reach it.
-- `e2e.touch.config.ts` + `tests-touch/`: taps under
-  `web({ touchscreen: true })`, which holds for every test of a target, so its
-  own config. It runs as `test:touch`, its own CI step.
+- `e2e.touch.config.ts` + `tests-touch/`: taps, swipes, and long presses
+  under `web({ touchscreen: true })`, which holds for every test of a target,
+  so its own config. It runs as `test:touch`, its own CI step.
 - `e2e.agent.config.ts` + `tests-agent/` — opt-in agentic suite against the
   playground: `agent.act` flows, assisted polling, judgments,
   schema-validated extraction with zod, and the pixel tools on the canvas

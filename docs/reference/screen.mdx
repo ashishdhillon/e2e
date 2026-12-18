@@ -699,11 +699,15 @@ On the web, the swipe moves the pointer to the screen's center, sends one wheel
 event for `distance` of the container, and ignores `duration`. Moving the
 pointer can trigger hover states. Inside an iframe, `distance` uses the
 viewport size, so call [`locator.swipe()`](#swipe) on the pane to scroll by its
-own size.
+own size. With [touchscreen emulation](#tap) on, it sends touch drags instead of
+a wheel event without moving the pointer, following the device rules above
+(inside an iframe on the web, `distance` still uses the viewport size).
 
 Pass `{ from, to, duration? }` to swipe between two viewport points, for
 example to reveal row actions or dismiss a sheet. It runs as a touch swipe on a
-device and a pointer drag elsewhere.
+device and a pointer drag elsewhere. With [touchscreen emulation](#tap) on, it
+sends a touch swipe in a browser, and a path shorter than about 16 px fails with
+`ACTION_FAILED`.
 
 - `from` and `to` take numbers or percentages in the same unit as
   [`tapAt`](#screen-tapat).
@@ -1339,6 +1343,9 @@ dragTo(target: Locator, options?: ActionOptions): Promise<void>;
 ```ts
 await screen.getByText('Design review').dragTo(screen.getByRole('region', 'Done'));
 ```
+
+With [touchscreen emulation](#tap) on, `dragTo` sends touch events and doesn't
+start HTML drag and drop (`draggable="true"`).
 
 | Throws | When |
 | --- | --- |

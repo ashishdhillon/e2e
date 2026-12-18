@@ -554,7 +554,7 @@ export async function performPointSwipe(
   signal?.throwIfAborted();
   await page.mouse.move(point.x, point.y);
   signal?.throwIfAborted();
-  const extent = await page.evaluate(scrollExtent, { direction, at: point, closedRootsKey: CLOSED_SHADOW_ROOTS_KEY });
+  const { extent } = await page.evaluate(scrollExtent, { direction, at: point, closedRootsKey: CLOSED_SHADOW_ROOTS_KEY });
   signal?.throwIfAborted();
   const [deltaX, deltaY] = wheelDelta(direction, Math.max(1, Math.round(extent * distance)));
   await wheelRendered(page, deltaX, deltaY);
@@ -677,18 +677,18 @@ function wheelAim(element: Element): WheelAim {
 
 /**
  * Runs in the page and returns the client size along the swipe axis of the
- * container a wheel event at `at` will scroll. Walks up from the hit element
- * to the nearest overflowing ancestor that scrolls on that axis. Skips
- * containers within 1 px of their end in `direction` so fractional zoomed
- * offsets don't block wheel chaining, unless `overscroll-behavior` stops the
- * chain.
+ * container a wheel event at `at` will scroll, and the part of that
+ * container's box the viewport shows. Walks up from the hit element to the
+ * nearest overflowing ancestor that scrolls on that axis. Skips containers
+ * within 1 px of their end in `direction` so fractional zoomed offsets don't
+ * block wheel chaining, unless `overscroll-behavior` stops the chain.
  *
  * Pierces open and closed shadow roots to find the hit element, and walks
  * across slots and shadow hosts on the way up, matching `scrollTo`. Falls back
- * to the viewport size when nothing scrolls or when the target is inside an
- * iframe.
+ * to the viewport size, with no box, when nothing scrolls or when the target
+ * is inside an iframe.
  */
-export function scrollExtent({ direction, at, closedRootsKey }: { direction: ScrollDirection; at: ViewportPoint; closedRootsKey: string }): number {
+export function scrollExtent({ direction, at, closedRootsKey }: { direction: ScrollDirection; at: ViewportPoint; closedRootsKey: string }): { extent: number; box?: { x: number; y: number; width: number; height: number } } {
   const vertical = direction === 'up' || direction === 'down';
   const axis = vertical ? 'overflowY' : 'overflowX';
   const closedRoots = (globalThis as Record<symbol, unknown>)[Symbol.for(closedRootsKey)] as WeakMap<Element, ShadowRoot> | undefined;
@@ -738,11 +738,16 @@ export function scrollExtent({ direction, at, closedRootsKey }: { direction: Scr
       const offset = Math.abs(vertical ? node.scrollTop : node.scrollLeft);
       const towardEnd = (direction === 'down' || direction === 'right') !== (!vertical && style.direction === 'rtl');
       const room = towardEnd ? scrollSize - clientExtent - offset : offset;
-      if (room > 1 || style[vertical ? 'overscrollBehaviorY' : 'overscrollBehaviorX'] !== 'auto') return clientExtent;
+      if (room > 1 || style[vertical ? 'overscrollBehaviorY' : 'overscrollBehaviorX'] !== 'auto') {
+        const rect = node.getBoundingClientRect();
+        const x = Math.max(0, rect.left);
+        const y = Math.max(0, rect.top);
+        return { extent: clientExtent, box: { x, y, width: Math.min(window.innerWidth, rect.right) - x, height: Math.min(window.innerHeight, rect.bottom) - y } };
+      }
     }
     node = parentOf(node);
   }
-  return vertical ? window.innerHeight : window.innerWidth;
+  return { extent: vertical ? window.innerHeight : window.innerWidth };
 }
 
 function wheelDelta(direction: ScrollDirection, distance: number): [number, number] {

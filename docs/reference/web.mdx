@@ -451,31 +451,42 @@ web({ touchscreen: true }); // default: false
 - Chromium only (including Chromium-based CDP providers). Setting
   `touchscreen: true` with `browser: 'firefox'` or `'webkit'` fails when the
   config loads with `UNSUPPORTED_CAPABILITY`.
-- `tap()`, `doubleTap()`, `tap({ count })`, `screen.tapAt()`,
-  `screen.doubleTapAt()`, and agent or MCP taps send touch input.
+- `tap()`, `doubleTap()`, `check()`, `uncheck()`, `longPress()`, `dragTo()`,
+  `swipe()`, `screen.tapAt()`, `screen.doubleTapAt()`, `screen.swipe()`,
+  file-chooser button taps in `setInputFiles()`, and agent or MCP taps, long
+  presses, drags, and scrolls send touch input.
 - `click()`, `dblclick()`, `hover()`, `secondaryTap()`, and `screen.mouse`
-  stay mouse input, so one test can mix both. `longPress()`, `check()`,
-  `uncheck()`, `dragTo()`, `swipe()`, and `screen.swipe()` send the same mouse
-  and wheel input as without `touchscreen`.
+  stay mouse input, so one test can mix both.
 - Pages match `(pointer: coarse)` and `(hover: none)`. A menu shown only under
   `@media (hover: hover)` stays hidden, even though `hover()` still moves the
   mouse.
 - Touch events include any modifier keys held with `screen.keyboard.down()`.
   Passing `modifiers` on a tap temporarily replaces any other held modifiers for
   that tap and restores them afterward, matching `click({ modifiers })`.
-- Touch taps on an element wait for the element and any containing frame to
-  stop moving on screen, and fail if another element covers the target or its
-  frame. `tap({ position })` still waits for its
+- Touch actions on an element, including `tap()`, `doubleTap()`, `longPress()`,
+  `check()`, `uncheck()`, `dragTo()`, and `swipe()`, wait for the element and
+  any containing frame to stop moving on screen, and fail if another element
+  covers the target or its frame. `tap({ position })` still waits for its
   element to appear and scrolls it into view, but `tap({ position })`,
   `screen.tapAt()`, and `screen.doubleTapAt()` don't wait for movement to stop
   or check for covering elements.
 - Touch taps and `click({ position })` both wait for a navigation they start.
+- For a touch `swipe()` or `screen.swipe({ direction })`, each drag covers at
+  most `0.65` of the element (or of the scroll container under the screen's
+  center, or the viewport if none is there), so larger `distance` values split
+  into equal drags. Each drag takes `duration`, content can coast past
+  `distance`, and a shorter `duration` scrolls further. If the remaining timeout
+  can't fit every drag, the swipe fails before touching the screen.
+- A touch `dragTo()` sends touch events and doesn't trigger HTML drag-and-drop
+  on `draggable="true"` elements.
 
 | Throws | When |
 | --- | --- |
 | `INVALID_CONFIG` | `touchscreen` isn't a boolean, or `touchscreen: true` is set on a persistent context such as `connect.reconnectEndpoint` or a `scope: 'attempt'` provider. |
 | `UNSUPPORTED_CAPABILITY` | `touchscreen: true` with `browser: 'firefox'` or `'webkit'`, when the config loads. |
-| `ACTION_FAILED` | A touch tap cut short by the action's `timeout`. The active touch is cancelled before the action fails. |
+| `ACTION_FAILED` | A touch swipe is shorter than 16 px, lacks visible room, or, for a swipe on an element, starts under another element. A swipe between two points checks distance only. |
+| `ACTION_FAILED` | A touch `dragTo()` whose target is off screen or covered once the source is in view, since `dragTo()` doesn't scroll to the target, or whose source moves before the drag starts. |
+| `ACTION_FAILED` | A tap, long press, drag, or swipe cut short by the action's `timeout`. The active touch is cancelled before the action fails. |
 
 #### `userAgent`
 

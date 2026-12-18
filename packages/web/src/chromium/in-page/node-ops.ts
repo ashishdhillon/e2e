@@ -22,6 +22,12 @@ type ActionableProbe =
     }
   | { readonly ok: false; readonly reason: string; readonly covered?: true; readonly final?: true };
 
+/** A box in viewport CSS pixels. */
+type Rect = { readonly x: number; readonly y: number; readonly width: number; readonly height: number };
+
+/** Result of `swipeArea`: the element's box and the part of it in view, or why a swipe cannot start on it yet. */
+type SwipeArea = { readonly ok: true; readonly box: Rect; readonly shown: Rect } | { readonly ok: false; readonly reason: string; readonly final?: true };
+
 /** Outcome of a combined `fillValue` operation on an editable element. */
 type FillOutcome =
   | { readonly kind: 'set'; readonly result: Readiness }
@@ -121,11 +127,20 @@ export interface NodeOps {
   /**
    * Checks enabled/visible, scrolls into view (only if needed, or to `align`
    * after something covered it), waits for a stable box, re-checks enabled,
-   * clips to the document viewport, and hit-tests in one call.
+   * clips to the document viewport, and hit-tests in one call. With `scrolls`
+   * false it scrolls nothing.
    */
-  probeActionable(enabled: boolean, align?: ScrollAlign): Promise<ActionableProbe>;
+  probeActionable(enabled: boolean, scrolls: boolean, align?: ScrollAlign): Promise<ActionableProbe>;
   /** A wheel needs a hit point but does not press the element. */
   swipeBox(align?: ScrollAlign): ActionableProbe;
+  /**
+   * Where a touch swipe can start: checks the element is shown and not
+   * inert, scrolls it to `align` after something covered the start, waits
+   * for its box to hold still, and answers that box and the part of it its
+   * overflow-clipping ancestors, the frames above, and the viewport leave in
+   * view. It hit-tests nothing: a swipe starts away from the centre.
+   */
+  swipeArea(align?: ScrollAlign): Promise<SwipeArea>;
   /** Runs `setValue`, else `selectContents` + `insertText`, in one call. */
   fillValue(value: string): FillOutcome;
   /** Reads checked state and native-radio refusal for `check`/`uncheck` in one call. */
@@ -1085,11 +1100,11 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       if (active === active.ownerDocument.body || active === active.ownerDocument.documentElement) return false;
       return !(active instanceof HTMLSelectElement || active instanceof HTMLButtonElement || active instanceof HTMLAnchorElement || active instanceof SVGAElement);
     },
-    async probeActionable(enabled, align) {
+    async probeActionable(enabled, scrolls, align) {
       const ready = ops.checkEnabled(enabled);
       if (!ready.ok) return { ok: false, reason: ready.reason };
       if (align !== undefined) ops.scrollIntoView(align);
-      else ops.scrollIntoViewIfNeeded(true);
+      else if (scrolls) ops.scrollIntoViewIfNeeded(true);
       const { box, moving } = await ops.stableBox();
       if (box === null) return { ok: false, reason: 'it has no box on screen (hidden, or empty)' };
       if (moving) return { ok: false, reason: 'it is still moving' };
@@ -1110,6 +1125,35 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       return getComputedStyle(live()).display === 'contents'
         ? { ok: false, reason: 'it has no box on screen to swipe', final: true }
         : { ok: false, reason: 'it has no box on screen to swipe' };
+    },
+    async swipeArea(align) {
+      const ready = ops.checkEnabled(false);
+      if (!ready.ok) return ready;
+      if (align !== undefined) ops.scrollIntoView(align);
+      const { box, moving } = await ops.stableBox();
+      if (box === null) return { ok: false, reason: 'it has no box on screen to swipe' };
+      if (moving) return { ok: false, reason: 'it is still moving' };
+      // The browser's own intersection: unlike the boxes, it knows which ancestors' overflow clips (not an inline
+      // one's), and clips by the frames above. It answers at the next rendered frame, which a hidden document or an
+      // offscreen cross-origin frame may never draw: neither shows the element.
+      const element = live();
+      const shown = element.ownerDocument.visibilityState === 'hidden' ? null : await new Promise<Rect | null>((resolve) => {
+        const clock: { builtins: Pick<Window, 'setTimeout' | 'clearTimeout'> } | undefined = Reflect.get(window, '__pwClock');
+        const native = clock?.builtins ?? window;
+        const observer = new IntersectionObserver(([entry]) => {
+          native.clearTimeout(timer);
+          observer.disconnect();
+          // An element that only touches the edge of the view intersects it with no area: nothing of it shows.
+          const rect = entry?.isIntersecting === true ? entry.intersectionRect : null;
+          resolve(rect !== null && rect.width > 0 && rect.height > 0 ? { x: rect.x, y: rect.y, width: rect.width, height: rect.height } : null);
+        });
+        const timer = native.setTimeout(() => {
+          observer.disconnect();
+          resolve(null);
+        }, 100);
+        observer.observe(element);
+      });
+      return shown === null ? { ok: false, reason: 'it is outside the viewport' } : { ok: true, box, shown };
     },
     fillValue(value) {
       const ready = ops.checkEditable();

@@ -620,6 +620,28 @@ describe('CdpPage regressions on real Chromium', () => {
     }
   });
 
+  it('scales touch swipe pan thresholds by page zoom so zoomed-out short swipes fail instead of tapping', async () => {
+    const own = await tab('/plain', { touchscreen: true });
+    try {
+      const send = own.session.send.bind(own.session) as (method: string, params?: unknown) => Promise<unknown>;
+      own.session.send = ((method: string, params?: unknown) => {
+        if (method === 'Page.getLayoutMetrics') {
+          return send(method, params).then((metrics) => {
+            const typed = metrics as { cssVisualViewport: Record<string, unknown> };
+            return { ...typed, cssVisualViewport: { ...typed.cssVisualViewport, zoom: 0.75 } };
+          });
+        }
+        return send(method, params);
+      }) as typeof own.session.send;
+      // 20 CSS px at zoom 0.75 is 15 window px, below Chromium's 16 window-px pan threshold.
+      await expect(
+        performAtPoint(own, { x: 80, y: 120 }, { kind: 'swipeTo', target: { x: 80, y: 100 } }, call(), true),
+      ).rejects.toMatchObject({ code: 'NOT_ACTIONABLE', message: expect.stringContaining('too short') });
+    } finally {
+      await own.close();
+    }
+  });
+
   it('sends no move for a drag once its call ended while drag interception was set up', async () => {
     const own = await tab('/plain');
     try {

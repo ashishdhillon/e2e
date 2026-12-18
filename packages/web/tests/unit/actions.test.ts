@@ -385,7 +385,7 @@ describe('dispatchPointerAction', () => {
     };
     // Reading the container size passes an argument and returns the viewport size here. The frame wait doesn't pass one.
     const evaluate = async (_fn: unknown, along?: { direction: ScrollDirection }) => {
-      if (along !== undefined) return along.direction === 'up' || along.direction === 'down' ? 600 : 800;
+      if (along !== undefined) return { extent: along.direction === 'up' || along.direction === 'down' ? 600 : 800 };
       calls.push('frame');
     };
     const page = { mouse, evaluate, viewportSize: () => ({ width: 800, height: 600 }) } as unknown as Page;
@@ -450,7 +450,7 @@ describe('dispatchPointerAction', () => {
     const controller = new AbortController();
     (page as unknown as { evaluate: (fn: unknown, arg?: unknown) => Promise<unknown> }).evaluate = async () => {
       controller.abort();
-      return 600;
+      return { extent: 600 };
     };
     await expect(
       dispatchPointerAction(page, { x: 10, y: 20 }, { kind: 'swipe', direction: 'down', distance: 0.5, durationMs: 400 }, controller.signal),
@@ -462,7 +462,7 @@ describe('dispatchPointerAction', () => {
     const { page } = stubPage();
     let render!: () => void;
     (page as unknown as { evaluate: (fn: unknown, arg?: unknown) => Promise<unknown> }).evaluate = (_fn, arg) =>
-      arg === undefined ? new Promise((resolve) => (render = () => resolve(undefined))) : Promise.resolve(600);
+      arg === undefined ? new Promise((resolve) => (render = () => resolve(undefined))) : Promise.resolve({ extent: 600 });
     let done = false;
     const swipe = dispatchPointerAction(page, { x: 10, y: 20 }, { kind: 'swipe', direction: 'down', distance: 0.5, durationMs: 400 }).then(() => (done = true));
     await vi.waitFor(() => expect(render).toBeDefined());
