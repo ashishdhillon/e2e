@@ -1,5 +1,382 @@
 # @e2e-dev/web
 
+## 0.18.0
+
+### Minor Changes
+
+- **Breaking:** `web()` now drives Chromium directly over CDP instead of through Playwright: ([#3184](https://github.com/e2e-inc/e2e/pull/3184))
+  
+  - `surfaceOf(context)` returns `undefined` for Chromium contexts (still returns `PlaywrightLiveSurface` on Firefox and WebKit).
+  - Unnarrowed Chromium locator queries collecting more than 50,000 candidate elements fail without retrying as `ENGINE_FAILURE`.
+  
+  #### Migration
+  
+  ```diff
+  - web() // used surfaceOf(context) for Playwright Page / BrowserContext
+  + web({ browser: 'firefox' }) // or 'webkit' when code needs surfaceOf(context)
+  ```
+  
+  See [surfaceOf](https://e2e.com/docs/reference/web#surfaceof).
+
+- **Breaking:** Pin `screen` and `app` to the first screen (first tab or window) instead of following the active tab or window, and add the `context` and `launch` fixtures for multi-screen and multi-user tests. ([#2689](https://github.com/e2e-inc/e2e/pull/2689))
+  
+  A test that opens a popup or second window and reads it through `screen`, `app.screenshot()`, or `expect(screen).toHaveScreenshot()` still compiles, but now reads the first screen (same for `context.screen` of a context `launch()` opened). Locators on `screen` that find nothing while another screen is active hint toward `context.waitForScreen()` and `context.screens()`.
+  
+  #### Migration
+  
+  ```ts
+  // Before: screen followed the popup
+  test('pays in the popup', async ({ app, screen, browser }) => {
+    await app.open('/cart');
+    await browser.waitForPopup(() => screen.getByRole('button', 'Pay').tap());
+    await screen.getByRole('button', 'Confirm').tap();
+  });
+  
+  // After: each popup or window is its own screen
+  test('pays in the popup', async ({ screen, context }) => {
+    await screen.navigate('/cart');
+    const popup = await context.waitForScreen(() => screen.getByRole('button', 'Pay').tap());
+    await popup.getByRole('button', 'Confirm').tap();
+  });
+  ```
+  
+  - `context.waitForScreen()` does not activate the new screen; call `popup.activate()` before `agent.act()`.
+  - Tests that open a window in `beforeEach` or read a separate desktop dialog window must grab it with `context.screens({ title })`.
+  - Rename any custom fixture called `context` or `launch`. Both names now belong to built-in fixtures.
+  
+  #### Multi-screen, keyboard, and multi-user APIs
+  
+  - **`context` and screens**: `context.screens({ title, url })`, `context.waitForScreen(() => trigger)`, `context.waitForScreen({ title, url })`, and `context.newScreen()` (web). Each screen exposes `title()`, `isClosed()`, `isActive()`, `activate()`, `close()`, plus `url()`, `locator()`, `evaluate()` on web, and `url()`, `locator()`, `evaluate()`, `reload()` on Electron.
+  - **`screen.keyboard`**: `type()` and `press()` target focus on that screen (bringing the window forward on desktop); `screen.keyboard.dismiss()` hides the on-screen keyboard on mobile.
+  - Use the [`launch` fixture](https://e2e.com/docs/reference/context#launch) to add users on the same target or another configured target. Each client has its own `screen`, `agent`, video and recordings. All steps appear in one report.
+  - List saved sessions in the test's `sessions` option to run their setup tests first. Test filter candidates now expose `setupFiles`.
+  - **Web**: `context.waitForResponse()`, `waitForRequest()`, and `waitForDownload()` listen across all tabs.
+  
+  Choose a unique name for each launch, even after closing a client. Names are case-insensitive. The test's own context is `default`. Both `default` and `video` are reserved.
+  
+  ```ts
+  test('approve login', { targets: ['web'] }, async ({ screen, launch }) => {
+    const phone = await launch({ name: 'buyer', target: 'ios' });
+    await screen.navigate('/login');
+    await phone.app.open();
+    await phone.screen.getByRole('button', 'Approve').tap();
+    await expect(screen.getByText('Welcome')).toBeVisible();
+  });
+  ```
+  
+  #### Removed web tab APIs
+  
+  Use `context.screens()`, `context.waitForScreen()`, `context.newScreen()` and `WebScreen` in place of `browser.tabs()`, `browser.waitForPopup()`, `browser.newTab()` and `BrowserTab`.
+  
+  #### For engine authors
+  
+  Declare `screens: { list, focus, close, open? }` and read `EngineCall.screenId` (`FIRST_SCREEN` or an id from `list`). Use `extend()` to add members to `context` and each `screen`. The `launch` fixture reuses the runtime on the same target. `@e2e-dev/web`, `@e2e-dev/electron`, and `@e2e-dev/desktop` now require `@e2e-dev/core` and `e2e` 0.27.0+.
+
+- **Breaking:** Move engine members flat onto `context`, move `locator()`/`frameLocator()` onto `screen`, move `basicAuth` to `app.basicAuth`, and ship engine contract 2. ([#2830](https://github.com/e2e-inc/e2e/pull/2830))
+  
+  Engine methods now live directly on `context` (`context.cookies()`, `context.setLocale()`, `context.waitForDownload()`), with `context.platform` narrowing types across multi-engine configs and `context.metadata` exposing runtime details. The runner and MCP `run_code` no longer inject `browser`, `device`, `electron` or `desktop`. User fixtures defined through `test.extend()` can still use those names.
+  
+  #### Migration for tests and configs
+  
+  ```ts
+  // Before
+  test('exports a report', async ({ app, screen, browser }) => {
+    await app.open('/reports');
+    await browser.locator('#export').tap();
+    await browser.waitForDownload(() => screen.getByRole('button', 'Confirm').tap());
+  });
+  
+  // After
+  test('exports a report', async ({ screen, context }) => {
+    await screen.navigate('/reports');
+    await screen.locator('#export').tap();
+    await context.waitForDownload(() => screen.getByRole('button', 'Confirm').tap());
+  });
+  ```
+  
+  ```ts
+  // Before: @e2e-dev/core launch()
+  await launch(web(), { onNotice: (message) => console.log(message) });
+  
+  // After
+  await launch(web(), {
+    onEvent: (event) => {
+      if (event.type === 'notice') console.log(event.message);
+    },
+  });
+  ```
+  
+  - **`app.basicAuth`**: move `web({ basicAuth })` to `app: { url, basicAuth: { username, password } }` (type `EngineBasicAuth` replaces `WebBasicAuth`; plain passwords must be 6+ chars and are auto-redacted).
+  - **Test-scoped fixtures**: `screen` and `context` are test-scoped on every engine (move mobile `beforeAll`/`afterAll`/worker setup to `beforeEach` or test fixtures keyed on `context.metadata.deviceId`).
+  - **Downloads and sessions**: `waitForDownload()` returns an absolute `path` (unredacted test copy, cleaned on context close); recordings and saved sessions keyed on app identities miss once and must be re-recorded under `--strict-cache`.
+  - **Report steps and errors**: step names move to `context.*` (`context.setLocale`, etc.), an open is `app.open`, and a navigation is `screen.navigate`; `UNSUPPORTED_ARTIFACT` is removed in favor of `UNSUPPORTED_CAPABILITY`.
+  - **Additional capabilities**: the `launch` fixture works on mobile pools, `desktop({ attach: true })` works in test runs, `e2e run --device` sets `E2E_DEVICE`, `mobile()` exposes the agent `navigate` tool, standalone launches and MCP sessions can share an engine definition, `MobileMetadata`/`DesktopMetadata` drop redundant `platform` and type args, and `launch()` infers its types from the engine (`EngineContextOf`, `EngineOverridesOf`).
+  
+  #### Migration for engine authors (engine contract 2)
+  
+  Clean break from contract 1; see [Writing an engine](https://e2e.com/docs/writing-an-engine) and [Engine reference](https://e2e.com/docs/reference/engine):
+  
+  - Move the old `prepare()` allocation hook to `provision()`. Engines that still declare `prepare()` are rejected before allocation.
+  - Call `start()` once per runtime and `runtime.launch({ overrides })` once per isolated context. Close each handle, then the runtime, with `dispose()`. Engines that need shared installation or allocation can implement `provision({ demand })` and return a `limit` or reserved `resources`. This removes `spiVersion`, `capabilities`, `init`, `startAttempt`, `settleAttempt`, `endAttempt`, `finish`, and the out-of-process engine protocol (`connectEngine`, `serveEngine`, transports, `engine-manifest-v1`).
+  - Return device IDs in `reservedResources` from `provision()`. The runner rejects IDs already reserved by the same engine. Use `getReservedResources(signal)` from `start()` each time the runtime needs another device. A launch on another target gets its own runtime and passes `overrides` to `provision()` too. Temporary contention for a runtime slot allows a test retry.
+  - Return plain objects for context, app and screen extensions. Set `domClasses: true` on the handle if locators read DOM class attributes, to enable `expect(locator).toHaveClass()`.
+  - **Handle operations and extensions**: operations live on `EngineSessionHandle` with `EngineCall` last (`keyboard.*`, `screens.*`, `storage.*`, `artifacts.*`); `extend(step, screen)` replaces `fixtures`/`members`; `navigate({ url })` passes raw URLs (use `resolveNavigationUrl` with `EngineApp.base`); binary payloads (`screenshot`, `VideoSegment`, `storage`, `download`) use `Blob`; progress/unawaited errors use `onEvent`.
+
+- **Breaking:** Remove `ToolContext.read()`, `StepExecutorContext.read()`, and the optional `EngineSessionHandle.readStyle()` hook. ([#3007](https://github.com/e2e-inc/e2e/pull/3007))
+  
+  #### Migration
+  
+  Move exact CSS checks into web tests. Read-only tools and executors can still call `observe()` for redacted text, the node tree, or masked screenshots.
+  
+  ```diff
+  - const { style } = await getToolContext(options).read({ id }, { style: ['color'] });
+  - return style.color;
+  + const color = await context.evaluate(() => getComputedStyle(document.querySelector('[role="alert"]')!).color);
+  + expect(color).toBe('rgb(255, 0, 0)');
+  ```
+  
+  Remove `readStyle` from custom engines and drop imports of `ExecutorReadOptions`, `ExecutorReadResult`, `ComputedStyleProperty`, `ComputedStyleValues`, and `validateComputedStyleProperties`. Upgrade browser and Electron engines alongside `@e2e-dev/core`.
+
+- **Breaking:** Move tab navigation from `context` to `screen`. Open the first tab with `app.open()` or `screen.navigate(url)`. On web, read `app.baseUrl` from `WebApp`. ([#2903](https://github.com/e2e-inc/e2e/pull/2903))
+  
+  `app.open()` activates an open first tab without changing its URL. Use `screen.navigate('/')` to go home. `app.open({ restart: true })` replaces all tabs in the same browser context. `app.close()` closes every tab and keeps the browser context. Replace `app.open(path)`, `context.goto(path)`, and `screen.goto(path)` with `screen.navigate(path)`. Move `keyboard`, `mouse`, `url()`, `title()`, `evaluate()`, `waitForURL()`, `reload()`, `back()`, and `forward()` from `context` to `screen`. Check the tab with `expect(screen).toHaveURL()` and `expect(screen).toHaveTitle()`. Check a class with `expect(locator).toHaveClass(expected)`.
+  
+  For browser assertions, let `expect(screen)` infer its return type. The web engine no longer exports `BrowserExpectation`.
+  
+  #### Migration
+  
+  ```diff
+  - test('lists drafts', async ({ context }) => {
+  -   await context.goto('/drafts');
+  + test('lists drafts', async ({ screen }) => {
+  +   await screen.navigate('/drafts');
+    });
+  ```
+  
+  - `screen.navigate(url, { timeout })` and the initial `app.open()` wait for `DOMContentLoaded`. Use locator assertions for readiness. On web, use `screen.navigate(url, { waitUntil: 'load' })` to keep the default wait of the removed `browser.goto()`. Web also supports `'networkidle'`.
+  - Open the app before calling `context.newScreen(url?)`. Call `navigate()` and `back()` on the tab you want. The `screen` fixture stays on the first tab.
+  - Replace `surfaceOf(engine)` with `surfaceOf(context)` to access that client's Playwright page and browser context. Passing a `web()` engine now throws `INVALID_CONFIG`. Custom executors no longer have direct page access through the engine. Use `ctx.actions` inside an executor.
+  - Enable `web({ webMcp: true })` and use `screen.webMcp.listTools()` and `screen.webMcp.callTool()` on the tab that owns the tools.
+  - `FrameScreen` now extends `ScreenQueries`. Use the parent screen for navigation and input. For a screenshot inside a frame, pass a locator to `expect()`. Pass only a selector to `frame.locator()`.
+  - Use `path` in place of the removed `absolutePath` on web downloads from `waitForDownload()` and `waitForDownloads()`.
+  - On web, pass `overrides` to `launch(engine, { overrides })` or the test fixture `launch({ name, overrides })`. `WebLaunchOptions` accepts `viewport`, `locale`, `timezoneId` and local `dedicatedProcess`. Use `prepare(web())` to share a browser across launches.
+  
+  `screen.title()` reads only the selected tab. If the renderer does not answer before the action timeout, the read fails with `ACTION_FAILED`.
+
+- **Breaking:** Remove the `momentum` option from `screen.swipe()`, `locator.swipe()`, and `scrollUntilVisible()`, along with the `Momentum` type. Use `distance` to set what fraction of the container to scroll and `duration` to set each touch drag in milliseconds. Swipes default to `distance: 0.5` and `duration: 400`, and `scrollUntilVisible()` steps default to `distance: 0.65` and `duration: 800`. ([#2178](https://github.com/e2e-inc/e2e/pull/2178))
+  
+  On web and mobile, `screen.swipe()` and `screen.scrollUntilVisible()` now scroll the container under the screen's center instead of the whole viewport. Mobile swipes run as one or more touch drags. Web swipes send one wheel event and ignore `duration`.
+  
+  #### Migration
+  
+  Replace `momentum` with `distance`. On the web, `'fast'` scrolled `1.5` viewports and `'slow'` scrolled `0.75`. Since `distance` caps at `1`, swipe twice on the web to move further than one container. On a device, screen swipes previously ignored `momentum`, and locator swipes scrolled `0.8` of the element for `'fast'` and `0.25` for `'slow'`. Lower `duration` on a device when you want a fling.
+  
+  ```diff
+    // Web
+  - await screen.swipe({ direction: 'down', momentum: 'fast' });
+  + await screen.swipe({ direction: 'down', distance: 1 });
+    // Device
+  - await list.swipe({ direction: 'down', momentum: 'fast' });
+  + await list.swipe({ direction: 'down', distance: 0.8 });
+  - await screen.scrollUntilVisible(row, { momentum: 'none' });
+  + await screen.scrollUntilVisible(row, { distance: 0.5 });
+  ```
+  
+  For engine authors, `SwipeAction` now requires `distance` and `durationMs` instead of `momentum`. See [screen.swipe](https://e2e.com/docs/reference/screen#screen-swipe) and [Locator actions](https://e2e.com/docs/reference/engine#locator-actions).
+
+- **Breaking:** Change `screen.back()`, `screen.forward()`, and the agent's `back` to fail with `ACTION_FAILED` when a `web()` tab has no page in that direction. ([#2964](https://github.com/e2e-inc/e2e/pull/2964))
+  
+  The URL stays the same. Before, these calls resolved without moving, so a test could pass on the wrong page.
+  
+  #### Migration
+  
+  A test that calls `back()` or `forward()` with nowhere to go now fails. Remove the call, or navigate to a page first so there is one to go to.
+  
+  ```diff
+    await screen.navigate('/orders');
+  - await screen.forward();
+  ```
+  
+  See [reload, back, forward](https://e2e.com/docs/reference/web#reload-back-forward).
+
+### Patch Changes
+
+- Add `app.logs` and `app.errors` to read console output and uncaught errors during a test on `@e2e-dev/web`. ([#2113](https://github.com/e2e-inc/e2e/pull/2113))
+  
+  ```ts
+  await screen.navigate('/checkout');
+  const logs = app.logs.watch();
+  
+  await screen.getByRole('button', 'Place order').tap();
+  await expect(screen.getByText('Order placed')).toBeVisible();
+  
+  expect(await app.errors.snapshot()).toEqual([]);
+  expect((await logs.snapshot()).filter((entry) => entry.level === 'error')).toEqual([]);
+  ```
+  
+  A custom engine supports them by setting `logs` and `errors` on its session handle and sending `console` and `pageError` events, which now take `location`, `error`, `traceOnly`, and the `debug` level. Web `console` events that `launch({ onEvent })` receives now carry the location in `location`, not at the end of `text`. They also include `console.debug()` and `console.trace()` messages with the new `debug` level, so a handler that switches over every `level` needs a case for it. When a page throws a value that isn't an `Error`, such as `throw 'Request failed: 500'`, its `pageError` event now has the whole text in `message` and an empty `name`.
+  
+  See [`app.logs`](https://e2e.com/docs/reference/app#logs) and [`app.errors`](https://e2e.com/docs/reference/app#errors).
+
+- Roles and ARIA boolean states are read without case sensitivity, as browsers read them. A template that writes `role="Button"` or `aria-checked="TRUE"` now reports the role and the checked, expanded, pressed, selected, and disabled states, where the tree used to drop them while `getByRole` already matched. A recording made from such a page can miss on replay: record again a test that then fails as `REPLAY_STALE` under `cache.strict`. ([#2878](https://github.com/e2e-inc/e2e/pull/2878))
+
+- Improve observation speed on large pages with non-ASCII text. ([#2978](https://github.com/e2e-inc/e2e/pull/2978))
+
+- Fail an agent's next observation with a dialog nothing answered, as every other step already failed. ([#2991](https://github.com/e2e-inc/e2e/pull/2991))
+
+- Add `{ within }` to `screen.locator(selector, { within })` to scope CSS or XPath queries inside another locator. ([#2334](https://github.com/e2e-inc/e2e/pull/2334))
+  
+  ```ts
+  const price = screen.locator('td.price', { within: row });
+  ```
+  
+  For engine authors: custom locator expressions accept optional `scope` and `customLocator(screen, expression, { within })` scopes engine locators; `@e2e-dev/web` now requires `@e2e-dev/core` and `e2e` 0.27.0+. See [locator](https://e2e.com/docs/reference/web#locator).
+
+- Update `agent.act` to reduce the time spent checking whether a scroll target is in view during Chromium swipes. ([#3296](https://github.com/e2e-inc/e2e/pull/3296))
+
+- Preserve invalid `Date` values, sparse array holes, shared `ArrayBuffer` references, and typed-array view offsets in Chromium `context.storage` snapshots, bump the serialized storage envelope to `version: 2` (while continuing to read `version: 1` snapshots), and keep those snapshots restorable through Playwright contexts. ([#3274](https://github.com/e2e-inc/e2e/pull/3274))
+
+- Fix Chromium screenshot retries across mid-navigation frame resets, make concurrent session disposal wait for teardown without rethrowing prior failures, keep idle video recordings fed during long static stretches, and include the underlying network cause in HTTP(S) CDP connection errors. ([#3276](https://github.com/e2e-inc/e2e/pull/3276))
+
+- Fix `scrollIntoView()` and pointer actions on Chromium settling before newly started CSS entrance animations begin moving. ([#3269](https://github.com/e2e-inc/e2e/pull/3269))
+
+- Improve Chromium `screen.locator()` and `check()` parity with Playwright for raw `role=` accessible names and disabled states, anchored regex and light-DOM text selectors, empty-prefix syntax validation, shorthand quotes, case-insensitive pseudo-classes, fallback ARIA role lists, and forms with an `ownerDocument` control. ([#3273](https://github.com/e2e-inc/e2e/pull/3273))
+
+- Improve engine isolation across navigation and startup: ([#3080](https://github.com/e2e-inc/e2e/pull/3080))
+  
+  - Add `APP_UNREACHABLE` to `ENGINE_ERROR_CODES` so engines classify unreachable targets directly and core attaches its `app.url` / `app.command` recovery hint without parsing browser-specific error text.
+  - Forward engine-specific `screen.navigate(url, options)` options through `EngineNavigateOptions.options` and share one `navigationLabel` rule across HTTP(S) URLs and custom-scheme deep links, so `@e2e-dev/mobile` uses core's `screen.navigate` directly.
+  - Align MCP `open_session` and `e2e explore` startup to call `app.open()` whenever the engine implements `openApp`, treating an unconfigured target as nothing to open yet.
+
+- Fail with `SESSION_INVALID` instead of `INVALID_STATE` when a storage `Blob` to restore holds no storage the engine wrote, a malformed cookie or origin included, and leave the open context as it was. ([#2969](https://github.com/e2e-inc/e2e/pull/2969))
+
+- Extract the internal browser in-page reader into `@e2e-dev/dom` for `@e2e-dev/web` (no public API or behavior change). ([#2686](https://github.com/e2e-inc/e2e/pull/2686))
+
+- Share observation tree projection from `@e2e-dev/dom` across browser engines (no public API or behavior change). ([#2691](https://github.com/e2e-inc/e2e/pull/2691))
+
+- Fix `getByRole()` mixed-state evaluation for explicit role overrides and indeterminate radios, and exclude name-prohibited roles, `aria-placeholder`, and editor placeholders from strict role accessible names. ([#3272](https://github.com/e2e-inc/e2e/pull/3272))
+
+- Align `@e2e-dev/electron` roles, names, and locator behavior with `web()` (re-record any cached Electron agent steps that fail with `REPLAY_STALE`). ([#2719](https://github.com/e2e-inc/e2e/pull/2719))
+  
+  - Align heading/listitem/row/treeitem `level` with Playwright across all browser engines and exclude slotted controls under hidden/`aria-hidden` shadow elements.
+  - `@e2e-dev/electron` now requires `@e2e-dev/core` 0.27.0+ (`resolveExpression` accepts `offTree`).
+
+- Align engine packages with the required `Engine.platform` contract release (each engine already declares `platform`). ([#2589](https://github.com/e2e-inc/e2e/pull/2589))
+
+- Stop reading PNG screenshot headers in engines, letting `@e2e-dev/core` resolve screenshot dimensions and scale from the returned PNG bytes. ([#2955](https://github.com/e2e-inc/e2e/pull/2955))
+
+- Speed up screenshots on large web pages, especially ones with many shadow roots. ([#2981](https://github.com/e2e-inc/e2e/pull/2981))
+
+- Speed up repeated `@e2e-dev/web` observations when an agent reads the same page or frame multiple times. ([#2982](https://github.com/e2e-inc/e2e/pull/2982))
+
+- Fix `file:` app observations reading child frames that navigated away from blank/`srcdoc` or reporting a stale local file location. ([#2746](https://github.com/e2e-inc/e2e/pull/2746))
+
+- Fix `context.clock.pauseAt()` occasionally staying unpaused after a navigation when the browser clock ticked between replay calls, and clear any earlier `setFixedTime()` when pausing. ([#3286](https://github.com/e2e-inc/e2e/pull/3286))
+
+- Fix `screen.back()`, `screen.forward()`, and `screen.reload()` failing intermittently when called right after a navigation. ([#3317](https://github.com/e2e-inc/e2e/pull/3317))
+
+- Add `{ fullPage, clip }` options to `screen.screenshot()` and `expect(screen).toHaveScreenshot()`. ([#2405](https://github.com/e2e-inc/e2e/pull/2405))
+  
+  ```ts
+  await screen.screenshot('checkout', { fullPage: true });
+  await expect(screen).toHaveScreenshot('header.png', { clip: { x: 0, y: 0, width: 800, height: 120 } });
+  ```
+  
+  `clip` works on all PNG screenshot engines; `fullPage` works on `@e2e-dev/web` and `@e2e-dev/electron` (throws `UNSUPPORTED_CAPABILITY` elsewhere). For engine authors: `artifacts.screenshot` receives `{ fullPage, clip }`, `observe` receives `fullPage`, and `ObservationPixels.scroll` reports viewport offset.
+
+- Fix exact `getByLabel` locators with `.filter()` after `first()`, `last()`, or `nth()` dropping the filter when used as a parent scope, `filter({ has })`, or `within`. ([#2334](https://github.com/e2e-inc/e2e/pull/2334))
+
+- Set `web({ dedicatedProcess: true })` to give each test client its own local browser process. By default, clients share the browser and keep separate cookies and storage. ([#3098](https://github.com/e2e-inc/e2e/pull/3098))
+  
+  To give one client its own process, pass `overrides` to the [`launch` fixture](https://e2e.com/docs/reference/context#launch). Switching process isolation keeps existing recordings reusable.
+  
+  ```ts
+  const bob = await launch({ name: 'bob', overrides: { dedicatedProcess: true } });
+  ```
+
+- Name every lease a browser or device provider could not release, and every warmed session mobile could not close (a refused close only when `DeviceProvider.release()` failed too), in the `provision` error when preparation fails part-way. Releasing what a run prepared now stops waiting once its cleanup budget ends, and the error names each lease still pending. ([#2980](https://github.com/e2e-inc/e2e/pull/2980))
+
+- Fix `e2e mcp` recording no test line for actions inside verified iframes by using `screen.frameLocator()`. Inside frames, configured usernames, secret fills, and file uploads leave only a comment because the destination can change on replay. ([#3237](https://github.com/e2e-inc/e2e/pull/3237))
+
+- Bump `playwright-core` to 1.66.0 (Chromium 160, Firefox 162, WebKit 27.2) and `ws` to 8.23.3. `@e2e-dev/smol` boots the matching `mcr.microsoft.com/playwright:v1.66.0-noble` image. ([#3318](https://github.com/e2e-inc/e2e/pull/3318))
+  
+  A cookie set with a `url` now gets the RFC 6265 default path, the URL's directory without its final slash: `https://example.com/api/login` sets path `/api`, not `/api/`. Pass `domain` and `path` to choose another scope.
+
+- Export `ProviderRecordContext`, `ProviderRecording`, `ProviderRecordingResult`, and `ProviderRecordingStopContext` from `@e2e-dev/web` and `@e2e-dev/mobile`, and move platform-specific recording and launch-argument helpers out of `@e2e-dev/core/engine`. ([#2990](https://github.com/e2e-inc/e2e/pull/2990))
+
+- `request` takes more of what `fetch` and Playwright take. `body` accepts a `URLSearchParams`, a `FormData`, a `Blob`, an `ArrayBuffer`, a `DataView`, or a typed array such as a `Buffer`, beside a string. `params` adds query parameters, which a step label never shows. `signal` ends a call when it aborts, with `ACTION_FAILED`. `headers` accepts a `Headers` or an iterable of `[name, value]` pairs such as a `Map`. Non-string values become strings at runtime; TypeScript rejects `null` and `undefined`. `WebResponse` gains `ok` and `statusText` on what `request`, `route.fetch()`, and `context.waitForResponse()` return. They are optional in the type: `request` always sets them, and an `@e2e-dev/web` older than this release sets neither. ([#2695](https://github.com/e2e-inc/e2e/pull/2695))
+  
+  In `e2e mcp`, `run_code` has `request` in scope and its calls join the `test_lines` draft. A drafted line now writes an argument it cannot spell, such as a `FormData` or a `Buffer` passed to any fixture, as an expression that throws when the test runs. Before, it wrote `undefined`, and the line ran without the argument. A cancelled `run_code` call now also ends a call its code made before the first `await`. A failed `run_code` call now says a line that failed may have acted before it failed, as a `request` that timed out may have. Before, it said the app was where the passing lines left it. A header entry keeps its name when only the value should follow a configured username.
+  
+  A `Secret` handle passed as the whole `headers` now fails with `POLICY_DENIED`. Before, its name and purpose were sent as headers.
+
+- Web records the dimensions passed to a successful `context.setViewport()` call even if the caller changes the size object while the resize is pending. It also records the configured device scale factor. Step reports omit invalid viewport metadata and discard extra fields supplied by an engine. ([#2891](https://github.com/e2e-inc/e2e/pull/2891))
+
+- Fix agent replay across browser profiles. The effective browser and viewport now distinguish recordings, as do locale and timezone on web. Previously cached steps for custom profiles may need recording again. ([#3098](https://github.com/e2e-inc/e2e/pull/3098))
+
+- Fix `getByRole` with `checked` or `pressed` matching a mixed control, such as an indeterminate checkbox or `aria-pressed="mixed"`, inside a closed shadow root or in an Electron app. A mixed control now matches neither `true` nor `false`, as in Playwright. ([#3184](https://github.com/e2e-inc/e2e/pull/3184))
+  
+  In Chromium and Electron, `getByRole` now finds options in a closed `<select>` and zero-size elements that remain in the accessibility tree. Text reads on hidden elements now use `textContent`.
+  
+  Engine authors can use `resolveExpression` with `mixed` to identify mixed controls and `roleHidden` to supply a full accessibility-tree hidden predicate for role queries while keeping `offTree` additive. See [resolveExpression](https://e2e.com/docs/reference/engine#resolveexpression).
+
+- Add `screen.logs` and `screen.errors` to read console entries and uncaught errors for a single tab or window. ([#2897](https://github.com/e2e-inc/e2e/pull/2897))
+  
+  ```ts
+  const popup = await context.waitForScreen(() => screen.getByRole('link', 'Receipt').tap());
+  await expect(popup.getByText('Paid')).toBeVisible();
+  expect(await popup.errors.snapshot()).toEqual([]);
+  ```
+  
+  See [screen.logs and screen.errors](https://e2e.com/docs/reference/context#screen-logs-and-screen-errors).
+
+- Add `scale: 'css' | 'device'` to `toHaveScreenshot` and `expect.toHaveScreenshot` in `e2e.config.ts` to capture native device pixels without downscaling. ([#3202](https://github.com/e2e-inc/e2e/pull/3202))
+  
+  ```ts
+  await expect(screen.getByRole('button', 'Pay')).toHaveScreenshot('pay-button.png', {
+    scale: 'device',
+  });
+  ```
+  
+  See [Screenshot options](https://e2e.com/docs/reference/expect#screenshot-options).
+
+- Scroll the matched element into view after `scrollUntilVisible()` finds it, even on the first check. On the web, an element already rendered below the fold scrolls into view without a swipe. On a device, the engine drags a clipped element toward the middle of its scroll container. If the element keeps moving, the search stops trying after at most 10 seconds and still succeeds if the element reads as visible. ([#2178](https://github.com/e2e-inc/e2e/pull/2178))
+  
+  See [screen.scrollUntilVisible](https://e2e.com/docs/reference/screen#screen-scrolluntilvisible).
+
+- Speed up `screen.scrollUntilVisible()` on Chromium by skipping redundant pointer moves on continuation viewport swipes when the pointer already rests at the viewport center with no button held. ([#3342](https://github.com/e2e-inc/e2e/pull/3342))
+
+- `selectOption` for an option the select does not have now fails with "selectOption found no option labeled ..." instead of "did not become actionable in time", so a run or an agent no longer reads a visible, enabled select as blocked. ([#2766](https://github.com/e2e-inc/e2e/pull/2766))
+
+- Speed up `e2e doctor` and web run startup when browsers are already installed on Linux or when using headless Chromium on macOS. ([#3236](https://github.com/e2e-inc/e2e/pull/3236))
+
+- Fix Chromium `context.setCookies()` to keep explicit `secure` values on URL-form cookies and reject `sameSite: 'None'` without an effective `secure: true` flag with `INVALID_ARGUMENT`. ([#3282](https://github.com/e2e-inc/e2e/pull/3282))
+
+- Fix Chromium `context.route()` and `screen.route()` CORS preflight handling and configured header forwarding across route-fulfilled redirects. ([#3281](https://github.com/e2e-inc/e2e/pull/3281))
+  
+  Unmatched CORS preflight requests now pass through to the server with their original `Access-Control-Request-Headers` and `Access-Control-Request-Method` headers intact, and configured request headers are kept when a route fulfills with a 3xx redirect.
+
+- Fix `frameLocator` chains reporting a visible box for an element that an outer iframe clips. Every frame around the element now clips its box, so locators and agent observations agree on what is visible. ([#3179](https://github.com/e2e-inc/e2e/pull/3179))
+
+- Normalize whitespace when matching string arguments in `getByPlaceholder` on `web()` targets, matching `getByLabel` and other engines. See [getByPlaceholder](https://e2e.com/docs/reference/screen#getbyplaceholder). ([#2730](https://github.com/e2e-inc/e2e/pull/2730))
+
+- Fix hosted browsers leaking when a `BrowserProvider` lease arrives after its request was cancelled or has an `id` but no usable `cdpEndpoint`: `release()` now gets a signal of its own with a 30 second budget, and the error names a lease it could not release. ([#3173](https://github.com/e2e-inc/e2e/pull/3173))
+  
+  A worker slot whose `acquire()` never answers no longer keeps the other slots' browsers leased after a failed or cancelled run: they are released at once, and `request.signal` now also aborts for the slots still waiting when another slot fails.
+  
+  `acquire()` failing with a `ConfigurationError` such as `INVALID_CONFIG` now keeps that code instead of `ENGINE_FAILURE`.
+
+- Fix `context.waitForResponse` and `context.waitForRequest` timing out earlier than their configured timeout by applying the wait margin twice. ([#3126](https://github.com/e2e-inc/e2e/pull/3126))
+
+- Fix `scrollIntoView` and element screenshot timeout messages printing fractional milliseconds (`Timeout 1622.4099999999999ms exceeded`) instead of whole milliseconds. ([#2906](https://github.com/e2e-inc/e2e/pull/2906))
+
+- Retry `screen.webMcp.listTools()` when the page navigates during a listing. This also applies to the listing before `screen.webMcp.callTool()`. If the step times out, it fails with `ACTION_FAILED`. A call already in progress still fails with `ACTION_FAILED` because the tool may have run. ([#2669](https://github.com/e2e-inc/e2e/pull/2669))
+
+- Fix `filter({ has })` and `or()` mixing a held screen and the active screen when combining `screen.locator()` with another locator. See [context](https://e2e.com/docs/reference/context). ([#2785](https://github.com/e2e-inc/e2e/pull/2785))
+
+- Updated dependencies:
+  - @e2e-dev/dom@0.0.1
+
 ## 0.17.2
 
 ### Patch Changes

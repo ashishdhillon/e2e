@@ -1,5 +1,40 @@
 # @e2e-dev/acp
 
+## 0.1.6
+
+### Patch Changes
+
+- Add per-call `agent.act(..., { tools })` support to `claudeCode()`, `codex()`, `devin()`, `antigravity()`, and `acp()`. ([#2774](https://github.com/e2e-inc/e2e/pull/2774))
+  
+  Requires `e2e` 0.27.0+ for per-call `tools` (0.26.0+ for configured tools).
+
+- Bump `@agentclientprotocol/sdk` to 2.14.0 and `@modelcontextprotocol/server` to 2.5.0. ([#2816](https://github.com/e2e-inc/e2e/pull/2816))
+
+- Fix `claudeCode()` and `codex()` failing with `INVALID_CONFIG` when resolving their adapters under Yarn Plug'n'Play. ([#2717](https://github.com/e2e-inc/e2e/pull/2717))
+
+- Re-run read-only project tools during cached `agent.act` replay instead of skipping them, handing off to the agent (or failing with `REPLAY_MISSING` under `--strict-cache`) when outputs change. ([#2659](https://github.com/e2e-inc/e2e/pull/2659))
+  
+  Also redacts numeric tool outputs matching configured secrets and replays per-call read-only tools in custom/ACP executors. Clear and re-record existing entries (`npx e2e cache clear`) to enable tool replay on them. See [Cached runs](https://e2e.com/docs/tools#cached-runs).
+
+- Add `devin()` and `antigravity()` ACP presets for running agent steps on Devin CLI and Antigravity CLI. ([#2737](https://github.com/e2e-inc/e2e/pull/2737))
+  
+  ```ts
+  import { antigravity, devin } from '@e2e-dev/acp';
+  
+  agents: {
+    devin: { executor: devin({ model: 'swe' }) },
+    agy: { executor: antigravity() },
+  }
+  ```
+  
+  Also redacts `WINDSURF_API_KEY` and `GEMINI_API_KEY`.
+
+- Mask registered secrets as `<secret:name>` in tool descriptions, schema `description`/`title`/`$comment` fields, and `agent.extract` schemas before sending them to models or ACP agents. ([#2699](https://github.com/e2e-inc/e2e/pull/2699))
+  
+  See [Where redaction stops](https://e2e.com/docs/reference/security#where-redaction-stops).
+
+- Set `openWorldHint: true` on `e2e mcp` (`open_session`, `call`, `close_session`) and `@e2e-dev/acp` step tools. ([#2636](https://github.com/e2e-inc/e2e/pull/2636))
+
 ## 0.1.5
 
 ### Patch Changes

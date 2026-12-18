@@ -1,5 +1,17 @@
 # @e2e-dev/decision
 
+## 0.3.5
+
+### Patch Changes
+
+- Speed up screenshot comparison (2.3-4.8x) and shrink native bindings (14-28 MB to 0.8-1.6 MB) by switching to `@swc/anyfiles-image`. ([#2653](https://github.com/e2e-inc/e2e/pull/2653))
+
+- Speed up screenshot resize (~30%) and stop full-page screenshot encoding from blocking the worker event loop (~3 ms vs ~240 ms). ([#2653](https://github.com/e2e-inc/e2e/pull/2653))
+
+- Fix `decisionFilter` skipping tests when a change touches a setup file listed in `sessions` rather than `session`. ([#2689](https://github.com/e2e-inc/e2e/pull/2689))
+
+- Fix `agent.assert(..., { vision: 'only' })` on the decision executor judging the semantic tree when pixels were withheld. It now fails with `POLICY_DENIED`, as the built-in agent does, and no longer sends the page location with the screenshot. ([#3140](https://github.com/e2e-inc/e2e/pull/3140))
+
 ## 0.3.4
 
 ### Patch Changes

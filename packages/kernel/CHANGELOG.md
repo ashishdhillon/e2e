@@ -1,5 +1,11 @@
 # @e2e-dev/integrations
 
+## 0.2.5
+
+### Patch Changes
+
+- Export `ProviderRecordContext`, `ProviderRecording`, `ProviderRecordingResult`, and `ProviderRecordingStopContext` from `@e2e-dev/web` and `@e2e-dev/mobile`, and move platform-specific recording and launch-argument helpers out of `@e2e-dev/core/engine`. ([#2990](https://github.com/e2e-inc/e2e/pull/2990))
+
 ## 0.2.4
 
 ### Patch Changes

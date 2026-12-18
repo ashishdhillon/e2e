@@ -1,5 +1,15 @@
 # @e2e-dev/smol
 
+## 0.1.5
+
+### Patch Changes
+
+- Bump `playwright-core` to 1.66.0 (Chromium 160, Firefox 162, WebKit 27.2) and `ws` to 8.23.3. `@e2e-dev/smol` boots the matching `mcr.microsoft.com/playwright:v1.66.0-noble` image. ([#3318](https://github.com/e2e-inc/e2e/pull/3318))
+  
+  A cookie set with a `url` now gets the RFC 6265 default path, the URL's directory without its final slash: `https://example.com/api/login` sets path `/api`, not `/api/`. Pass `domain` and `path` to choose another scope.
+
+- Reject attempt-scoped browser leases without an `attemptId` before starting a machine. The web engine supplies the ID automatically. ([#2847](https://github.com/e2e-inc/e2e/pull/2847))
+
 ## 0.1.4
 
 ### Patch Changes

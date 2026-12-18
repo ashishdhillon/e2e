@@ -1,5 +1,11 @@
 # @e2e-dev/browser-run
 
+## 0.1.2
+
+### Patch Changes
+
+- Correct the minimum `@e2e-dev/web` version to 0.16.0, the first published version that satisfies the previous range. ([#3239](https://github.com/e2e-inc/e2e/pull/3239))
+
 ## 0.1.1
 
 ### Patch Changes
