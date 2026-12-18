@@ -1138,10 +1138,11 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       // or type mutation is caught before CDP input runs.
       await Promise.resolve();
       await Promise.resolve();
-      const current = live(false);
-      if (current !== initial || !current.isConnected || current.ownerDocument.defaultView === null) {
+      if (!initial.isConnected || initial.ownerDocument.defaultView === null) {
         return { kind: 'lostFocus', reason: 'detached' };
       }
+      const current = live(false);
+      if (current !== initial) return { kind: 'lostFocus', reason: 'detached' };
       const host = editingHost(current);
       if (!holdsFocus(host)) return { kind: 'lostFocus', reason: 'focus' };
       if (requireSecure && !(current instanceof HTMLInputElement && typeOf(current) === 'password')) {

@@ -404,13 +404,9 @@ async function fill(step: Step, value: string, sensitive = false): Promise<void>
       return;
     }
     const token = (nextSensitiveFillToken += 1);
-    const initGuard = await page.addTemporaryIsolatedInitScript(
-      isolatedSensitiveBlockInit(token),
-      Math.max(1, budget.waits.remaining()),
-      budget.call.signal,
-    ).catch(() => {
-      throw notActionable('unable to guard new frames on the page during sensitive fill');
-    });
+    const armAbort = new AbortController();
+    const armSignal = AbortSignal.any([budget.call.signal, armAbort.signal]);
+    let initGuard: { readonly dispose: () => Promise<void>; readonly check: () => void } | undefined;
     const armedFrames = new Set<string>();
     let targetArmed = false;
     let blocked = false;
@@ -419,9 +415,17 @@ async function fill(step: Step, value: string, sensitive = false): Promise<void>
     let primaryError: unknown;
     let cleanupError: unknown;
     try {
+      initGuard = await page.addTemporaryIsolatedInitScript(
+        isolatedSensitiveBlockInit(token),
+        Math.max(1, budget.waits.remaining()),
+        armSignal,
+        SENSITIVE_GUARD_CLEANUP_MS,
+      ).catch(() => {
+        throw notActionable('unable to guard new frames on the page during sensitive fill');
+      });
       const preForeign = foreignFramesToGuard(page, step.frameId);
       for (const frameId of preForeign) armedFrames.add(frameId);
-      await guardForeignFrames(page, preForeign, token, budget.waits, budget.call.signal);
+      await guardForeignFrames(page, preForeign, token, budget.waits, armSignal);
       const outcome = await sendOp(budget, step, 'prepareSensitiveFill', value, step.home.secure === true);
       if (outcome.kind === 'set') {
         if (!outcome.result.ok) throw notActionable(outcome.result.reason);
@@ -435,13 +439,13 @@ async function fill(step: Step, value: string, sensitive = false): Promise<void>
           token,
           outcome.requireSecure,
           Math.max(1, budget.waits.remaining()),
-          budget.call.signal,
+          armSignal,
         );
         if (!targetReady.ok) throw sensitiveFillFailure(targetReady.reason);
         targetArmed = true;
         const postForeign = foreignFramesToGuard(page, step.frameId, armedFrames);
         for (const frameId of postForeign) armedFrames.add(frameId);
-        await guardForeignFrames(page, postForeign, token, budget.waits, budget.call.signal);
+        await guardForeignFrames(page, postForeign, token, budget.waits, armSignal);
         try {
           initGuard.check();
         } catch {
@@ -453,13 +457,16 @@ async function fill(step: Step, value: string, sensitive = false): Promise<void>
       primaryError = cause;
       throw cause;
     } finally {
+      armAbort.abort();
       // Dispose the temporary init script BEFORE snapshotting frames to disarm so
       // no document committed during cleanup can remain permanently armed in block mode.
       let removeError: unknown;
-      try {
-        await initGuard.dispose();
-      } catch (cause) {
-        removeError = cause;
+      if (initGuard !== undefined) {
+        try {
+          await initGuard.dispose();
+        } catch (cause) {
+          removeError = cause;
+        }
       }
       const framesToDisarm = new Set<string>([...armedFrames, ...page.frames().map((frame) => frame.frameId)]);
       const disarmSettled = await Promise.allSettled([...framesToDisarm].map(async (frameId) => {

@@ -520,10 +520,13 @@ const PAGE_READ = `function (options, selectors, base64, enterFrames, textPatter
       }
     }
   }
+  const FOLLOW_LABEL_STOPS = 'a, input, textarea, button, select, [role=link], [role=button], [role=checkbox], [role=switch], [role=radio]';
   const secureLabels = [];
   for (const id of read.ids) {
     const element = registry?.get(id)?.deref();
-    const label = element instanceof Element ? element.closest('label') : null;
+    if (!(element instanceof Element)) continue;
+    if (element.matches(FOLLOW_LABEL_STOPS) || (element instanceof HTMLElement && element.isContentEditable)) continue;
+    const label = element.closest('label');
     if (label instanceof HTMLLabelElement && label.control instanceof HTMLInputElement && label.control.type.toLowerCase() === 'password') {
       secureLabels.push(id);
     }

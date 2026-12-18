@@ -94,6 +94,7 @@ export type SensitiveFillFailureReason = 'focus' | 'type' | 'detached' | 'undeli
 const SENSITIVE_FILL_GUARD_INIT = `(() => {
   if (globalThis.__e2eSensitiveGuard !== undefined) return;
   let token = 0;
+  let maxDisarmedToken = 0;
   let mode = 'idle';
   let blocked = false;
   let delivered = false;
@@ -214,6 +215,7 @@ const SENSITIVE_FILL_GUARD_INIT = `(() => {
 
   globalThis.__e2eSensitiveGuard = {
     armBlock(nextToken) {
+      if (nextToken <= maxDisarmedToken) return;
       clearClosed();
       token = nextToken;
       mode = 'block';
@@ -228,6 +230,7 @@ const SENSITIVE_FILL_GUARD_INIT = `(() => {
       activeEvent = null;
     },
     armTarget(nextToken, el, secure) {
+      if (nextToken <= maxDisarmedToken) return { ok: false, reason: 'focus' };
       clearClosed();
       if (!(el instanceof Element) || !el.isConnected || el.ownerDocument.defaultView === null) return { ok: false, reason: 'detached' };
       const elHost = editingHost(el);
@@ -287,6 +290,7 @@ const SENSITIVE_FILL_GUARD_INIT = `(() => {
       return { ok: true };
     },
     disarm(expectedToken) {
+      if (expectedToken > maxDisarmedToken) maxDisarmedToken = expectedToken;
       if (token !== expectedToken) return { matched: false, blocked: false, delivered: false, reason: undefined };
       const hadTarget = mode === 'target';
       const wasDelivered = delivered;
@@ -1670,6 +1674,7 @@ export class CdpPage {
   ): Promise<{ readonly ok: boolean; readonly reason?: SensitiveFillFailureReason }> {
     const frame = this.live(frameId);
     const objectGroup = newObjectGroup();
+    const armDeadline = Date.now() + Math.max(1, timeoutMs);
     const run = async (): Promise<{ readonly ok: boolean; readonly reason?: SensitiveFillFailureReason }> => {
       try {
         const mainObjectId = await this.resolveRegistryId(frameId, registryId, objectGroup);
@@ -1681,6 +1686,9 @@ export class CdpPage {
           objectGroup,
         });
         if (object.objectId === undefined) return { ok: false, reason: 'detached' };
+        if (signal.aborted || Date.now() >= armDeadline) {
+          throw new EngineError('OPERATION_TIMEOUT', 'sensitive fill target guard timed out before arming', { retryable: false });
+        }
         const answer = await frame.session.send('Runtime.callFunctionOn', {
           objectId: object.objectId,
           functionDeclaration: `function (token, secure) {
@@ -1701,9 +1709,13 @@ export class CdpPage {
 
   /** Arms the isolated-world sensitive-fill blocker on one frame, bounded by `timeoutMs` and `signal`. */
   async armSensitiveBlock(frameId: string, token: number, timeoutMs: number, signal: AbortSignal): Promise<void> {
+    const armDeadline = Date.now() + Math.max(1, timeoutMs);
     const run = async (): Promise<void> => {
       const frame = this.live(frameId);
       const contextId = await this.ensureIsolatedWorld(frameId);
+      if (signal.aborted || Date.now() >= armDeadline) {
+        throw new EngineError('OPERATION_TIMEOUT', 'sensitive fill foreign guard timed out before arming', { retryable: false });
+      }
       await this.evaluateIn<void>(frame, contextId, `function (token) {
         ${SENSITIVE_FILL_GUARD_INIT};
         globalThis.__e2eSensitiveGuard.armBlock(token);
@@ -1739,6 +1751,7 @@ export class CdpPage {
     source: string,
     timeoutMs: number,
     signal: AbortSignal,
+    cleanupTimeoutMs = 2_000,
   ): Promise<{ readonly dispose: () => Promise<void>; readonly check: () => void }> {
     const installed: { readonly session: Session; readonly identifier: string }[] = [];
     const seen = new Set<string>();
@@ -1749,7 +1762,12 @@ export class CdpPage {
       this.hooks.delete(hook);
       const settled = await Promise.allSettled(installed.map(async ({ session, identifier }) => {
         try {
-          await session.send('Page.removeScriptToEvaluateOnNewDocument', { identifier });
+          await this.raceWait(
+            session.send('Page.removeScriptToEvaluateOnNewDocument', { identifier }),
+            Math.max(1, cleanupTimeoutMs),
+            undefined,
+            'sensitive fill document guard cleanup',
+          );
         } catch (cause) {
           if (isDisconnectedError(cause) || !this.sessions.has(session.sessionId)) return;
           throw cause;

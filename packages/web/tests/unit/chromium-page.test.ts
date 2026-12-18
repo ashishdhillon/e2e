@@ -792,13 +792,24 @@ describe('CdpPage regressions on real Chromium', () => {
       ).toEqual(['', '', '', '', '']);
       expect(await own.evaluateMainWorld<string[]>(own.mainFrame, `window.__leakedInput`)).toEqual([]);
 
-      // 2. Password input (direct and via <label>) flipped to text or date (setValue path) after locate/authorization but before performOnNode.
+      // 2. Password input (direct and via <label>) flipped to text or date (setValue path) after locate/authorization, plus a <textarea> nested inside a password <label> and a focus microtask removing the field.
       await own.evaluateMainWorld(own.mainFrame, `(() => {
-        document.body.innerHTML = '<input id="pw-to-text" type="password"><input id="pw-to-date" type="password"><label id="pw-lbl" for="pw-labeled">Password</label><input id="pw-labeled" type="password">';
+        document.body.innerHTML = [
+          '<input id="pw-to-text" type="password">',
+          '<input id="pw-to-date" type="password">',
+          '<label id="pw-lbl" for="pw-labeled">Password<textarea id="ta-in-label"></textarea></label>',
+          '<input id="pw-labeled" type="password">',
+          '<input id="pw-micro-detach" type="password">',
+        ].join('');
+        document.getElementById('pw-micro-detach').addEventListener('focus', (e) => {
+          queueMicrotask(() => e.target.remove());
+        });
       })()`);
       const [pwToText] = await nodesOn(own, { kind: 'custom', type: 'selector', value: '#pw-to-text' });
       const [pwToDate] = await nodesOn(own, { kind: 'custom', type: 'selector', value: '#pw-to-date' });
       const [pwLabel] = await nodesOn(own, { kind: 'custom', type: 'selector', value: '#pw-lbl' });
+      const [taInLabel] = await nodesOn(own, { kind: 'custom', type: 'selector', value: '#ta-in-label' });
+      const [pwMicroDetach] = await nodesOn(own, { kind: 'custom', type: 'selector', value: '#pw-micro-detach' });
       await own.evaluateMainWorld(own.mainFrame, `(() => {
         document.getElementById('pw-to-text').type = 'text';
         document.getElementById('pw-to-date').type = 'date';
@@ -813,6 +824,12 @@ describe('CdpPage regressions on real Chromium', () => {
       await expect(
         performOnNode(own, registry, pwLabel!.ref, { kind: 'fill', value: 'label-secret', sensitive: true }, call()),
       ).rejects.toMatchObject({ code: 'NOT_ACTIONABLE', message: expect.stringContaining('changed type') });
+      await expect(
+        performOnNode(own, registry, pwMicroDetach!.ref, { kind: 'fill', value: 'detach-secret', sensitive: true }, call()),
+      ).rejects.toMatchObject({ code: 'NOT_ACTIONABLE', message: expect.stringContaining('detached') });
+      // A <textarea> inside a password <label> is not retargeted by followLabel() and must still accept a generic secret fill.
+      await performOnNode(own, registry, taInLabel!.ref, { kind: 'fill', value: 'generic-secret', sensitive: true }, call());
+      expect(await own.evaluateMainWorld<string>(own.mainFrame, `document.getElementById('ta-in-label').value`)).toBe('generic-secret');
       expect(
         await own.evaluateMainWorld<string[]>(
           own.mainFrame,
