@@ -172,7 +172,7 @@ export function runCodeTool(options: RunCodeOptions): ToolSet[string] {
       ...runCodeApi(options),
       `Actions, matchers, and navigations wait like a test: on screen each waits timeout ms by default, and a timeout in a line's own options replaces it, so a loop rarely needs a sleep. Without timeout each waits ${String(RUN_CODE_TIMEOUT_MS)} ms, or the config's timeout when that is shorter.`,
       'A line that fails throws the error a test gets, whose code is the runner code (LOCATOR_NOT_FOUND, ASSERTION_FAILED, ...); uncaught, it stops the code and the app stays where it is. Await each line: a failure nothing awaited fails the call.',
-      "Lines that pass, except reads, join test_lines' draft in the order they ran.",
+      "Lines that pass, except reads, join test_lines' draft in the order they ran. A read of a request response's body joins it too.",
       'The result shows <secret:name> where a configured secret value is.',
     ].join(' '),
     inputSchema: z.object({
@@ -267,7 +267,7 @@ async function runCode(options: RunCodeOptions, args: RunCodeArgs, signal: Abort
   const ended: Ended = { value: failure === undefined ? plain(value) : undefined, error: failure === undefined ? undefined : describe(failure.cause, Object.keys(scope)), logs, notes };
   const { outcomes } = recorder;
   if (ended.error !== undefined) options.onFailed?.(ended.error.code ?? 'ERROR');
-  options.record?.(outcomes.flatMap((outcome) => ('error' in outcome || outcome.read ? [] : [outcome.source])));
+  options.record?.(outcomes.flatMap((outcome) => ('error' in outcome || (outcome.read && outcome.kept !== true) ? [] : [outcome.source])));
   let screen: string;
   try {
     screen = options.screen.update(await options.context.observe(), { expectChange: false });

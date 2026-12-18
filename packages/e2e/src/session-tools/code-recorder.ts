@@ -13,7 +13,8 @@ import { isPlainObject } from '@e2e-dev/core/lib/internal/options';
 import { isLogStream } from '@e2e-dev/core/lib/run/log-stream';
 
 /** What became of one line: the value it resolved with, or the error it failed with. */
-export type Outcome = { readonly source: string; readonly read: boolean; readonly value: unknown } | { readonly source: string; readonly error: E2EError };
+/** `kept` marks a read the draft keeps: a response body read is what shows the whole body arrived, since the request line ends at headers. */
+export type Outcome = { readonly source: string; readonly read: boolean; readonly kept?: true; readonly value: unknown } | { readonly source: string; readonly error: E2EError };
 
 /** What ended the code's turn: it settled on its own, or a timeout or a cancel cut it off. */
 type Turn = 'running' | 'settled' | 'cut';
@@ -24,6 +25,8 @@ const CUT_GRACE_MS = 2_000;
 const ALONGSIDE = ' // ran while the line above was still running; a test needs them in one Promise.all';
 const CALLBACK = ' // the function brings none of the variables run_code declared: declare the ones it uses';
 const IDENTIFIER = /^[A-Za-z_$][\w$]*$/;
+/** The readers that consume a response body and answer with plain data. `blob()` and `formData()` answer with an object, which gets a line of its own. */
+const BODY_READS: ReadonlySet<string> = new Set(['json', 'text', 'arrayBuffer', 'bytes']);
 const MAX_DEPTH = 50;
 
 /**
@@ -230,14 +233,15 @@ export class Recorder {
     const copied = text.endsWith('.clone') && receiver instanceof Response && returned instanceof Response;
     const split = text.endsWith('.tee') && receiver instanceof ReadableStream && Array.isArray(returned);
     if (recording && (copied || split)) {
-      return this.resolved(returned, this.slots.length, `${called};`, '', text, args, logRead);
+      return this.resolved(returned, this.slots.length, `${called};`, '', text, args, logRead, false);
     }
     if (!isThenable(returned)) return this.given(returned, called);
+    const bodyRead = receiver instanceof Response && BODY_READS.has(text.slice(text.lastIndexOf('.') + 1));
     // A line's own strings are written by name where a test has one; a step of a chain, such as the query that finds a field, keeps what it was given.
-    return recording ? this.line(spelled(true), returned, text, args, alongside ? ALONGSIDE : '', logRead) : Promise.resolve(returned).then((value) => this.given(value, called));
+    return recording ? this.line(spelled(true), returned, text, args, alongside ? ALONGSIDE : '', logRead, bodyRead) : Promise.resolve(returned).then((value) => this.given(value, called));
   }
 
-  private line(called: string, returned: PromiseLike<unknown>, text: string, args: readonly unknown[], note: string, logRead: boolean): Promise<unknown> {
+  private line(called: string, returned: PromiseLike<unknown>, text: string, args: readonly unknown[], note: string, logRead: boolean, bodyRead: boolean): Promise<unknown> {
     const source = `await ${called};`;
     const slot = this.slots.push(undefined) - 1;
     const line = new Line<unknown>((resolve, reject) => {
@@ -245,7 +249,7 @@ export class Recorder {
         if (value instanceof KeptFailure) {
           this.slots[slot] = { source, error: classifyError(value.cause) };
           resolve(undefined);
-        } else resolve(this.resolved(value, slot, source, note, text, args, logRead));
+        } else resolve(this.resolved(value, slot, source, note, text, args, logRead, bodyRead));
       }, reject);
     });
     const sent: Sent = { line, failed: undefined, settled: Promise.resolve() };
@@ -273,7 +277,7 @@ export class Recorder {
    * chain on a promise: the line that made it declares the name and later
    * lines call it by that.
    */
-  private resolved(value: unknown, slot: number, source: string, alongside: string, text: string, args: readonly unknown[], logRead: boolean): unknown {
+  private resolved(value: unknown, slot: number, source: string, alongside: string, text: string, args: readonly unknown[], logRead: boolean, bodyRead: boolean): unknown {
     let note = alongside;
     // A function the server calls is written as its text, which leaves behind the variables of the code it used. A page script is sent as text and never had them.
     if (this.functions.some((code) => !this.sentAsText.has(code) && source.includes(Function.prototype.toString.call(code)))) note = `${CALLBACK}${note}`;
@@ -284,7 +288,7 @@ export class Recorder {
         (this.reading.has(rootOf(text)) || logRead) &&
         !ANSWERING_ACTIONS.has(text.slice(text.lastIndexOf('.') + 1)) &&
         !args.some((arg) => holdsFunction(arg, 0));
-      this.slots[slot] = { source: read ? source : `${source}${note}`, read, value };
+      this.slots[slot] = { source: read ? source : `${source}${note}`, read, ...(read && bodyRead ? { kept: true as const } : {}), value };
       return value;
     }
     const member = text.slice(text.lastIndexOf('.') + 1);

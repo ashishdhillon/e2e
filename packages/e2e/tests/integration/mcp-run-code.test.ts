@@ -555,13 +555,15 @@ return { status: created.status, ok: created.ok, statusText: created.statusText,
     const username = "credentials.user('admin').username";
     expect(entries.text).toContain(`headers: [['admin', ${username}]], json: { headers: [[${username}, ${username}]] }`);
 
-    // A read of the response by itself shows its value, and stays out of the draft.
+    // A read of the response by itself shows its value.
     const read = await runCode("const found = await request.get('/api/flags');\nawait found.json();");
     expect(read.text).toMatch(/2\. await get\d+\.json\(\); -> \{"betaBoard":false\}\n/);
 
+    // The request line ends at headers, so the draft keeps each body read: without it a broken transfer would pass.
     const drafted = (await call('test_lines')).text;
-    expect(drafted).toContain(`const ${names![1]!} = await request.post('/api/todos', { body: 'from run_code' });`);
-    expect(drafted).not.toMatch(/\.json\(\)/);
+    expect(drafted).toContain(`const ${names![1]!} = await request.post('/api/todos', { body: 'from run_code' });\nconst ${names![2]!} = await request.get(`);
+    expect(drafted).toContain(`await ${names![1]!}.json();\nawait ${names![2]!}.json();`);
+    expect(drafted).toMatch(/const (get\d+) = await request\.get\('\/api\/flags'\);\nawait \1\.json\(\);/);
     // The draft's test body asks for the fixture its lines start from.
     expect(drafted).toMatch(/Each test body is async \(\{ screen, [^}]*\brequest\b[^}]* \}\) =>/);
   });
