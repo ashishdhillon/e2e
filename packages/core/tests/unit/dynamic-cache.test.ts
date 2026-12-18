@@ -21,6 +21,8 @@ describe('mobile cache routes', () => {
     ['View INV-2041', 'View INV-87'],
     ['Order-1024-Edit', 'Order-1025-Edit'],
     ['Project 3f2504e0-4f89-11d3-9a0c-0305e82c3301', 'Project 8374a7a7-a64a-422d-9183-4350756c7f07'],
+    ['Order 12345678-1234-4234-8234-123456789012', 'Order 87654321-4321-4321-8321-210987654321'],
+    ['INV-12345678-1234-4234-8234-123456789012', 'INV-8374a7a7-a64a-422d-9183-4350756c7f07'],
     ['Key omk_7Qx9Lm2Pz4Rt8Wv1', 'Key omk_1Ab2Cd3Ef4Gh5Ij'],
   ])('matches %s and %s in one app', (first, next) => {
     expect(sameRoute(`com.acme.app / ${first}`, `com.acme.app / ${next}`)).toBe(true);
@@ -60,7 +62,7 @@ describe('dynamic screens', () => {
     expect(deltaMismatch(delta, screen(receipt, { role: 'alert', text: 'Card declined' }), start)?.unrecordedAlerts).toHaveLength(1);
   });
 
-  it.each(['#7', 'Invoice INV-42', 'Total €1.200,50', '19,99 £', 'Discount 7.5 %', '¥500'])('skips %s beside a stable heading', (text) => {
+  it.each(['#7', 'Invoice INV-42', 'Total €1.200,50', '19,99 £', 'Discount 7.5 %', '7.5% discount', '100% off', '¥500'])('skips %s beside a stable heading', (text) => {
     expect(describeDelta(screen(), screen({ text }, receipt), true).appeared).toEqual([receipt]);
   });
 
@@ -122,12 +124,14 @@ describe('dynamic screens', () => {
     }
   });
 
-  it.each([false, true])('requires the completion message alongside an import heading (navigation %s)', (moved) => {
+  it.each(['100% complete', '42% imported', '100%'])('requires the import result %s alongside a heading', (text) => {
     const heading = { role: 'heading', name: 'Import' };
-    const complete = { text: '100% complete' };
-    for (const previous of [undefined, [heading, { text: 'Import complete' }]]) {
-      const { appeared } = describeDelta(screen(), screen(heading, complete), moved, previous);
-      expect(deltaMismatch({ endAnchors: appeared }, screen(heading, { text: '20% complete' }), screen())?.missing).toEqual([complete]);
+    const result = { text };
+    for (const moved of [false, true]) {
+      for (const previous of [undefined, [heading, { text: 'Import complete' }]]) {
+        const { appeared } = describeDelta(screen(), screen(heading, result), moved, previous);
+        expect(deltaMismatch({ endAnchors: appeared }, screen(heading, { text: '20% complete' }), screen())?.missing).toEqual([result]);
+      }
     }
   });
 

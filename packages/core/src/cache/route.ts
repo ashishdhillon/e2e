@@ -47,7 +47,8 @@ type Route =
   | { readonly kind: 'opaque'; readonly location: string };
 
 const PARAM = ':id';
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+const TITLE_UUID = new RegExp('\\b' + UUID.source + '\\b', 'gi');
 
 /**
  * A segment shaped like a value the app mints per record: a uuid, a hex or
@@ -59,7 +60,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
  * these.
  */
 const MINTED_SEGMENT: readonly RegExp[] = [
-  UUID,
+  new RegExp('^' + UUID.source + '$', 'i'),
   /^[0-9a-f]{8,}$/i,
   /^\d+$/,
   /^(?=(?:[^\d]*\d){2})(?=.*[A-Za-z])[A-Za-z0-9_-]{12,}$/,
@@ -167,10 +168,11 @@ function opaqueRoute(location: string): string {
   const [app, title] = splitOnce(location, ' / ');
   if (!app || !title || URL.canParse(location)) return location;
   const normalized = title
+    // A numeric first group would otherwise match as the entire order number.
+    .replace(TITLE_UUID, PARAM)
     .replace(/(#|\b(?:order|receipt|invoice|ticket)[ -])\d+\b/gi, `$1${PARAM}`)
     .replace(/\b([A-Z]{2,}-)\d{2,}\b/g, `$1${PARAM}`)
     .replace(/\b[\w-]+\b/g, (word) => {
-      if (UUID.test(word)) return PARAM;
       if (word.includes('-') || /^\d+$/.test(word)) return word;
       return MINTED_SEGMENT.some((pattern) => pattern.test(word)) ? PARAM : word;
     });

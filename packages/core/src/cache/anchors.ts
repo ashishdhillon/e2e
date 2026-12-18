@@ -246,6 +246,7 @@ const VOLATILE_TEXT: readonly RegExp[] = [
 
 /** Dynamic display data. Keep amounts and record numbers exact in alerts. */
 const DISPLAY_DATA = /\p{Sc}\s*\d|\d\s*(?:\p{Sc}|%)|#\d+\b|\b[A-Za-z]+-\d{2,}\b/u;
+const PROGRESS_TEXT = /\b100\s*%(?!\s*\p{L})|\d\s*%\s*(?:completed?|done|progress|processed|imported|uploaded|downloaded|synced|migrated|failed)\b/iu;
 
 /**
  * A count that names what it counts: a pagination range, `12 items`, `3
@@ -294,7 +295,7 @@ function isOutcome(anchor: TraceTargetDescriptor, routeMoved: boolean): boolean 
   return (
     ANNOUNCEMENT_ROLES.has(role) ||
     role === 'progressbar' ||
-    anchorTexts(anchor).some((text) => /\d\s*%\s*\p{L}|\b100\s*%/u.test(text)) ||
+    anchorTexts(anchor).some((text) => PROGRESS_TEXT.test(text)) ||
     anchor.states !== undefined ||
     (INTERACTIVE_ROLES.has(role) && (!routeMoved || anchor.value !== undefined)) ||
     (!routeMoved && hasCount(anchor))
