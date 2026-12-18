@@ -335,7 +335,10 @@ Test lines: 2, 1 failed.
   Add those calls to the test yourself. Any subscription the code creates ends
   when the call returns. An object a call resolves with, such as a new tab or
   a `request` response, gets a `const` line that names it. Reading a response
-  with `json()` or `text()` consumes its body. Call `response.clone()` first if
+  with `json()` or `text()` consumes its body. That read resolves with a value,
+  so it stays out of the draft, and the drafted request line passes once headers
+  arrive. Add the read, or a check of the body, to the test when the whole
+  transfer matters. Call `response.clone()` first if
   you need a second read. The draft saves the clone in its own `const` line
   before the original body is consumed, and the two streams of `body.tee()`
   the same way. Read or cancel an unfinished response
