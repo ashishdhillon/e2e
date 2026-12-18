@@ -124,11 +124,11 @@ export function describeDelta(
 /** Leave room for plain result text even when the destination has a full toolbar. */
 function capped(nodes: readonly AnchorNode[], destination: boolean): TraceTargetDescriptor[] {
   const selected = nodes.slice(0, MAX_TRACE_ANCHORS).map(({ descriptor }) => descriptor);
-  const last = selected.at(-1);
-  if (destination && nodes.length > MAX_TRACE_ANCHORS && last !== undefined && isStructural(last) && !isOutcome(last, true)) {
-    const message = nodes.find(({ leaf, descriptor }) => leaf && !isStructural(descriptor) && !isOutcome(descriptor, true));
-    if (message) selected[selected.length - 1] = message.descriptor;
-  }
+  if (!destination || nodes.length <= MAX_TRACE_ANCHORS) return selected;
+  const message = nodes.find(({ leaf, descriptor }) => leaf && !isStructural(descriptor) && !isOutcome(descriptor, true));
+  if (!message || selected.includes(message.descriptor)) return selected;
+  const slot = selected.findLastIndex((anchor) => isStructural(anchor) && !isOutcome(anchor, true));
+  if (slot !== -1) selected[slot] = message.descriptor;
   return selected;
 }
 
@@ -141,9 +141,20 @@ function capped(nodes: readonly AnchorNode[], destination: boolean): TraceTarget
 function recurringAnchors(fresh: readonly AnchorNode[], previous: readonly TraceTargetDescriptor[], routeMoved: boolean): readonly AnchorNode[] {
   const keys = new Set(previous.map(anchorKey));
   if (!routeMoved && !fresh.some(({ key, descriptor }) => keys.has(key) && ANNOUNCEMENT_ROLES.has(descriptor.role ?? ''))) return fresh;
-  // A reworded result may have no progress marker. Keep the fresh evidence in that case.
+  // A heading alone cannot replace the only message about what happened.
   if (previous.some(isProgress) && !fresh.some(({ descriptor }) => isProgress(descriptor))) return fresh;
-  return fresh.filter(({ key, descriptor }) => keys.has(key) || isOutcome(descriptor, routeMoved));
+  const replacedMessage = previous.some((anchor) => {
+    if (!isMessage(anchor)) return false;
+    const oldKey = anchorKey(anchor);
+    return !fresh.some(({ key }) => key === oldKey);
+  });
+  return fresh.filter(({ key, descriptor }) => keys.has(key) || isOutcome(descriptor, routeMoved) || (replacedMessage && isMessage(descriptor)));
+}
+
+/** Keep plain messages even when neither wording uses a known progress term. */
+function isMessage(anchor: TraceTargetDescriptor): boolean {
+  const role = anchor.role ?? 'text';
+  return (role === 'text' || role === 'paragraph' || role === 'statictext') && anchorTexts(anchor).some((value) => /\S\s+\S/.test(value));
 }
 
 /**
@@ -236,8 +247,8 @@ function deltaSide(
   const all = [...announcements, ...progress, ...structural, ...leaves, ...containers];
   const withCounts = all.filter(({ descriptor }) => isAlert(descriptor) || !isTextVolatile(descriptor));
   const stable = withCounts.filter(({ descriptor }) => isAlert(descriptor) || !hasCount(descriptor) || !countIsData(descriptor) || isProgress(descriptor));
-  // A price can be the only result of a save. A field echo cannot replace it.
-  if (routeMoved || stable.some(({ descriptor }) => ANNOUNCEMENT_ROLES.has(descriptor.role ?? ''))) {
+  // An acknowledgment on the same screen can precede the actual balance update.
+  if (routeMoved) {
     const keep = ({ descriptor }: AnchorNode) => !anchorTexts(descriptor).some((value) => DISPLAY_DATA.test(value)) || isOutcome(descriptor, routeMoved);
     return { all, stable: stable.filter(keep), withCounts: withCounts.filter(keep) };
   }
@@ -326,7 +337,7 @@ function isOutcome(anchor: TraceTargetDescriptor, routeMoved: boolean): boolean 
     isProgress(anchor) ||
     anchor.states !== undefined ||
     (INTERACTIVE_ROLES.has(role) && (!routeMoved || anchor.value !== undefined)) ||
-    (!routeMoved && hasCount(anchor))
+    (!routeMoved && (hasCount(anchor) || anchorTexts(anchor).some((text) => DISPLAY_DATA.test(text))))
   );
 }
 

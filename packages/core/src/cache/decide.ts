@@ -41,15 +41,15 @@ export type TraceReplayDecision =
  * not open with a navigate carries a start precondition: the app must be on
  * the screen where the recording began, or the recorded actions would run
  * against a different screen than they were proven on. The screen is its
- * route (`cache/route.ts`), not its URL: the same origin, path, and query,
- * whatever the ids in them.
+ * web route (`cache/route.ts`) or the exact device location after filling
+ * this run's template values.
  */
 export function decideTraceReplay(entry: TraceEntry, currentPath: string | undefined): TraceReplayDecision {
   const trace = entry.payload;
   if (trace.truncated === true) return { action: 'miss', reason: 'truncated' };
   if (opensWithNavigate(trace)) return { action: 'replay' };
   if (trace.startPath === undefined || currentPath === undefined) return { action: 'miss', reason: 'wrong-context' };
-  return sameRoute(trace.startPath, currentPath) ? { action: 'replay' } : { action: 'miss', reason: 'wrong-context' };
+  return sameRoute(trace.startPath, currentPath, 'start') ? { action: 'replay' } : { action: 'miss', reason: 'wrong-context' };
 }
 
 /**

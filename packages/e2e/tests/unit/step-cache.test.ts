@@ -418,9 +418,9 @@ describe('StepTraceSession', () => {
     expect(other.cacheInfo).not.toHaveProperty('notRecorded');
   });
 
-  it.each(['Step #', 'CheckoutStep', '#CheckoutStep'])('checks mobile stage %s before tapping and before accepting the result', async (prefix) => {
-    const step = `com.acme.app / ${prefix}100`;
-    const other = `com.acme.app / ${prefix}101`;
+  it('refuses to tap Submit on a different mobile order', async () => {
+    const step = 'com.acme.app / Order #100';
+    const other = 'com.acme.app / Order #101';
     const target = { role: 'button', name: 'Submit' };
     const tap = vi.fn(async () => undefined);
     const start = makeSession(entryContext({ actions: [{ name: 'tap', summary: 'tap Submit', target }], startPath: step }), {
@@ -430,10 +430,6 @@ describe('StepTraceSession', () => {
     expect(await start.begin()).toBeUndefined();
     expect(start.cacheInfo).toMatchObject({ mode: 'missed', reason: 'wrong-context' });
     expect(tap).not.toHaveBeenCalled();
-
-    const end = makeSession(entryContext({ endPath: step, endAnchors: [savedAnchor] }), makeHost(['com.acme.app / Home', other], [[], [savedMarker]]));
-    expect(await end.begin()).toBeUndefined();
-    expect(end.replayedPrefix?.stopReason).toBe('end-mismatch');
   });
 
   it('self-finalizes on a minted-id route match, and refuses non-matching end routes even when anchors match', async () => {
@@ -441,10 +437,15 @@ describe('StepTraceSession', () => {
     expect((await minted.begin())?.status).toBe('passed');
     expect(minted.cacheInfo).toMatchObject({ mode: 'self-finalized' });
 
+    const order = entryContext({ endPath: 'com.acme.app / Order #100', endAnchors: [savedAnchor] });
+    const session = makeSession(order, makeHost(['com.acme.app / Home', 'com.acme.app / Order #101'], [[], [savedMarker]]));
+    expect(await session.begin()).toMatchObject({ status: 'passed' });
+
     for (const [endPath, livePath] of [
       ['/projects/95488a620f65', '/customers'],
       ['/products/summer-sneaker', '/products/winter-boot'],
       ['/task?mode=safe', '/task?mode=unsafe'],
+      ['com.acme.app / CheckoutStep100', 'com.acme.app / CheckoutStep101'],
     ] as const) {
       const mismatched = makeSession(entryContext({ endPath, endAnchors: [savedAnchor] }), makeHost(['/pricing', livePath], [[], [savedMarker]]));
       expect(await mismatched.begin(), `${endPath} vs ${livePath}`).toBeUndefined();

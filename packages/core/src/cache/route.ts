@@ -32,7 +32,8 @@
  * route word, and a screen that looks alike on another route (a settings
  * page and a profile page sharing one layout) is exactly where a wrong link
  * lands. A device reports the foreground app and a screen title instead.
- * Only the title can contain a record id.
+ * A destination title can contain a newly minted id. Before acting,
+ * the title must still identify the exact record the step started on.
  */
 
 type Route =
@@ -177,9 +178,9 @@ function opaqueRoute(location: string): string {
 }
 
 /** The route of a location. */
-function routeOf(location: string): Route {
+function routeOf(location: string, phase: 'start' | 'end'): Route {
   const parts = locationParts(location);
-  if (parts === undefined) return { kind: 'opaque', location: opaqueRoute(location) };
+  if (parts === undefined) return { kind: 'opaque', location: phase === 'start' ? location : opaqueRoute(location) };
   const segments = parts.pathname
     .split('/')
     .filter((raw) => raw !== '')
@@ -191,8 +192,8 @@ function routeOf(location: string): Route {
 }
 
 /** Whether two locations name the same screen: one origin, and segments and query that read alike. */
-export function sameRoute(recorded: string, live: string): boolean {
-  return routeIdentity(routeOf(recorded)) === routeIdentity(routeOf(live));
+export function sameRoute(recorded: string, live: string, phase: 'start' | 'end' = 'end'): boolean {
+  return routeIdentity(routeOf(recorded, phase)) === routeIdentity(routeOf(live, phase));
 }
 
 /** A route's parts as one comparable string, a slash inside a segment kept inside it. */
