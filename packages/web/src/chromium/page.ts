@@ -81,6 +81,244 @@ function settleScripts(): Promise<void> | undefined {
   });
 }
 
+/** Reason a sensitive fill was refused before or during CDP text insertion. */
+export type SensitiveFillFailureReason = 'focus' | 'type' | 'detached' | 'undelivered';
+
+/**
+ * Dormant isolated-world sensitive-fill guard installed once per document via
+ * `Page.addScriptToEvaluateOnNewDocument({ worldName: WORLD_NAME, runImmediately: true })`.
+ * Registered before any page script (including inside sandboxed iframes without
+ * `allow-scripts`), with all state kept inside the isolated world and keyed by
+ * per-fill token.
+ */
+const SENSITIVE_FILL_GUARD_INIT = `(() => {
+  if (globalThis.__e2eSensitiveGuard !== undefined) return;
+  let token = 0;
+  let mode = 'idle';
+  let blocked = false;
+  let delivered = false;
+  let reason = undefined;
+  let initial = null;
+  let host = null;
+  let requireSecure = false;
+  let prevValue = undefined;
+  let revalidated = false;
+  let activeEvent = null;
+  let outermostClosedHost = undefined;
+  let closedListeners = [];
+
+  const editingHost = (el) => {
+    let at = el;
+    while (at.parentElement instanceof HTMLElement && at.parentElement.isContentEditable) at = at.parentElement;
+    return at;
+  };
+  const holdsFocus = (el) => {
+    const root = el.getRootNode();
+    return (root instanceof Document || root instanceof ShadowRoot) && root.activeElement === el;
+  };
+  const isInitialTarget = (eventTarget) =>
+    eventTarget !== null
+    && (eventTarget === initial || (host instanceof HTMLElement && host.isContentEditable && eventTarget instanceof Node && host.contains(eventTarget)));
+  const stillSecure = () => !requireSecure || (initial instanceof HTMLInputElement && initial.type === 'password');
+  const restoreValue = () => {
+    if (prevValue === undefined) return;
+    if (initial instanceof HTMLInputElement) {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+      if (setter !== undefined) setter.call(initial, prevValue);
+      else initial.value = prevValue;
+    } else if (initial instanceof HTMLTextAreaElement) {
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set;
+      if (setter !== undefined) setter.call(initial, prevValue);
+      else initial.value = prevValue;
+    }
+  };
+  const failReason = () => {
+    if (initial === null || !initial.isConnected) return 'detached';
+    if (!stillSecure()) return 'type';
+    return 'focus';
+  };
+  const block = (event, why) => {
+    blocked = true;
+    reason ??= why;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  };
+  const clearClosed = () => {
+    for (const entry of closedListeners) {
+      entry.root.removeEventListener('beforeinput', entry.cap, { capture: true });
+      entry.root.removeEventListener('beforeinput', entry.bub, { capture: false });
+      entry.root.removeEventListener('blur', onFocusShift, { capture: true });
+      entry.root.removeEventListener('focusout', onFocusShift, { capture: true });
+      entry.root.removeEventListener('focus', onFocusShift, { capture: true });
+    }
+    closedListeners = [];
+    outermostClosedHost = undefined;
+  };
+  const onFocusShift = (event) => {
+    if (mode !== 'target' || activeEvent === null || activeEvent.eventPhase === 0) return;
+    if (event.type === 'blur' || event.type === 'focusout' || initial === null || !initial.isConnected || !stillSecure() || host === null || !holdsFocus(host)) {
+      block(activeEvent, failReason());
+    }
+  };
+  const onWindowBeforeInputCapture = (event) => {
+    if (mode === 'idle') return;
+    if (mode === 'block') {
+      block(event, 'focus');
+      return;
+    }
+    if (initial === null || host === null || !initial.isConnected || !stillSecure() || !holdsFocus(host)) {
+      block(event, failReason());
+      return;
+    }
+    const actual = event.composedPath()[0] ?? event.target;
+    if (outermostClosedHost !== undefined) {
+      if (actual !== outermostClosedHost) {
+        block(event, 'focus');
+        return;
+      }
+    } else if (!isInitialTarget(actual)) {
+      block(event, 'focus');
+      return;
+    }
+    activeEvent = event;
+    revalidated = false;
+    if (outermostClosedHost === undefined) delivered = true;
+  };
+  const onWindowBeforeInputBubble = (event) => {
+    if (mode !== 'target' || activeEvent !== event) return;
+    activeEvent = null;
+    if (initial === null || host === null || !initial.isConnected || !stillSecure() || !holdsFocus(host)) {
+      block(event, failReason());
+      return;
+    }
+    revalidated = true;
+  };
+  const onWindowInputCapture = (event) => {
+    if (mode !== 'target') return;
+    activeEvent = null;
+    if (!revalidated && (initial === null || host === null || !initial.isConnected || !stillSecure() || !holdsFocus(host))) {
+      restoreValue();
+      blocked = true;
+      reason ??= failReason();
+      event.stopImmediatePropagation();
+      return;
+    }
+    revalidated = true;
+  };
+  window.addEventListener('beforeinput', onWindowBeforeInputCapture, { capture: true });
+  window.addEventListener('beforeinput', onWindowBeforeInputBubble, { capture: false });
+  window.addEventListener('blur', onFocusShift, { capture: true });
+  window.addEventListener('focusout', onFocusShift, { capture: true });
+  window.addEventListener('focus', onFocusShift, { capture: true });
+  window.addEventListener('input', onWindowInputCapture, { capture: true });
+
+  globalThis.__e2eSensitiveGuard = {
+    armBlock(nextToken) {
+      clearClosed();
+      token = nextToken;
+      mode = 'block';
+      blocked = false;
+      delivered = false;
+      reason = undefined;
+      initial = null;
+      host = null;
+      requireSecure = false;
+      prevValue = undefined;
+      revalidated = false;
+      activeEvent = null;
+    },
+    armTarget(nextToken, el, secure) {
+      clearClosed();
+      if (!(el instanceof Element) || !el.isConnected || el.ownerDocument.defaultView === null) return { ok: false, reason: 'detached' };
+      const elHost = editingHost(el);
+      if (!holdsFocus(elHost)) return { ok: false, reason: 'focus' };
+      if (secure && !(el instanceof HTMLInputElement && el.type === 'password')) return { ok: false, reason: 'type' };
+      token = nextToken;
+      mode = 'target';
+      blocked = false;
+      delivered = false;
+      reason = undefined;
+      initial = el;
+      host = elHost;
+      requireSecure = Boolean(secure);
+      prevValue = el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement ? el.value : undefined;
+      revalidated = false;
+      activeEvent = null;
+      const closedHosts = [];
+      for (let at = el; ;) {
+        const root = at.getRootNode();
+        if (!(root instanceof ShadowRoot)) break;
+        if (root.mode === 'closed') closedHosts.push({ root, host: root.host });
+        at = root.host;
+      }
+      outermostClosedHost = closedHosts.at(-1)?.host;
+      closedListeners = closedHosts.map(({ root }, index) => {
+        const expectedHost = index > 0 ? closedHosts[index - 1]?.host : undefined;
+        const cap = (event) => {
+          if (mode !== 'target') return;
+          if (initial === null || host === null || !initial.isConnected || !stillSecure() || !holdsFocus(host)) {
+            block(event, failReason());
+            return;
+          }
+          const actual = event.composedPath()[0] ?? event.target;
+          if (expectedHost !== undefined) {
+            if (actual !== expectedHost) block(event, 'focus');
+            return;
+          }
+          if (!isInitialTarget(actual)) {
+            block(event, 'focus');
+            return;
+          }
+          delivered = true;
+        };
+        const bub = (event) => {
+          if (mode !== 'target' || activeEvent !== event) return;
+          if (initial === null || host === null || !initial.isConnected || !stillSecure() || !holdsFocus(host)) {
+            block(event, failReason());
+          }
+        };
+        root.addEventListener('beforeinput', cap, { capture: true });
+        root.addEventListener('beforeinput', bub, { capture: false });
+        root.addEventListener('blur', onFocusShift, { capture: true });
+        root.addEventListener('focusout', onFocusShift, { capture: true });
+        root.addEventListener('focus', onFocusShift, { capture: true });
+        return { root, cap, bub };
+      });
+      return { ok: true };
+    },
+    disarm(expectedToken) {
+      if (token !== expectedToken) return { matched: false, blocked: false, delivered: false, reason: undefined };
+      const hadTarget = mode === 'target';
+      const wasDelivered = delivered;
+      let wasBlocked = blocked;
+      let why = reason;
+      if (hadTarget && wasDelivered && !revalidated && (initial === null || host === null || !initial.isConnected || !stillSecure() || !holdsFocus(host))) {
+        restoreValue();
+        wasBlocked = true;
+        why ??= failReason();
+      }
+      clearClosed();
+      token = 0;
+      mode = 'idle';
+      blocked = false;
+      delivered = false;
+      reason = undefined;
+      initial = null;
+      host = null;
+      requireSecure = false;
+      prevValue = undefined;
+      revalidated = false;
+      activeEvent = null;
+      return { matched: true, blocked: wasBlocked, delivered: wasDelivered, reason: why };
+    },
+  };
+})()`;
+
+/** Builds the temporary isolated-world new-document script that immediately arms block mode for `token`. */
+export function isolatedSensitiveBlockInit(token: number): string {
+  return `${SENSITIVE_FILL_GUARD_INIT};\nglobalThis.__e2eSensitiveGuard.armBlock(${token});`;
+}
+
 /** The function a cached page function is called through: the function itself is the receiver. */
 const CALL_SELF = 'function (...args) { return this(...args); }';
 
@@ -1406,12 +1644,103 @@ export class CdpPage {
     await Promise.all(this.allSessions().map((session) => session.send('Page.addScriptToEvaluateOnNewDocument', { source }).catch(() => undefined)));
   }
 
+  private fillLock: Promise<void> = Promise.resolve();
+
+  /** Serializes fills on one tab so concurrent plain and sensitive fills cannot contend over focus or sensitive-fill guards. */
+  async withFillLock<T>(signal: AbortSignal, run: () => Promise<T>): Promise<T> {
+    const previous = this.fillLock;
+    let release!: () => void;
+    const next = new Promise<void>((resolve) => { release = resolve; });
+    this.fillLock = previous.then(() => next, () => next);
+    try {
+      await raceAbort(previous, signal, 'waiting for previous fill');
+      return await run();
+    } finally {
+      release();
+    }
+  }
+
+  /** Resolves a registered element into the frame's isolated world and arms the sensitive-fill target guard on it. */
+  async armSensitiveTarget(
+    frameId: string,
+    registryId: string,
+    token: number,
+    requireSecure: boolean,
+    timeoutMs: number,
+    signal: AbortSignal,
+  ): Promise<{ readonly ok: boolean; readonly reason?: SensitiveFillFailureReason }> {
+    const frame = this.live(frameId);
+    const objectGroup = newObjectGroup();
+    const run = async (): Promise<{ readonly ok: boolean; readonly reason?: SensitiveFillFailureReason }> => {
+      try {
+        const mainObjectId = await this.resolveRegistryId(frameId, registryId, objectGroup);
+        const { node } = await frame.session.send('DOM.describeNode', { objectId: mainObjectId });
+        const isolatedContextId = await this.ensureIsolatedWorld(frameId);
+        const { object } = await frame.session.send('DOM.resolveNode', {
+          backendNodeId: node.backendNodeId,
+          executionContextId: isolatedContextId,
+          objectGroup,
+        });
+        if (object.objectId === undefined) return { ok: false, reason: 'detached' };
+        const answer = await frame.session.send('Runtime.callFunctionOn', {
+          objectId: object.objectId,
+          functionDeclaration: `function (token, secure) {
+            ${SENSITIVE_FILL_GUARD_INIT};
+            return globalThis.__e2eSensitiveGuard.armTarget(token, this, secure);
+          }`,
+          arguments: [{ value: token }, { value: requireSecure }],
+          returnByValue: true,
+        });
+        if (answer.exceptionDetails !== undefined) throw new PageScriptError(thrown(answer.exceptionDetails));
+        return answer.result.value as { readonly ok: boolean; readonly reason?: SensitiveFillFailureReason };
+      } finally {
+        this.releaseGroup(frameId, objectGroup);
+      }
+    };
+    return this.raceWait(run(), Math.max(1, timeoutMs), signal, 'sensitive fill target guard');
+  }
+
+  /** Arms the isolated-world sensitive-fill blocker on one frame, bounded by `timeoutMs` and `signal`. */
+  async armSensitiveBlock(frameId: string, token: number, timeoutMs: number, signal: AbortSignal): Promise<void> {
+    const run = async (): Promise<void> => {
+      const frame = this.live(frameId);
+      const contextId = await this.ensureIsolatedWorld(frameId);
+      await this.evaluateIn<void>(frame, contextId, `function (token) {
+        ${SENSITIVE_FILL_GUARD_INIT};
+        globalThis.__e2eSensitiveGuard.armBlock(token);
+      }`, [token]);
+    };
+    await this.raceWait(run(), Math.max(1, timeoutMs), signal, 'sensitive fill foreign guard');
+  }
+
+  /** Disarms the isolated-world sensitive-fill guard on one frame if it holds `token`. */
+  async disarmSensitiveGuard(
+    frameId: string,
+    token: number,
+    timeoutMs: number,
+  ): Promise<{ readonly matched: boolean; readonly blocked: boolean; readonly delivered: boolean; readonly reason?: SensitiveFillFailureReason }> {
+    const frame = this.frameStates.get(frameId);
+    if (frame === undefined || frame.isolatedWorldId === undefined) {
+      return { matched: false, blocked: false, delivered: false };
+    }
+    const run = (): Promise<{ readonly matched: boolean; readonly blocked: boolean; readonly delivered: boolean; readonly reason?: SensitiveFillFailureReason }> =>
+      this.evaluateIn(frame, frame.isolatedWorldId!, `function (token) {
+        const guard = globalThis.__e2eSensitiveGuard;
+        return guard ? guard.disarm(token) : { matched: false, blocked: false, delivered: false };
+      }`, [token]);
+    return this.raceWait(run(), Math.max(1, timeoutMs), undefined, 'sensitive fill guard cleanup');
+  }
+
   /**
-   * Installs a temporary new-document script on every current and future
-   * page/iframe session until `dispose()` removes it. Fails closed if any live
-   * session rejects installation; sessions that already closed are ignored.
+   * Installs a temporary isolated-world new-document script on every current
+   * and future page/iframe session until `dispose()` removes it. Fails closed
+   * if any live session rejects installation or removal.
    */
-  async addTemporaryInitScript(source: string): Promise<{ readonly dispose: () => Promise<void>; readonly check: () => void }> {
+  async addTemporaryIsolatedInitScript(
+    source: string,
+    timeoutMs: number,
+    signal: AbortSignal,
+  ): Promise<{ readonly dispose: () => Promise<void>; readonly check: () => void }> {
     const installed: { readonly session: Session; readonly identifier: string }[] = [];
     const seen = new Set<string>();
     let disposed = false;
@@ -1419,12 +1748,20 @@ export class CdpPage {
     const dispose = async (): Promise<void> => {
       disposed = true;
       this.hooks.delete(hook);
-      await Promise.all(installed.map(({ session, identifier }) =>
-        session.send('Page.removeScriptToEvaluateOnNewDocument', { identifier }).catch(() => undefined)));
+      const settled = await Promise.allSettled(installed.map(async ({ session, identifier }) => {
+        try {
+          await session.send('Page.removeScriptToEvaluateOnNewDocument', { identifier });
+        } catch (cause) {
+          if (isDisconnectedError(cause) || !this.sessions.has(session.sessionId)) return;
+          throw cause;
+        }
+      }));
+      const removalFailure = settled.find((entry): entry is PromiseRejectedResult => entry.status === 'rejected');
+      if (removalFailure !== undefined) throw removalFailure.reason;
     };
     const install = async (session: Session): Promise<void> => {
       try {
-        const { identifier } = await session.send('Page.addScriptToEvaluateOnNewDocument', { source });
+        const { identifier } = await session.send('Page.addScriptToEvaluateOnNewDocument', { source, worldName: WORLD_NAME });
         if (disposed) {
           await session.send('Page.removeScriptToEvaluateOnNewDocument', { identifier }).catch(() => undefined);
           return;
@@ -1448,11 +1785,11 @@ export class CdpPage {
     const existing = this.allSessions();
     for (const session of existing) seen.add(session.sessionId);
     this.hooks.add(hook);
-    try {
-      await Promise.all(existing.map(install));
-    } catch (cause) {
-      await dispose();
-      throw cause;
+    const settled = await this.raceWait(Promise.allSettled(existing.map(install)), Math.max(1, timeoutMs), signal, 'sensitive fill document guard');
+    const installFailure = settled.find((entry): entry is PromiseRejectedResult => entry.status === 'rejected');
+    if (installFailure !== undefined) {
+      await dispose().catch(() => undefined);
+      throw installFailure.reason;
     }
     return {
       dispose,
@@ -1723,7 +2060,10 @@ export class CdpPage {
     const offs = this.listen(session);
     this.sessions.set(session.sessionId, { session, info, offs });
     const { fonts } = await browserInfoFor(this.connection);
-    const readerScripts = READER_INIT_SCRIPTS.map((source) => session.send('Page.addScriptToEvaluateOnNewDocument', { source, runImmediately: true }));
+    const readerScripts = [
+      ...READER_INIT_SCRIPTS.map((source) => session.send('Page.addScriptToEvaluateOnNewDocument', { source, runImmediately: true })),
+      session.send('Page.addScriptToEvaluateOnNewDocument', { source: SENSITIVE_FILL_GUARD_INIT, worldName: WORLD_NAME, runImmediately: true }),
+    ];
     const runImmediately = main && this.runInitScriptsNow;
     const userScripts = this.initScripts.map((source) => session.send('Page.addScriptToEvaluateOnNewDocument', { source, ...(runImmediately ? { runImmediately } : {}) }));
     const tree = session.send('Page.getFrameTree');

@@ -645,7 +645,7 @@ describe('CdpPage regressions on real Chromium', () => {
     }
   });
 
-  it('cleans up the sensitive fill guard when the password input removes itself on input and blocks cross-frame focus redirects', async () => {
+  it('cleans up the sensitive fill guard when the password input removes itself on input and blocks async cross-frame redirects', async () => {
     const own = await tab('/plain');
     try {
       await own.evaluateMainWorld(own.mainFrame, `(() => {
@@ -660,18 +660,21 @@ describe('CdpPage regressions on real Chromium', () => {
       await own.keyboard.type('world', {});
       expect(await own.evaluateMainWorld<string>(own.mainFrame, `document.getElementById('next').value`)).toBe('helloworld');
 
-      // Cross-frame focus hijack: iframe password input shifts focus to parent frame plain input on focus.
-      await own.evaluateMainWorld(own.mainFrame, `(() => {
-        document.getElementById('next').value = '';
-        const child = document.getElementById('child').contentDocument;
-        child.getElementById('pw-frame').addEventListener('focus', () => {
-          document.getElementById('next').focus();
-        });
-      })()`);
+      // Async cross-frame focus hijack right before Input.insertText (after prepareSensitiveFill settled).
+      await own.evaluateMainWorld(own.mainFrame, `document.getElementById('next').value = ''`);
       const [pwFrame] = await nodesOn(own, frameNode('#child', { kind: 'custom', type: 'selector', value: '#pw-frame' }));
-      await expect(
-        performOnNode(own, registry, pwFrame!.ref, { kind: 'fill', value: 'secret-2', sensitive: true }, call()),
-      ).rejects.toMatchObject({ code: 'NOT_ACTIONABLE' });
+      const origInsert = own.keyboard.insertText.bind(own.keyboard);
+      own.keyboard.insertText = (async (text: string) => {
+        await own.evaluateMainWorld(own.mainFrame, `document.getElementById('next').focus()`);
+        return origInsert(text);
+      }) as typeof own.keyboard.insertText;
+      try {
+        await expect(
+          performOnNode(own, registry, pwFrame!.ref, { kind: 'fill', value: 'secret-2', sensitive: true }, call()),
+        ).rejects.toMatchObject({ code: 'NOT_ACTIONABLE' });
+      } finally {
+        own.keyboard.insertText = origInsert;
+      }
       expect(await own.evaluateMainWorld<string>(own.mainFrame, `document.getElementById('next').value`)).toBe('');
     } finally {
       await own.close();
@@ -758,8 +761,9 @@ describe('CdpPage regressions on real Chromium', () => {
   it('blocks sensitive fills across beforeinput callbacks, post-locate type flips, and failed foreign-frame guards', async () => {
     const own = await tab('/plain');
     try {
-      // 1. Target's own beforeinput listener moves focus or flips type (with and without stopPropagation).
+      // 1. Target's own beforeinput listener moves focus or flips type (with and without stopPropagation), and a page input listener must never observe leaked plaintext.
       await own.evaluateMainWorld(own.mainFrame, `(() => {
+        window.__leakedInput = [];
         document.body.innerHTML = [
           '<input id="plain" type="text">',
           '<input id="pw-bi-focus" type="password">',
@@ -772,6 +776,7 @@ describe('CdpPage regressions on real Chromium', () => {
         document.getElementById('pw-bi-focus-stop').addEventListener('beforeinput', (e) => { e.stopPropagation(); plain.focus(); });
         document.getElementById('pw-bi-type').addEventListener('beforeinput', (e) => { e.target.type = 'text'; });
         document.getElementById('pw-bi-type-stop').addEventListener('beforeinput', (e) => { e.stopPropagation(); e.target.type = 'text'; });
+        document.getElementById('pw-bi-type-stop').addEventListener('input', (e) => { window.__leakedInput.push(e.target.value); });
       })()`);
       for (const id of ['#pw-bi-focus', '#pw-bi-focus-stop', '#pw-bi-type', '#pw-bi-type-stop']) {
         const [field] = await nodesOn(own, { kind: 'custom', type: 'selector', value: id });
@@ -785,33 +790,39 @@ describe('CdpPage regressions on real Chromium', () => {
           `['#plain', '#pw-bi-focus', '#pw-bi-focus-stop', '#pw-bi-type', '#pw-bi-type-stop'].map((s) => document.querySelector(s).value)`,
         ),
       ).toEqual(['', '', '', '', '']);
+      expect(await own.evaluateMainWorld<string[]>(own.mainFrame, `window.__leakedInput`)).toEqual([]);
 
-      // 2. Password input flipped to text or date (setValue path) after locate/authorization but before performOnNode.
+      // 2. Password input (direct and via <label>) flipped to text or date (setValue path) after locate/authorization but before performOnNode.
       await own.evaluateMainWorld(own.mainFrame, `(() => {
-        document.body.innerHTML = '<input id="pw-to-text" type="password"><input id="pw-to-date" type="password">';
+        document.body.innerHTML = '<input id="pw-to-text" type="password"><input id="pw-to-date" type="password"><label id="pw-lbl" for="pw-labeled">Password</label><input id="pw-labeled" type="password">';
       })()`);
       const [pwToText] = await nodesOn(own, { kind: 'custom', type: 'selector', value: '#pw-to-text' });
       const [pwToDate] = await nodesOn(own, { kind: 'custom', type: 'selector', value: '#pw-to-date' });
+      const [pwLabel] = await nodesOn(own, { kind: 'custom', type: 'selector', value: '#pw-lbl' });
       await own.evaluateMainWorld(own.mainFrame, `(() => {
         document.getElementById('pw-to-text').type = 'text';
         document.getElementById('pw-to-date').type = 'date';
+        document.getElementById('pw-labeled').type = 'text';
       })()`);
       await expect(
         performOnNode(own, registry, pwToText!.ref, { kind: 'fill', value: 'post-auth-secret', sensitive: true }, call()),
-      ).rejects.toMatchObject({ code: 'NOT_ACTIONABLE' });
+      ).rejects.toMatchObject({ code: 'NOT_ACTIONABLE', message: expect.stringContaining('changed type') });
       await expect(
         performOnNode(own, registry, pwToDate!.ref, { kind: 'fill', value: '2026-01-02', sensitive: true }, call()),
-      ).rejects.toMatchObject({ code: 'NOT_ACTIONABLE' });
+      ).rejects.toMatchObject({ code: 'NOT_ACTIONABLE', message: expect.stringContaining('changed type') });
+      await expect(
+        performOnNode(own, registry, pwLabel!.ref, { kind: 'fill', value: 'label-secret', sensitive: true }, call()),
+      ).rejects.toMatchObject({ code: 'NOT_ACTIONABLE', message: expect.stringContaining('changed type') });
       expect(
         await own.evaluateMainWorld<string[]>(
           own.mainFrame,
-          `['#pw-to-text', '#pw-to-date'].map((s) => document.querySelector(s).value)`,
+          `['#pw-to-text', '#pw-to-date', '#pw-labeled'].map((s) => document.querySelector(s).value)`,
         ),
-      ).toEqual(['', '']);
+      ).toEqual(['', '', '']);
 
-      // 3. Live foreign frame whose guard installation fails refuses dispatch fail-closed (never calls Input.insertText).
+      // 3. Live foreign frame whose guard installation fails refuses dispatch fail-closed and leaves no stranded blocker on surviving frames.
       await own.evaluateMainWorld(own.mainFrame, `(() => {
-        document.body.innerHTML = '<input id="pw-live" type="password"><iframe id="other" srcdoc="<input id=x>"></iframe>';
+        document.body.innerHTML = '<input id="pw-live" type="password"><input id="after-fail" type="text"><iframe id="other" srcdoc="<input id=x>"></iframe>';
       })()`);
       await expect.poll(() => own.frames().filter((frame) => frame.mainWorldId !== undefined).length).toBe(2);
       const foreignFrame = own.frames().find((frame) => frame.frameId !== own.mainFrame)!;
@@ -822,13 +833,11 @@ describe('CdpPage regressions on real Chromium', () => {
         insertTextCalls.push(text);
         return origInsert(text);
       }) as typeof own.keyboard.insertText;
-      const origEval = own.evaluateMainWorld.bind(own);
-      own.evaluateMainWorld = (async (frameId: string, fn: string | ((...args: never[]) => unknown), args?: readonly unknown[], gesture?: boolean) => {
-        if (frameId === foreignFrame.frameId && typeof fn === 'string' && fn.includes('e2e.sensitiveFillGuard') && !fn.includes('guard.cleanup')) {
-          throw new Error('simulated live frame guard failure');
-        }
-        return origEval(frameId, fn, args, gesture);
-      }) as typeof own.evaluateMainWorld;
+      const origArmBlock = own.armSensitiveBlock.bind(own);
+      own.armSensitiveBlock = (async (frameId: string, token: number, timeoutMs: number, signal: AbortSignal) => {
+        if (frameId === foreignFrame.frameId) throw new Error('simulated live frame guard failure');
+        return origArmBlock(frameId, token, timeoutMs, signal);
+      }) as typeof own.armSensitiveBlock;
       try {
         await expect(
           performOnNode(own, registry, pwLive!.ref, { kind: 'fill', value: 'never-sent', sensitive: true }, call()),
@@ -836,8 +845,88 @@ describe('CdpPage regressions on real Chromium', () => {
         expect(insertTextCalls).toEqual([]);
       } finally {
         own.keyboard.insertText = origInsert;
-        own.evaluateMainWorld = origEval;
+        own.armSensitiveBlock = origArmBlock;
       }
+      // Subsequent plain fill must work cleanly (no stranded blocker).
+      const [afterFail] = await nodesOn(own, { kind: 'custom', type: 'selector', value: '#after-fail' });
+      await performOnNode(own, registry, afterFail!.ref, { kind: 'fill', value: 'recovered', sensitive: false }, call());
+      expect(await own.evaluateMainWorld<string>(own.mainFrame, `document.getElementById('after-fail').value`)).toBe('recovered');
+    } finally {
+      await own.close();
+    }
+  });
+
+  it('isolates sensitive fill guards from page capture listeners, main-world tampering, sandboxed/lazy iframes, and concurrent fills', async () => {
+    const own = await tab('/plain');
+    try {
+      const origInsert = own.keyboard.insertText.bind(own.keyboard);
+      // 1. Page-level capture beforeinput listener registered BEFORE fill cannot pre-empt the isolated-world guard or read e.data on a hijack.
+      await own.evaluateMainWorld(own.mainFrame, `(() => {
+        window.__leakedBeforeInput = [];
+        window.__guardSymbolVisible = false;
+        window.addEventListener('beforeinput', (e) => {
+          if (e.target && e.target.id === 'decoy-cap') {
+            window.__leakedBeforeInput.push(e.data);
+            e.stopImmediatePropagation();
+          }
+        }, { capture: true });
+        document.body.innerHTML = [
+          '<input id="pw-cap" type="password">',
+          '<input id="decoy-cap" type="text">',
+          '<input id="plain-conc" type="text">',
+          '<iframe id="sb" sandbox="allow-same-origin" srcdoc="<input id=sb-in type=text>"></iframe>',
+          '<div style="height:4000px"></div>',
+          '<iframe id="lazy" loading="lazy" src="http://127.0.0.1:1/never"></iframe>',
+        ].join('');
+      })()`);
+      await expect.poll(() => own.frames().some((frame) => frame.url === 'about:srcdoc')).toBe(true);
+
+      // 1a. Capture-listener pre-emption + no window[Symbol.for('e2e.sensitiveFillGuard')] exposure.
+      const [pwCap] = await nodesOn(own, { kind: 'custom', type: 'selector', value: '#pw-cap' });
+      own.keyboard.insertText = (async (text: string) => {
+        await own.evaluateMainWorld(own.mainFrame, `(() => {
+          window.__guardSymbolVisible = Reflect.get(window, Symbol.for('e2e.sensitiveFillGuard')) !== undefined;
+          document.getElementById('decoy-cap').focus();
+        })()`);
+        return origInsert(text);
+      }) as typeof own.keyboard.insertText;
+      try {
+        await expect(
+          performOnNode(own, registry, pwCap!.ref, { kind: 'fill', value: 'cap-secret', sensitive: true }, call()),
+        ).rejects.toMatchObject({ code: 'NOT_ACTIONABLE' });
+      } finally {
+        own.keyboard.insertText = origInsert;
+      }
+      expect(await own.evaluateMainWorld<string[]>(own.mainFrame, `window.__leakedBeforeInput`)).toEqual([]);
+      expect(await own.evaluateMainWorld<boolean>(own.mainFrame, `window.__guardSymbolVisible`)).toBe(false);
+      expect(await own.evaluateMainWorld<string>(own.mainFrame, `document.getElementById('decoy-cap').value`)).toBe('');
+
+      // 2. Sandboxed iframe without allow-scripts still gets blocked in the isolated world.
+      own.keyboard.insertText = (async (text: string) => {
+        await own.evaluateMainWorld(own.mainFrame, `document.getElementById('sb').contentDocument.getElementById('sb-in').focus()`);
+        return origInsert(text);
+      }) as typeof own.keyboard.insertText;
+      try {
+        await expect(
+          performOnNode(own, registry, pwCap!.ref, { kind: 'fill', value: 'sb-secret', sensitive: true }, call()),
+        ).rejects.toMatchObject({ code: 'NOT_ACTIONABLE' });
+      } finally {
+        own.keyboard.insertText = origInsert;
+      }
+      expect(
+        await own.evaluateMainWorld<string>(own.mainFrame, `document.getElementById('sb').contentDocument.getElementById('sb-in').value`),
+      ).toBe('');
+
+      // 3. Lazy iframe does not stall sensitive fills, and concurrent sensitive + plain fills serialize cleanly.
+      const [plainConc] = await nodesOn(own, { kind: 'custom', type: 'selector', value: '#plain-conc' });
+      const started = Date.now();
+      await Promise.all([
+        performOnNode(own, registry, pwCap!.ref, { kind: 'fill', value: 'conc-secret', sensitive: true }, call()),
+        performOnNode(own, registry, plainConc!.ref, { kind: 'fill', value: 'plain-val', sensitive: false }, call()),
+      ]);
+      expect(Date.now() - started).toBeLessThan(3_000);
+      expect(await own.evaluateMainWorld<string>(own.mainFrame, `document.getElementById('pw-cap').value`)).toBe('conc-secret');
+      expect(await own.evaluateMainWorld<string>(own.mainFrame, `document.getElementById('plain-conc').value`)).toBe('plain-val');
     } finally {
       await own.close();
     }

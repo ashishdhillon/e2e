@@ -37,7 +37,7 @@ import type { MouseButton } from './cdp/input.ts';
 import { classifyCdpActionError, classifyCdpInputError, isDisconnectedError, isNavigationRaceError, isPreMutationDetached, isStaleProtocolError, lostFocus, notActionable, stale } from './errors.ts';
 import { nextFrame, type NodeOps } from './in-page/node-ops.ts';
 import { locate } from './locate.ts';
-import { newObjectGroup, type CdpPage } from './page.ts';
+import { isolatedSensitiveBlockInit, newObjectGroup, type CdpPage, type SensitiveFillFailureReason } from './page.ts';
 import { ROOT_NODE_ID, type CdpRefRegistry, type RefHome } from './read.ts';
 
 /** The locator actions this engine performs: the base kinds and the later ones it lists, with held modifiers on a tap. */
@@ -151,10 +151,12 @@ async function sendOp<K extends keyof NodeOps>(
   }
 }
 
-/** Retargets a field action from a `<label>` (or text inside one) to its associated control. */
+/** Retargets a field action from a `<label>` (or text inside one) to its associated control, preserving read-time secure state. */
 async function followLabel(step: Step): Promise<Step> {
   const controlId = await step.page.followLabel(step.frameId, step.registryId);
-  return controlId === null ? step : { ...step, registryId: controlId };
+  if (controlId === null) return step;
+  const secure = step.home.secure === true || step.registry.isSecure(controlId);
+  return { ...step, registryId: controlId, home: secure ? { ...step.home, secure: true } : step.home };
 }
 
 function act(step: Step, action: LocatorAction): Promise<void> {
@@ -315,50 +317,64 @@ async function scrollIntoView(step: Step): Promise<void> {
   });
 }
 
-/** Installs a capture `beforeinput` blocker on a non-target frame while a sensitive fill dispatches CDP input. */
-const BLOCK_FOREIGN_BEFOREINPUT = `(() => {
-  const key = Symbol.for('e2e.sensitiveFillGuard');
-  const prev = Reflect.get(window, key);
-  if (prev && typeof prev.cleanup === 'function') prev.cleanup();
-  let blocked = false;
-  const onBeforeInput = (event) => {
-    blocked = true;
-    event.preventDefault();
-    event.stopImmediatePropagation();
-  };
-  window.addEventListener('beforeinput', onBeforeInput, { capture: true });
-  Reflect.set(window, key, {
-    cleanup: () => {
-      window.removeEventListener('beforeinput', onBeforeInput, { capture: true });
-      Reflect.deleteProperty(window, key);
-      return { blocked, delivered: false };
-    },
-  });
-})()`;
+/** Monotonic token identifying one sensitive fill so isolated-world cleanup never disarms another fill. */
+let nextSensitiveFillToken = 0;
 
-/** Removes the window-level sensitive fill `beforeinput` guard independently of the original element's connected state. */
-const CLEANUP_SENSITIVE_FILL_GUARD = `(() => {
-  const guard = Reflect.get(window, Symbol.for('e2e.sensitiveFillGuard'));
-  if (!guard || typeof guard.cleanup !== 'function') return null;
-  const result = guard.cleanup();
-  if (result && typeof result === 'object') {
-    return { blocked: Boolean(result.blocked), delivered: Boolean(result.delivered) };
+/** Cleanup timeout for disarming isolated-world sensitive-fill guards. */
+const SENSITIVE_GUARD_CLEANUP_MS = 2_000;
+
+/** Builds a specific `NOT_ACTIONABLE` error explaining why a sensitive fill was refused. */
+function sensitiveFillFailure(reason: SensitiveFillFailureReason | undefined): EngineError {
+  switch (reason) {
+    case 'type':
+      return notActionable('the password field changed type before the secret could be inserted');
+    case 'detached':
+      return notActionable('the target element detached before the secret could be inserted');
+    case 'undelivered':
+      return notActionable('the sensitive input did not reach the target element');
+    case 'focus':
+    default:
+      return lostFocus();
   }
-  return { blocked: Boolean(result), delivered: false };
-})()`;
+}
 
-/** Installs the foreign-frame sensitive-fill blocker, refusing dispatch unless the frame is genuinely gone. */
-async function guardForeignFrame(page: CdpPage, frameId: string): Promise<void> {
+/** Arms the isolated-world blocker on one foreign frame, tolerating only frames that actually detached. */
+async function guardForeignFrame(page: CdpPage, frameId: string, token: number, deadline: Deadline, signal: AbortSignal): Promise<void> {
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
-      await page.evaluateMainWorld<void>(frameId, BLOCK_FOREIGN_BEFOREINPUT);
+      await page.armSensitiveBlock(frameId, token, Math.max(1, deadline.remaining()), signal);
       return;
     } catch (cause) {
       if (page.frame(frameId) === undefined && (isStaleProtocolError(cause) || isDisconnectedError(cause))) return;
-      if (attempt === 0 && isNavigationRaceError(cause)) continue;
+      if (attempt === 0 && isNavigationRaceError(cause) && !signal.aborted && !deadline.expired()) continue;
       throw notActionable('unable to guard another frame on the page during sensitive fill');
     }
   }
+}
+
+/** Foreign frames that already hold a document or world; uninitialized lazy frames are covered by the temporary init script. */
+function foreignFramesToGuard(page: CdpPage, targetFrameId: string, already?: ReadonlySet<string>): string[] {
+  return page.frames()
+    .filter((frame) =>
+      frame.frameId !== targetFrameId
+      && !already?.has(frame.frameId)
+      && (frame.mainWorldId !== undefined || frame.isolatedWorldId !== undefined || frame.url !== ''),
+    )
+    .map((frame) => frame.frameId);
+}
+
+/** Guards all listed foreign frames in parallel and waits for every install to settle before throwing on any failure. */
+async function guardForeignFrames(
+  page: CdpPage,
+  frameIds: readonly string[],
+  token: number,
+  deadline: Deadline,
+  signal: AbortSignal,
+): Promise<void> {
+  if (frameIds.length === 0) return;
+  const settled = await Promise.allSettled(frameIds.map((frameId) => guardForeignFrame(page, frameId, token, deadline, signal)));
+  const failure = settled.find((entry): entry is PromiseRejectedResult => entry.status === 'rejected');
+  if (failure !== undefined) throw failure.reason;
 }
 
 /**
@@ -371,70 +387,113 @@ async function guardForeignFrame(page: CdpPage, frameId: string): Promise<void> 
 async function fill(step: Step, value: string, sensitive = false): Promise<void> {
   const { budget, page } = step;
   await waitReady(step, 'checkEditable');
-  if (!sensitive) {
-    const outcome = await sendOp(budget, step, 'fillValue', value, false);
-    if (outcome.kind === 'set') {
-      if (!outcome.result.ok) throw notActionable(outcome.result.reason);
+  await page.withFillLock(budget.call.signal, async () => {
+    const dispatchText = (): Promise<void> =>
+      value === ''
+        ? budget.send(() => page.keyboard.press('Delete', gesture(budget)))
+        : budget.send(() => page.keyboard.insertText(value));
+    if (!sensitive) {
+      const outcome = await sendOp(budget, step, 'fillValue', value);
+      if (outcome.kind === 'set') {
+        if (!outcome.result.ok) throw notActionable(outcome.result.reason);
+        return;
+      }
+      if (outcome.kind === 'lostFocus') throw lostFocus();
+      if (outcome.kind === 'inserted') return;
+      await dispatchText();
       return;
     }
-    if (outcome.kind === 'lostFocus') throw lostFocus();
-    if (outcome.kind === 'inserted') return;
-    if (value === '') await budget.send(() => page.keyboard.press('Delete', gesture(budget)));
-    else await budget.send(() => page.keyboard.insertText(value));
-    return;
-  }
-  const initGuard = await page.addTemporaryInitScript(BLOCK_FOREIGN_BEFOREINPUT).catch(() => {
-    throw notActionable('unable to guard new frames on the page during sensitive fill');
-  });
-  let targetGuarded = false;
-  let blocked = false;
-  let missedTarget = false;
-  try {
-    // Guard every existing foreign frame before fillValue runs so focus/select
-    // handlers cannot redirect into an unguarded or newly attached frame.
-    const preForeign = new Set<string>(
-      page.frames()
-        .filter((frame) => frame.frameId !== step.frameId)
-        .map((frame) => frame.frameId),
-    );
-    await Promise.all([...preForeign].map((frameId) => guardForeignFrame(page, frameId)));
-    const outcome = await sendOp(budget, step, 'fillValue', value, true, step.home.secure === true);
-    if (outcome.kind === 'set') {
-      if (!outcome.result.ok) throw notActionable(outcome.result.reason);
-      return;
-    }
-    if (outcome.kind === 'lostFocus') throw lostFocus();
-    if (outcome.kind === 'inserted') return;
-    targetGuarded = true;
-    const postForeign = page.frames()
-      .filter((frame) => frame.frameId !== step.frameId && !preForeign.has(frame.frameId))
-      .map((frame) => frame.frameId);
-    if (postForeign.length > 0) {
-      await Promise.all(postForeign.map((frameId) => guardForeignFrame(page, frameId)));
-    }
-    try {
-      initGuard.check();
-    } catch {
+    const token = (nextSensitiveFillToken += 1);
+    const initGuard = await page.addTemporaryIsolatedInitScript(
+      isolatedSensitiveBlockInit(token),
+      Math.max(1, budget.waits.remaining()),
+      budget.call.signal,
+    ).catch(() => {
       throw notActionable('unable to guard new frames on the page during sensitive fill');
+    });
+    const armedFrames = new Set<string>();
+    let targetArmed = false;
+    let blocked = false;
+    let blockReason: SensitiveFillFailureReason | undefined;
+    let missedTarget = false;
+    let primaryError: unknown;
+    let cleanupError: unknown;
+    try {
+      const preForeign = foreignFramesToGuard(page, step.frameId);
+      for (const frameId of preForeign) armedFrames.add(frameId);
+      await guardForeignFrames(page, preForeign, token, budget.waits, budget.call.signal);
+      const outcome = await sendOp(budget, step, 'prepareSensitiveFill', value, step.home.secure === true);
+      if (outcome.kind === 'set') {
+        if (!outcome.result.ok) throw notActionable(outcome.result.reason);
+        return;
+      }
+      if (outcome.kind === 'lostFocus') throw sensitiveFillFailure(outcome.reason);
+      if (outcome.kind === 'inserted') return;
+      armedFrames.add(step.frameId);
+      const targetReady = await page.armSensitiveTarget(
+        step.frameId,
+        step.registryId,
+        token,
+        outcome.requireSecure,
+        Math.max(1, budget.waits.remaining()),
+        budget.call.signal,
+      );
+      if (!targetReady.ok) throw sensitiveFillFailure(targetReady.reason);
+      targetArmed = true;
+      const postForeign = foreignFramesToGuard(page, step.frameId, armedFrames);
+      for (const frameId of postForeign) armedFrames.add(frameId);
+      await guardForeignFrames(page, postForeign, token, budget.waits, budget.call.signal);
+      try {
+        initGuard.check();
+      } catch {
+        throw notActionable('unable to guard new frames on the page during sensitive fill');
+      }
+      await dispatchText();
+    } catch (cause) {
+      primaryError = cause;
+      throw cause;
+    } finally {
+      const framesToDisarm = new Set<string>([...armedFrames, ...page.frames().map((frame) => frame.frameId)]);
+      const disarmSettled = await Promise.allSettled([...framesToDisarm].map(async (frameId) => {
+        try {
+          const res = await page.disarmSensitiveGuard(frameId, token, SENSITIVE_GUARD_CLEANUP_MS);
+          return { frameId, res };
+        } catch (cause) {
+          if (page.frame(frameId) === undefined || isStaleProtocolError(cause) || isDisconnectedError(cause)) {
+            return { frameId, res: null };
+          }
+          throw cause;
+        }
+      }));
+      let removeError: unknown;
+      try {
+        await initGuard.dispose();
+      } catch (cause) {
+        removeError = cause;
+      }
+      const disarmFailure = disarmSettled.find((entry): entry is PromiseRejectedResult => entry.status === 'rejected');
+      cleanupError = removeError ?? disarmFailure?.reason;
+      const results = disarmSettled
+        .filter((entry): entry is PromiseFulfilledResult<{ readonly frameId: string; readonly res: Awaited<ReturnType<CdpPage['disarmSensitiveGuard']>> | null }> => entry.status === 'fulfilled')
+        .map((entry) => entry.value);
+      const blockedHit = results.find(({ res }) => res?.blocked === true);
+      if (blockedHit !== undefined) {
+        blocked = true;
+        blockReason = blockedHit.res?.reason ?? 'focus';
+      }
+      if (targetArmed && value !== '') {
+        const targetRes = results.find(({ frameId }) => frameId === step.frameId)?.res;
+        if (targetRes !== null && targetRes !== undefined && targetRes.matched && !targetRes.delivered) {
+          missedTarget = true;
+        }
+      }
     }
-    if (value === '') await budget.send(() => page.keyboard.press('Delete', gesture(budget)));
-    else await budget.send(() => page.keyboard.insertText(value));
-  } finally {
-    await initGuard.dispose();
-    const frameIds = new Set<string>(page.frames().map((frame) => frame.frameId));
-    if (targetGuarded) frameIds.add(step.frameId);
-    const results = await Promise.all([...frameIds].map(async (frameId) => {
-      const res = await page.evaluateMainWorld<{ blocked: boolean; delivered: boolean } | null>(frameId, CLEANUP_SENSITIVE_FILL_GUARD).catch(() => null);
-      return { frameId, res };
-    }));
-    blocked = results.some(({ res }) => res?.blocked === true);
-    if (targetGuarded && value !== '') {
-      const targetRes = results.find(({ frameId }) => frameId === step.frameId)?.res;
-      // If the target frame stayed on the same document (its guard was still present) yet never saw an allowed beforeinput, input went elsewhere.
-      if (targetRes !== null && targetRes !== undefined && !targetRes.delivered) missedTarget = true;
+    if (primaryError === undefined && cleanupError !== undefined) {
+      throw notActionable('sensitive fill guard cleanup failed on a live frame');
     }
-  }
-  if (blocked || missedTarget) throw lostFocus();
+    if (blocked) throw sensitiveFillFailure(blockReason);
+    if (missedTarget) throw sensitiveFillFailure('undelivered');
+  });
 }
 
 /**

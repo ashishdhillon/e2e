@@ -137,6 +137,11 @@ export class CdpRefRegistry {
     return home.documents;
   }
 
+  /** Whether `id` was observed or located as a secure password field (or its associated `<label>`). */
+  isSecure(id: string): boolean {
+    return this.observed.get(id)?.secure === true || this.located.get(id)?.secure === true;
+  }
+
   /** Keeps one located node, pruning the oldest past the bound. */
   storeLocated(id: string, home: RefHome): void {
     this.located.delete(id);
@@ -217,6 +222,7 @@ export interface DocumentRead {
   /** Where a locator counts each listed element inside a shadow root, after the elements outside any: by its root, numbered from 1 (see `PAGE_READ`). Set by a locator read. */
   readonly order?: Record<string, number>;
   /** The ids whose DOM text matched each requested `textPatterns` entry, positionally aligned. */
+  readonly secureLabels?: readonly string[];
   readonly textMatches?: string[][];
   /** The ids whose Playwright primary label matched each requested `labelPatterns` entry, positionally aligned. */
   readonly labelMatches?: string[][];
@@ -513,6 +519,14 @@ const PAGE_READ = `function (options, selectors, base64, enterFrames, textPatter
       }
     }
   }
+  const secureLabels = [];
+  for (const id of read.ids) {
+    const element = registry?.get(id)?.deref();
+    const label = element instanceof Element ? element.closest('label') : null;
+    if (label instanceof HTMLLabelElement && label.control instanceof HTMLInputElement && label.control.type.toLowerCase() === 'password') {
+      secureLabels.push(id);
+    }
+  }
   const data = {
     nodes: read.nodes,
     ids: read.ids,
@@ -524,6 +538,7 @@ const PAGE_READ = `function (options, selectors, base64, enterFrames, textPatter
     selected,
     invalid,
     order,
+    ...(secureLabels.length === 0 ? {} : { secureLabels }),
     ...(textMatches === undefined ? {} : { textMatches }),
     ...(labelMatches === undefined ? {} : { labelMatches }),
     ...(valued === undefined ? {} : { valued }),
@@ -759,8 +774,9 @@ export async function walkFrames(walk: Walk, frameId: string, framePath: readonl
     if (!readIsApps || !isOnSiteFrame(frameNow.url, settings.site)) throw new OffSiteDocument();
   }
   const homes = new Map<string, RefHome>();
+  const secureLabels = new Set(read.secureLabels ?? []);
   for (const [index, id] of ids.entries()) {
-    const secure = nodes[index]?.states.secure === true;
+    const secure = nodes[index]?.states.secure === true || secureLabels.has(id);
     homes.set(id, {
       frameId,
       registryId: id,
