@@ -316,8 +316,7 @@ async function scrollIntoView(step: Step): Promise<void> {
 
 /**
  * Date, time, color, and range inputs take their value directly; a text
- * field is focused and selected in the page (draining async focus redirects
- * and re-checking ancestor iframes before input), then filled through CDP
+ * field is focused and selected in the page, then filled through CDP
  * `Input.insertText` (or `Delete` when clearing), which dispatches a trusted,
  * cancellable `beforeinput` event without sending keystrokes to page key
  * listeners.
@@ -332,10 +331,6 @@ async function fill(step: Step, value: string): Promise<void> {
   }
   if (outcome.kind === 'lostFocus') throw lostFocus();
   if (outcome.kind === 'inserted') return;
-  if (step.frameId !== page.mainFrame) {
-    const ancestor = await page.checkFrameAncestors(step.frameId);
-    if (!ancestor.ok) throw notActionable(`the element cannot take the action: ${ancestor.reason}`);
-  }
   if (value === '') await budget.send(() => page.keyboard.press('Delete', gesture(budget)));
   else await budget.send(() => page.keyboard.insertText(value));
 }

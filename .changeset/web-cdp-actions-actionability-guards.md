@@ -2,6 +2,6 @@
 '@e2e-dev/web': patch
 ---
 
-Fix Chromium actionability, `fill()`, `dragTo()`, `scrollTo()`, selector validation, and form-shadowed DOM interactions.
+Fix Chromium shadow-slot hit-testing, `display: contents` layout/scrolling, `.sr-only` checkbox rounding, offscreen `dragTo()`, and `scrollTo()` container settling.
 
-Shadow DOM slotted controls, `display: contents` elements, `.sr-only` checkboxes, `interactivity: inert` controls, hidden or modal-blocked iframes, offscreen drag targets, snap-scroll containers, async focus redirects, and named `<form>` inputs shadowing DOM properties now behave reliably.
+Slotted shadow DOM controls, `display: contents` hosts and text nodes, `.sr-only` checkboxes, offscreen HTML5 drag targets, and snap-scrolling or row-unmounting `scrollTo()` containers now resolve and settle reliably.

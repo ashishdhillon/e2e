@@ -80,13 +80,6 @@ export async function waitReady<K extends ReadinessCheck>(target: NodeTarget, ch
     signal: target.call.signal,
     negated: false,
     evaluate: async () => {
-      if (target.frameId !== target.page.mainFrame && (check === 'checkEditable' || check === 'checkSelect' || check === 'checkVisible')) {
-        const ancestor = await target.page.checkFrameAncestors(target.frameId);
-        if (!ancestor.ok) {
-          reason = ancestor.reason;
-          return false;
-        }
-      }
       const state = (await op(target, check, ...args)) as Readiness;
       if (state.ok) return true;
       if (state.final === true) throw notActionable(`the element cannot take the action: ${state.reason}`);

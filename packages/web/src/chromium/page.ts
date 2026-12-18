@@ -1193,30 +1193,6 @@ export class CdpPage {
     return { x: at.x - start.x, y: at.y - start.y, hit, boxes, animated, ancestorFrameIds };
   }
 
-  /** Checks that every ancestor iframe element above `frameId` is visible and not inert (including parent modal dialogs). */
-  async checkFrameAncestors(frameId: string): Promise<Readiness> {
-    let frame = this.frameStates.get(frameId);
-    if (frame === undefined) throw stale('the frame the element is in went away');
-    while (frame.parentId !== undefined) {
-      const parent = this.frameStates.get(frame.parentId);
-      if (parent === undefined) throw stale('the frame the element is in went away');
-      const objectGroup = newObjectGroup();
-      try {
-        const { backendNodeId } = await parent.session.send('DOM.getFrameOwner', { frameId: frame.frameId });
-        const owner = await this.resolveBackendNode(parent.frameId, backendNodeId, objectGroup);
-        const state = await this.callNodeOp(parent.frameId, owner, 'checkFrameOwner', []);
-        if (!state.ok) return state;
-      } catch (cause) {
-        if (this.frameStates.get(frameId) === undefined || isNavigationRaceError(cause)) throw stale('the frame the element is in went away', cause);
-        throw cause;
-      } finally {
-        this.releaseGroup(parent.frameId, objectGroup);
-      }
-      frame = parent;
-    }
-    return { ok: true };
-  }
-
   // --- navigation ---
 
   /** Waits for the main frame's current document to reach `waitUntil`, once a document other than `before` (and at least `expectedLoaderId`, when given) committed. */
