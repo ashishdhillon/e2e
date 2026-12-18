@@ -291,11 +291,13 @@ async function scrollIntoView(step: Step): Promise<void> {
     evaluate: async () => {
       let stability = await op(step, 'stableBox', !step.remote);
       if (stability.box !== null && !stability.moving && stability.checkAnimations !== undefined) {
+        step.budget.check();
         const { fingerprints, snapshot } = stability.checkAnimations;
         if (await step.page.hasGeometricAnimation(step.frameId, step.registryId, {
           fingerprints,
           rect: { left: snapshot.left, top: snapshot.top, width: snapshot.width, height: snapshot.height },
         })) {
+          step.budget.check();
           stability = await op(step, 'confirmStableSecondFrame', snapshot);
         }
       }

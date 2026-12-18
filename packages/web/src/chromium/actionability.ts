@@ -114,7 +114,7 @@ interface PlacedPoint {
  * there reaches through every iframe on the way. Stale when a frame on the
  * way went away.
  */
-async function toPage(page: CdpPage, frameId: string, point: ViewportPoint, scrollAlign?: ScrollAlign, checkAnimated = false): Promise<PlacedPoint> {
+async function toPage(page: CdpPage, frameId: string, point: ViewportPoint, scrollAlign?: ScrollAlign, checkAnimated: 'none' | 'any' | 'geometric' = 'none'): Promise<PlacedPoint> {
   if (frameId === page.mainFrame) return { point, hit: true, boxes: [], animated: false, ancestorFrameIds: [] };
   const offset = await page.frameOffset(frameId, point, scrollAlign, checkAnimated);
   if (offset === undefined) throw stale('the frame the element is in went away');
@@ -217,12 +217,13 @@ export async function actionableTarget(target: NodeTarget, enabled: boolean | 's
     const scrollUncoveredFrame = async (): Promise<string> => {
       const frameAlign: ScrollAlign = frameRetries === 0 ? 'center' : RETRY_ALIGNS[(frameRetries - 1) % RETRY_ALIGNS.length]!;
       frameRetries += 1;
-      await beforeDeadline(target, toPage(target.page, target.frameId, checked.point, frameAlign, false));
+      await beforeDeadline(target, toPage(target.page, target.frameId, checked.point, frameAlign, 'none'));
       frameScrolled = true;
       return 'the frame it is in is hidden, or something covers the frame there';
     };
+    const frameAnimCheck = enabled === 'swipe' ? 'none' : target.remote === true ? 'any' : 'geometric';
     // The frames on the way are measured over the protocol: one that does not answer must not outlast the wait.
-    const first = await beforeDeadline(target, toPage(target.page, target.frameId, checked.point, undefined, enabled !== 'swipe'));
+    const first = await beforeDeadline(target, toPage(target.page, target.frameId, checked.point, undefined, frameAnimCheck));
     if (first === ENDED || target.call.signal.aborted) return reason;
     if (!first.hit) return scrollUncoveredFrame();
     if (enabled === 'swipe') {
@@ -231,7 +232,7 @@ export async function actionableTarget(target: NodeTarget, enabled: boolean | 's
     const framesToTick = [...first.ancestorFrameIds, target.frameId];
     const ticked = await beforeDeadline(target, waitFrames(target.page, framesToTick));
     if (ticked === ENDED || target.call.signal.aborted) return reason;
-    const second = await beforeDeadline(target, toPage(target.page, target.frameId, checked.point, undefined, true));
+    const second = await beforeDeadline(target, toPage(target.page, target.frameId, checked.point, undefined, frameAnimCheck));
     if (second === ENDED || target.call.signal.aborted) return reason;
     if (!second.hit) return scrollUncoveredFrame();
     const justScrolled = frameScrolled;

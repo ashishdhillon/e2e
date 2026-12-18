@@ -1094,10 +1094,14 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     },
     async confirmStableSecondFrame(before) {
       const element = live();
+      const now = readStabilityBox(element);
       const hadPending = hasPendingAnimation(element);
       const rendered = await awaitFrame();
       const after = readStabilityBox(element);
-      const moving = stabilityBoxChanged(before, after) || (rendered && (hadPending || hasPendingAnimation(element)));
+      const moving =
+        stabilityBoxChanged(before, now) ||
+        stabilityBoxChanged(now, after) ||
+        (rendered && (hadPending || hasPendingAnimation(element)));
       return { box: after === null ? null : boxOfSnapshot(after), moving };
     },
     async confirmActionableSecondFrame(enabled, before) {

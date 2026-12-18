@@ -133,7 +133,7 @@ const CALL_FOLLOW_LABEL = `function (id) {
  * leave once the mapped corners are taken away. The `scale` and `rotate`
  * properties count as `transform` does.
  */
-const FRAME_BOX = `function (x, y, hitTest, scrollAlign) {
+const FRAME_BOX = `function (x, y, hitTest, scrollAlign, checkAnyAnim) {
   const matrixOf = (style) => {
     if (typeof DOMMatrix !== 'function') return undefined;
     const parts = [];
@@ -162,7 +162,9 @@ const FRAME_BOX = `function (x, y, hitTest, scrollAlign) {
     let zoom = zoomOf(style);
     // The transforms around the iframe, outermost last: [a, b, c, d] maps (px, py) to (a * px + c * py, b * px + d * py).
     let around = [1, 0, 0, 1];
+    let animated = checkAnyAnim ? (this.getAnimations?.().some((animation) => animation.pending || animation.playState === 'running') ?? false) : false;
     for (let at = above(this); at !== null; at = above(at)) {
+      if (checkAnyAnim && !animated && (at.getAnimations?.().some((animation) => animation.pending || animation.playState === 'running') ?? false)) animated = true;
       const atStyle = getComputedStyle(at);
       zoom *= zoomOf(atStyle);
       const outer = matrixOf(atStyle);
@@ -190,6 +192,7 @@ const FRAME_BOX = `function (x, y, hitTest, scrollAlign) {
     return {
       point: { x: left + inner.x, y: top + inner.y },
       box: { left: bounds.left, top: bounds.top, width: bounds.width, height: bounds.height },
+      animated,
     };
   };
   const checkHit = (point) => {
@@ -224,8 +227,8 @@ const FRAME_BOX = `function (x, y, hitTest, scrollAlign) {
       measured = measure();
     }
   }
-  const { point, box } = measured;
-  return { ...point, hit: hitTest ? checkHit(point) : true, box };
+  const { point, box, animated } = measured;
+  return { ...point, hit: hitTest ? checkHit(point) : true, box, animated };
 }`;
 
 /**
@@ -1278,7 +1281,7 @@ export class CdpPage {
     frameId: string,
     point?: { readonly x: number; readonly y: number },
     scrollAlign?: ScrollAlign,
-    checkAnimated = false,
+    checkAnimated: 'none' | 'any' | 'geometric' = 'none',
   ): Promise<{
     readonly x: number;
     readonly y: number;
@@ -1301,10 +1304,11 @@ export class CdpPage {
       ancestorFrameIds.push(parent.frameId);
       const objectGroup = newObjectGroup();
       try {
-        const inspectAnim: boolean = checkAnimated && !animated;
+        const inspectIsolated: boolean = checkAnimated === 'geometric' && !animated;
+        const inspectInCall: boolean = checkAnimated === 'any' && !animated;
         const [{ backendNodeId }, isolatedWorldId]: [{ backendNodeId: number }, number | undefined] = await Promise.all([
           parent.session.send('DOM.getFrameOwner', { frameId: frame.frameId }),
-          inspectAnim ? this.ensureIsolatedWorld(parent.frameId).catch(() => undefined) : Promise.resolve(undefined),
+          inspectIsolated ? this.ensureIsolatedWorld(parent.frameId).catch(() => undefined) : Promise.resolve(undefined),
         ]);
         const [owner, isolatedOwner]: [string, string | undefined] = await Promise.all([
           this.resolveBackendNode(parent.frameId, backendNodeId, objectGroup),
@@ -1317,9 +1321,9 @@ export class CdpPage {
         // Classify animations first on this FIFO session so FRAME_BOX measures geometry and hit-test strictly after classification.
         const [ownerAnimated, box]: [
           boolean,
-          { x: number; y: number; hit: boolean; box: { left: number; top: number; width: number; height: number } },
+          { x: number; y: number; hit: boolean; box: { left: number; top: number; width: number; height: number }; animated: boolean },
         ] = await Promise.all([
-          inspectAnim
+          inspectIsolated
             ? (isolatedOwner === undefined
               ? Promise.resolve(true)
               : this.hasGeometricAnimationOnObject(parent.frameId, isolatedOwner, null))
@@ -1329,10 +1333,11 @@ export class CdpPage {
             y: number;
             hit: boolean;
             box: { left: number; top: number; width: number; height: number };
-          }>(parent.frameId, owner, FRAME_BOX, [at.x, at.y, point !== undefined, scrollAlign ?? null]),
+            animated: boolean;
+          }>(parent.frameId, owner, FRAME_BOX, [at.x, at.y, point !== undefined, scrollAlign ?? null, inspectInCall]),
         ]);
         hit &&= box.hit;
-        animated ||= ownerAnimated;
+        animated ||= inspectInCall ? box.animated : ownerAnimated;
         boxes.push(box.box);
         at = { x: box.x, y: box.y };
       } catch (cause) {

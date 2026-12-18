@@ -1192,12 +1192,14 @@ describe('CdpPage regressions on real Chromium', () => {
       expect(await framesFor('#svg-fill-btn')).toBe(2);
       expect(await framesFor('#svg-dash-btn')).toBe(2);
 
-      // Verify iframe ancestor animation classification in frameOffset (only when checkAnimated is requested).
+      // Verify iframe ancestor animation classification in frameOffset: 'none' skips, 'any' (remote) reports any running animation, 'geometric' (local) classifies in isolated world.
       const childIds = own.childFrames(own.mainFrame).map((frame) => frame.frameId);
       expect(childIds).toHaveLength(2);
       const skippedOffsets = await Promise.all(childIds.map((id) => own.frameOffset(id, { x: 10, y: 10 })));
       expect(skippedOffsets.map((offset) => offset?.animated)).toEqual([false, false]);
-      const offsets = await Promise.all(childIds.map((id) => own.frameOffset(id, { x: 10, y: 10 }, undefined, true)));
+      const anyOffsets = await Promise.all(childIds.map((id) => own.frameOffset(id, { x: 10, y: 10 }, undefined, 'any')));
+      expect(anyOffsets.map((offset) => offset?.animated)).toEqual([true, true]);
+      const offsets = await Promise.all(childIds.map((id) => own.frameOffset(id, { x: 10, y: 10 }, undefined, 'geometric')));
       expect(offsets.map((offset) => offset?.animated)).toEqual([false, true]);
 
       // Remote CDP skips deferred isolated-world round trips and keeps the single-round-trip 2-frame check.
@@ -1229,7 +1231,7 @@ describe('CdpPage regressions on real Chromium', () => {
         Object.getOwnPropertyNames = () => ['color'];`,
       );
       expect(await framesFor('#geo-btn')).toBe(2);
-      const offsetsAfterTamper = await Promise.all(childIds.map((id) => own.frameOffset(id, { x: 10, y: 10 }, undefined, true)));
+      const offsetsAfterTamper = await Promise.all(childIds.map((id) => own.frameOffset(id, { x: 10, y: 10 }, undefined, 'geometric')));
       expect(offsetsAfterTamper.map((offset) => offset?.animated)).toEqual([false, true]);
     } finally {
       await own.close();
