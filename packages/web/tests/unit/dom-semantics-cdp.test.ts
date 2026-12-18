@@ -183,13 +183,17 @@ describe('DOM semantics in-page reader and mask guards under direct Chromium', (
       const box = 'position:fixed;left:20px;width:160px;height:40px;border:0;padding:0;background:#f00;color:#f00';
       await own.evaluateMainWorld(
         own.mainFrame,
-        `document.body.innerHTML = '<form id="sf" aria-label="Shadowed" style="zoom:2;border:10px solid blue"><input name="getAttribute"><input name="hasAttribute"><input name="getBoundingClientRect"><input name="getClientRects"><input name="currentCSSZoom"><input name="parentElement"><input name="shadowRoot"><input name="assignedSlot"><input name="textContent"><input name="ownerDocument"><input name="getAnimations"><input name="nextElementSibling"><input name="firstElementChild"><input name="firstElementChild"><input name="firstChild"><input name="firstChild"><input name="childNodes"><input name="closest"><input name="attributes"><input type="password" value="secret" style="${box};top:20px"><input type="text" value="plain" style="${box};top:100px"><button type="button" id="go" data-testid="go">Go</button></form><div aria-labelledby="sf" data-testid="ref"></div><button id="after">After form</button>'`,
+        `document.body.innerHTML = '<form id="sf" aria-label="Shadowed" style="zoom:2;border:10px solid blue"><input name="getAttribute"><input name="hasAttribute"><input name="getBoundingClientRect"><input name="getClientRects"><input name="currentCSSZoom"><input name="parentElement"><input name="shadowRoot"><input name="assignedSlot"><input name="textContent"><input name="ownerDocument"><input name="getAnimations"><input name="nextElementSibling"><input name="firstElementChild"><input name="firstElementChild"><input name="firstChild"><input name="firstChild"><input name="childNodes"><input name="closest"><input name="attributes"><input type="password" value="secret" style="${box};top:20px"><input type="text" value="plain" style="${box};top:100px"><button type="button" id="go" data-testid="go">Go</button></form><form id="sf2"><input name="childNodes">Loose text</form><form id="sf3" style="display:contents" aria-label="Contents form"><input name="getClientRects"><span>Inside</span></form><div aria-labelledby="sf2" data-testid="ref"></div><button id="after">After form</button>'`,
       );
       const reg = new CdpRefRegistry();
       const settings: ReadSettings = { testIdAttribute: 'data-testid', site: undefined, base64Transfer: true };
       const byForm = {
         kind: 'query' as const,
-        query: { kind: 'role' as const, value: { kind: 'string' as const, value: 'form', exact: true } },
+        query: { kind: 'role' as const, value: { kind: 'string' as const, value: 'form', exact: true }, name: { kind: 'string' as const, value: 'Shadowed', exact: true } },
+      };
+      const byContentsForm = {
+        kind: 'query' as const,
+        query: { kind: 'role' as const, value: { kind: 'string' as const, value: 'form', exact: true }, name: { kind: 'string' as const, value: 'Contents form', exact: true } },
       };
       const byBtn = {
         kind: 'query' as const,
@@ -201,8 +205,10 @@ describe('DOM semantics in-page reader and mask guards under direct Chromium', (
       };
       const forms = (await locate(own, byForm, { registry: reg, settings, deadline: Date.now() + 5_000, signal: new AbortController().signal })).nodes;
       expect(forms).toHaveLength(1);
+      expect(forms[0]?.attributes?.['id']).toBe('sf');
       const sfRect = await own.evaluateMainWorld<{ x: number; y: number }>(own.mainFrame, `(() => { const r = Element.prototype.getBoundingClientRect.call(document.getElementById('sf')); return { x: r.x, y: r.y }; })()`);
       expect(forms[0]?.origin).toEqual({ x: sfRect.x + 20, y: sfRect.y + 20 });
+      expect((await locate(own, byContentsForm, { registry: reg, settings, deadline: Date.now() + 5_000, signal: new AbortController().signal })).nodes).toHaveLength(1);
       expect((await locate(own, byBtn, { registry: reg, settings, deadline: Date.now() + 5_000, signal: new AbortController().signal })).nodes).toHaveLength(1);
       const textRead = await own.evaluateMainWorld<{ nodes: { testId: string | null }[] }>(
         own.mainFrame,
@@ -214,7 +220,7 @@ describe('DOM semantics in-page reader and mask guards under direct Chromium', (
       );
       expect(textRead.nodes.map((node) => node.testId).filter((id) => id !== null)).toEqual(['go']);
       expect((await locate(own, byAfter, { registry: reg, settings, deadline: Date.now() + 5_000, signal: new AbortController().signal })).nodes).toHaveLength(1);
-      expect((await locate(own, { kind: 'query', query: { kind: 'testId', value: { kind: 'string', value: 'ref', exact: true } } }, { registry: reg, settings, deadline: Date.now() + 5_000, signal: new AbortController().signal })).nodes[0]?.name).toBe('Shadowed');
+      expect((await locate(own, { kind: 'query', query: { kind: 'testId', value: { kind: 'string', value: 'ref', exact: true } } }, { registry: reg, settings, deadline: Date.now() + 5_000, signal: new AbortController().signal })).nodes[0]?.name).toBe('Loose text');
       const shot = decodePng(await blobBytes(captureScreenshot(own, {}, call())));
       expect(shot.pixelAt(120, 60).slice(0, 3)).toEqual([0, 0, 0]);
       expect(shot.pixelAt(120, 220).slice(0, 3)).toEqual([255, 0, 0]);
