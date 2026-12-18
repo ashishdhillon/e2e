@@ -152,8 +152,10 @@ session holds, whether that is another launch or a worker of `e2e run`.
 
 - Boot one free device per launch. Inside a test, the run's workers hold their
   devices first: by default a local run drives as many booted devices as it
-  has workers and test files. Leave one free with `--workers`, or name the
-  run's devices in the target's `device` option.
+  has workers and test files. Locally, leave one free with `--workers`, or name
+  each target's or launch's devices in `device`. In CI (`CI=true`), leaving an
+  extra unpinned booted device fails with `INVALID_CONFIG`, so set `device` on
+  each target and launch.
 - Without a `device` option, two launches that open at the same moment can read
   the same booted device as free. The one that loses moves to the next free
   device. When none is left, its launch fails. A target

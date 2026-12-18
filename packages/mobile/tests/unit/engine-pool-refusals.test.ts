@@ -7,12 +7,17 @@
  */
 
 import { AppError } from 'agent-device';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { EngineProvisionResult } from '@e2e-dev/core/engine';
 import type { MobileResource } from '../../src/bindings.ts';
 import { buildEngine, mobileRuntime } from '../../src/engine.ts';
 import { createFakeClient, type FakeClient } from '../helpers/fake-client.ts';
 import { disposeHarnesses, harness, PROJECT_ROOT, IOS_TARGET, OWNER } from '../helpers/harness.ts';
+
+beforeEach(() => {
+  // Refusal tests exercise local auto-discovery pools where more devices are booted than slots.
+  vi.stubEnv('CI', '');
+});
 
 afterEach(async () => {
   vi.unstubAllEnvs();
@@ -160,6 +165,16 @@ describe('a device another agent-device session holds', () => {
       }
       await disposeHarnesses();
     }
+
+    // A short-lived refusal skips a free device reserved by another target and keeps the slot's own device.
+    const reserved = harness({ device: undefined });
+    reserved.fake.respond('devices.list', () => [device('A'), device('B')]);
+    reserved.fake.respond('command.prepare', refuse(transient, ['A']));
+    const kept = await reserved.prepare({ demand: 1, reservedResources: ['B'] });
+    expect(ids(...(kept.resources ?? []).map(({ binding }) => binding.deviceId ?? binding.device ?? ''))).toBe(ids('A'));
+    await reserved.start({ resource: kept.resources![0]! });
+    expect(reserved.fake.lastArgs('devices.boot')).toMatchObject({ udid: 'A' });
+    await disposeHarnesses();
   });
 
   it('never moves a leased device or a slot no device was found for, nor on a failure that is no live claim', async () => {
@@ -221,6 +236,7 @@ describe('a device another agent-device session holds', () => {
     pinned.fake.respond('command.prepare', refuse(inSession, ['A']));
     expect(await bound(pinned.prepare())).toBe(`rejected: prepare ios-runner failed: Device is already in use by session "e2e-other"; ${NONE_FREE}`);
     vi.unstubAllEnvs();
+    vi.stubEnv('CI', '');
     await disposeHarnesses();
 
     for (const after of [free, []]) {

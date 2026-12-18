@@ -138,6 +138,14 @@ mobile({ platform: 'ios', device: ['iPhone 17', 'iPhone 17 Pro'] });
   [provisioning](#boot-and-prepare) that no other agent-device session holds, as
   many as the run has slots. A paired iPhone or iPad that is reachable (USB or
   network) counts as booted. With every booted one held, provisioning fails.
+  Provisioning logs each selected device with its ID when that differs from its
+  name, and lists any other free booted devices when more are booted than this
+  run's slots. In CI (`CI=true`), when more free booted devices match than this
+  run needs (`min(workers, runnable work units)`, so a run with fewer runnable
+  work units — such as a single-file run without `fullyParallel`, a small shard,
+  a `--last-failed` retry, or standalone `launch()` — uses fewer slots than
+  `workers`) and neither `device` nor `--device` (`E2E_DEVICE`) is set,
+  provisioning fails with `INVALID_CONFIG` and lists the matching devices.
 - With none booted, agent-device boots a shut-down one: on iOS an iPhone over
   an iPad over an Apple TV, on Android a phone or tablet over a TV, then the
   newest OS, then name order. A stopped Android emulator reports no OS

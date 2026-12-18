@@ -205,7 +205,9 @@ describe('prepare', () => {
       { platform: 'ios', udid: '8A2DC8D6-7B20-44FA-ADBB-47D3EAE6E8F3' },
     ]);
     expect(h.sessions).toEqual(['e2e-inventory', `e2e-${OWNER}-run_1-${IOS_TARGET}-0`, `e2e-${OWNER}-run_1-${IOS_TARGET}-1`]);
-    expect(lines[0]).toMatch(/2 booted ios device\(s\); driving 2/);
+    expect(lines[0]).toBe(
+      '2 booted ios device(s); driving 2: iPhone 16e (2BBF3F07-AF66-4F95-82AB-BF442506FC89), iPhone 17 (8A2DC8D6-7B20-44FA-ADBB-47D3EAE6E8F3)',
+    );
 
     // The prepared resource identifies the device even in a process without an inventory.
     const worker = harness({ device: undefined });
@@ -216,6 +218,7 @@ describe('prepare', () => {
   });
 
   it('with fewer slots than booted devices drives only that many; with none booted, one slot boots a shut-down device agent-device picks', async () => {
+    vi.stubEnv('CI', '');
     const h = harness({ device: undefined });
     h.fake.respond('devices.list', () => [booted('A'), booted('B')]);
     const first = await h.prepare();
@@ -235,6 +238,87 @@ describe('prepare', () => {
     expect(cold.fake.lastArgs('devices.boot')).toEqual({ platform: 'ios', pick: 'newest' });
     // One slot bound to no device in particular: agent-device picks.
     expect(resources?.[0]?.binding).toEqual({ session: `e2e-${OWNER}-run_1-${IOS_TARGET}-0` });
+  });
+
+  it('locally logs selected device ids and lists other free booted devices when more are booted than slots', async () => {
+    for (const ci of ['', '0', 'false', 'False'] as const) {
+      vi.stubEnv('CI', ci);
+      const h = harness({ device: undefined });
+      h.fake.respond('devices.list', () => [booted('U-17E', 'iPhone 17e'), booted('U-17P', 'iPhone 17 Pro')]);
+      const lines: string[] = [];
+      const { resources } = await h.prepare({ demand: 1, onEvent: (event) => lines.push(event.message) });
+      expect(driven(resources), `CI=${JSON.stringify(ci)}`).toEqual(['U-17E']);
+      expect(lines[0], `CI=${JSON.stringify(ci)}`).toBe(
+        '2 booted ios device(s); driving 1: iPhone 17e (U-17E) (other free booted device(s): iPhone 17 Pro (U-17P); set `device` or pass `--device` to choose one)',
+      );
+      await disposeHarnesses();
+    }
+
+    vi.stubEnv('CI', '');
+    const both = harness({ device: undefined });
+    both.fake.respond('devices.list', () => [booted('U-16E', 'iPhone 16e'), booted('U-17', 'iPhone 17')]);
+    const bothLines: string[] = [];
+    const { resources } = await both.prepare({ demand: 2, onEvent: (event) => bothLines.push(event.message) });
+    expect(driven(resources)).toEqual(['U-16E', 'U-17']);
+    expect(bothLines[0]).toBe('2 booted ios device(s); driving 2: iPhone 16e (U-16E), iPhone 17 (U-17)');
+  });
+
+  it('in CI fails with INVALID_CONFIG when more free booted devices match than slots, unless device or E2E_DEVICE chooses one', async () => {
+    vi.stubEnv('CI', 'true');
+    const ambiguous = harness({ device: undefined });
+    ambiguous.fake.respond('devices.list', () => [booted('U-17E', 'iPhone 17e'), booted('U-17P', 'iPhone 17 Pro')]);
+    await expect(ambiguous.prepare({ demand: 1 })).rejects.toMatchObject({
+      code: 'INVALID_CONFIG',
+      message:
+        '2 free booted ios device(s) match, but this run only needs 1 worker slot(s) (iPhone 17e (U-17E), iPhone 17 Pro (U-17P)); in CI, set `device` on the target or pass `--device` (`E2E_DEVICE`) to choose one (fewer runnable work units reduce slots below `workers`)',
+    });
+    expect(ambiguous.fake.methods()).not.toContain('devices.boot');
+
+    // Only one free device matches when another session holds the second: no arbitrary choice.
+    const oneFree = harness({ device: undefined });
+    oneFree.fake.respond('devices.list', () => [
+      { ...booted('U-17E', 'iPhone 17e'), claimedBy: { session: 't3-holder' } },
+      booted('U-17P', 'iPhone 17 Pro'),
+    ]);
+    expect(driven((await oneFree.prepare({ demand: 1 })).resources)).toEqual(['U-17P']);
+    await disposeHarnesses();
+
+    // All free devices are used when slots match their count: no arbitrary choice.
+    const allSlots = harness({ device: undefined });
+    allSlots.fake.respond('devices.list', () => [booted('U-17E', 'iPhone 17e'), booted('U-17P', 'iPhone 17 Pro')]);
+    expect(driven((await allSlots.prepare({ demand: 2 })).resources)).toEqual(['U-17E', 'U-17P']);
+    await disposeHarnesses();
+
+    // Reserved devices are excluded from the CI ambiguity count and selection notice, so one eligible device still provisions cleanly.
+    const oneReserved = harness({ device: undefined });
+    oneReserved.fake.respond('devices.list', () => [booted('U-17E', 'iPhone 17e'), booted('U-17P', 'iPhone 17 Pro')]);
+    const oneReservedLines: string[] = [];
+    expect(
+      driven(
+        (await oneReserved.prepare({ demand: 1, reservedResources: ['U-17E'], onEvent: (event) => oneReservedLines.push(event.message) })).resources,
+      ),
+    ).toEqual(['U-17P']);
+    expect(oneReservedLines[0]).toBe('2 booted ios device(s); driving 1: iPhone 17 Pro (U-17P)');
+    await disposeHarnesses();
+
+    // If every free booted device is reserved, keep the refusal instead of cold-booting a shut-down device, without logging a misleading "driving" notice.
+    const allReserved = harness({ device: undefined });
+    allReserved.fake.respond('devices.list', () => [booted('U-17E', 'iPhone 17e'), booted('U-17P', 'iPhone 17 Pro')]);
+    const allReservedLines: string[] = [];
+    await expect(
+      allReserved.prepare({ demand: 1, reservedResources: ['U-17E', 'U-17P'], onEvent: (event) => allReservedLines.push(event.message) }),
+    ).rejects.toMatchObject({
+      code: 'UNSUPPORTED_CAPABILITY',
+    });
+    expect(allReservedLines.some((line) => line.includes('driving'))).toBe(false);
+    expect(allReserved.fake.methods()).not.toContain('devices.boot');
+    await disposeHarnesses();
+
+    // E2E_DEVICE (`--device`) pins the target to one device in CI.
+    vi.stubEnv('E2E_DEVICE', 'iPhone 17 Pro');
+    const pinned = harness({ device: undefined });
+    pinned.fake.respond('devices.list', () => [booted('U-17E', 'iPhone 17e'), booted('U-17P', 'iPhone 17 Pro')]);
+    expect(driven((await pinned.prepare({ demand: 1 })).resources)).toEqual(['U-17P']);
   });
 
   it('skips a booted device another session holds, keeps one a slot session of the run holds, and fails when every booted one is held', async () => {
@@ -325,7 +409,7 @@ describe('prepare', () => {
     const lines: string[] = [];
     const { resources } = await h.prepare({ targetName: 'android', onEvent: (event) => lines.push(event.message) });
     // The inventory names the device; the boot selects it by the id agent-device lists it under, an adb serial.
-    expect(lines[0]).toMatch(/1 booted android device\(s\); driving 1: test/);
+    expect(lines[0]).toBe('1 booted android device(s); driving 1: test (emulator-5554)');
     expect(h.fake.lastArgs('devices.boot')).toEqual({ platform: 'android', serial: 'emulator-5554' });
     expect(driven(resources)).toEqual(['emulator-5554']);
     const worker = harness({ device: undefined, platform: 'android' });
