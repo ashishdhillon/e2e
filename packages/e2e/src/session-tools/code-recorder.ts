@@ -2,7 +2,8 @@
  * What `run_code` puts between its code and the objects a test body gets:
  * each object is wrapped so that a call on it runs on the real one and is
  * written down as the test line that repeats it. A call that returns at once,
- * such as a locator query, is a step in a chain, except for a response clone.
+ * such as a locator query, is a step in a chain, except for a response clone
+ * and a split of its body.
  * A call that returns a promise is a line, and what it settled with is its outcome.
  */
 
@@ -225,8 +226,10 @@ export class Recorder {
       }
     }
 
-    // Record a clone now. Deferring it to a later line can leave it cloning an already consumed body.
-    if (recording && text.endsWith('.clone') && receiver instanceof Response && returned instanceof Response) {
+    // Record a clone or a split now. Deferring it to a later line can leave it cloning an already consumed body, or splitting a locked one again for each branch.
+    const copied = text.endsWith('.clone') && receiver instanceof Response && returned instanceof Response;
+    const split = text.endsWith('.tee') && receiver instanceof ReadableStream && Array.isArray(returned);
+    if (recording && (copied || split)) {
       return this.resolved(returned, this.slots.length, `${called};`, '', text, args, logRead);
     }
     if (!isThenable(returned)) return this.given(returned, called);

@@ -337,7 +337,8 @@ Test lines: 2, 1 failed.
   a `request` response, gets a `const` line that names it. Reading a response
   with `json()` or `text()` consumes its body. Call `response.clone()` first if
   you need a second read. The draft saves the clone in its own `const` line
-  before the original body is consumed. Read or cancel an unfinished response
+  before the original body is consumed, and the two streams of `body.tee()`
+  the same way. Read or cancel an unfinished response
   body to free the connection before the session closes.
   An argument a line can't write, such as a `FormData`,
   bytes, a `Map`, or a one-shot header iterator, is drafted as an expression

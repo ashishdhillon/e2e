@@ -576,6 +576,21 @@ return [response.bodyUsed, copy.bodyUsed, await copy.json()];`);
     const clone = /const clone\d+ = get\d+\.clone\(\);/.exec(result.text);
     expect(clone, result.text).not.toBeNull();
     expect((await call('test_lines')).text).toContain(clone![0]);
+
+    // A split locks the body, so the draft names the pair once: a second `tee()` on replay throws.
+    const split = await runCode(`const response = await request.get('/api/flags');
+const [first, second] = response.body.tee();
+await Promise.all([first.cancel(), second.cancel()]);
+return response.bodyUsed;`);
+    expect(split.isError, split.text).toBe(false);
+    expect(split.text).toContain('Returned: true');
+    const pair = /const (tee\d+) = get\d+\.body\.tee\(\);/.exec(split.text);
+    expect(pair, split.text).not.toBeNull();
+    const drafted = (await call('test_lines')).text;
+    expect(drafted).toContain(pair![0]);
+    expect(drafted).toContain(`await ${pair![1]!}[0].cancel();`);
+    expect(drafted).toContain(`await ${pair![1]!}[1].cancel();`);
+    expect(drafted).not.toContain('.tee()[');
   });
 
   it('keeps undefined header values and refuses to replay an opaque iterable as empty headers', async () => {
