@@ -1580,7 +1580,7 @@ export class CdpPage {
           if (this.hasOpenDialog()) continue;
           let matched = snapshot.expectedNavIndex === undefined || nowIndex === snapshot.expectedNavIndex;
           if (!matched) {
-            const history = await this.session.send('Page.getNavigationHistory');
+            const history = await this.raceWait(this.session.send('Page.getNavigationHistory'), Math.max(1, deadline - Date.now()), signal, 'navigation');
             if (this.documents !== snapshot.documents) break;
             if (this.hasOpenDialog()) continue;
             matched = history.entries[history.currentIndex]?.id === snapshot.entryId;

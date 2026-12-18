@@ -298,7 +298,7 @@ describe.each(browsers)('history moves in $name', ({ name, installed }) => {
         await browser.shown.navigate('/');
         await inPage(
           browser,
-          `new Promise((resolve) => {
+          `return new Promise((resolve) => {
             const frame = document.createElement('iframe');
             frame.src = '/form';
             frame.addEventListener('load', () => {
