@@ -2824,27 +2824,30 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       }
       const ariaLabel = getAttr(el, 'aria-label');
       if (ariaLabel !== null && ariaLabel.trim() !== '') return normalizeText(ariaLabel);
-      if (el instanceof HTMLInputElement && (el.type === 'button' || el.type === 'submit' || el.type === 'reset')) {
-        if (el.value.trim() !== '') return normalizeText(el.value);
-        if (el.type === 'submit') return 'Submit';
-        if (el.type === 'reset') return 'Reset';
-        const btnTitle = getAttr(el, 'title');
-        if (btnTitle !== null && btnTitle.trim() !== '') return normalizeText(btnTitle);
+      const tag = tagOf(el).toLowerCase();
+      if (tag === 'input') {
+        const input = el as Partial<HTMLInputElement>;
+        if (input.type === 'button' || input.type === 'submit' || input.type === 'reset') {
+          if (typeof input.value === 'string' && input.value.trim() !== '') return normalizeText(input.value);
+          if (input.type === 'submit') return 'Submit';
+          if (input.type === 'reset') return 'Reset';
+          const btnTitle = getAttr(el, 'title');
+          if (btnTitle !== null && btnTitle.trim() !== '') return normalizeText(btnTitle);
+        }
       }
-      const isLabelable = el instanceof HTMLButtonElement
-        || el instanceof HTMLInputElement
-        || el instanceof HTMLMeterElement
-        || el instanceof HTMLOutputElement
-        || el instanceof HTMLProgressElement
-        || el instanceof HTMLSelectElement
-        || el instanceof HTMLTextAreaElement;
-      const labels = isLabelable ? el.labels : null;
+      const isLabelable = tag === 'button'
+        || tag === 'input'
+        || tag === 'meter'
+        || tag === 'output'
+        || tag === 'progress'
+        || tag === 'select'
+        || tag === 'textarea';
+      const labels = isLabelable ? (el as Element & { labels?: NodeListOf<HTMLLabelElement> | null }).labels : null;
       if (labels && labels.length > 0) {
         const joined = Array.from(labels).map((label) => normalizeText(rawAccTextOf(label, new Set([el]), false, includeHidden || isAriaHidden(label), false))).filter(Boolean).join(' ');
         if (joined !== '') return joined;
       }
-      if (el instanceof HTMLInputElement && el.type === 'file') return 'Choose File';
-      const tag = tagOf(el).toLowerCase();
+      if (tag === 'input' && (el as HTMLInputElement).type === 'file') return 'Choose File';
       if (tag === 'fieldset' || tag === 'figure' || tag === 'table') {
         const namingTag = tag === 'fieldset' ? 'legend' : tag === 'figure' ? 'figcaption' : 'caption';
         for (let child = firstElChild(el); child !== null; child = nextElSibling(child)) {

@@ -424,8 +424,8 @@ const PAGE_READ = `function (options, selectors, base64, enterFrames, textPatter
       }
       const ariaLabel = getAttr(element, 'aria-label');
       if (ariaLabel !== null && ariaLabel.trim() !== '') return [ariaLabel];
-      const labelableTag = nodeNameOf(element);
-      const associated = (labelableTag === 'BUTTON' || labelableTag === 'INPUT' || labelableTag === 'METER' || labelableTag === 'OUTPUT' || labelableTag === 'PROGRESS' || labelableTag === 'SELECT' || labelableTag === 'TEXTAREA')
+      const labelableTag = nodeNameOf(element).toLowerCase();
+      const associated = (labelableTag === 'button' || labelableTag === 'input' || labelableTag === 'meter' || labelableTag === 'output' || labelableTag === 'progress' || labelableTag === 'select' || labelableTag === 'textarea')
         ? element.labels
         : null;
       if (associated && associated.length > 0) {
