@@ -182,6 +182,11 @@ function opaqueRoute(location: string): string {
 
 const RECORD_REFERENCE = new RegExp(UUID.source + '|[a-z]+_[a-z0-9]{12,}|\\d+', 'gi');
 
+/** A numeric parameter loses the padding that a device can show in its title. */
+function recordReferences(text: string): string[] {
+  return (text.toLowerCase().match(RECORD_REFERENCE) ?? []).map((id) => /^\d+$/.test(id) ? id.replace(/^0+(?=\d)/, '') : id);
+}
+
 /**
  * An explicit record reference pins the destination. Moving between two
  * otherwise identical orders also needs the exact title to prove the move.
@@ -191,8 +196,8 @@ export function destinationMatcher(start: string | undefined, end: string | unde
   if (opaqueRoute(end) !== end) {
     if (start !== undefined && sameRoute(start, end)) return (path) => path === end;
     const [, title] = splitOnce(end, ' / ');
-    const ids = new Set(references().toLowerCase().match(RECORD_REFERENCE));
-    if (title.toLowerCase().match(RECORD_REFERENCE)?.some((id) => ids.has(id))) return (path) => path === end;
+    const ids = new Set(recordReferences(references()));
+    if (recordReferences(title).some((id) => ids.has(id))) return (path) => path === end;
   }
   return (path) => sameRoute(end, path);
 }

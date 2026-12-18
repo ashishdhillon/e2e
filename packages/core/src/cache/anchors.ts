@@ -156,24 +156,32 @@ function recurringAnchors(fresh: readonly AnchorNode[], previous: readonly Trace
   if (!routeMoved && !fresh.some(({ key, descriptor }) => keys.has(key) && ANNOUNCEMENT_ROLES.has(descriptor.role ?? ''))) return fresh;
   // A heading alone cannot replace the only message about what happened.
   if (previous.some(isProgress) && !fresh.some(({ descriptor }) => isProgress(descriptor))) return fresh;
+  const freshKeys = new Set(fresh.map(({ key }) => key));
+  const missingText = previous.filter((anchor) => isPlainText(anchor) && !freshKeys.has(anchorKey(anchor)));
   const directory = routeMoved && fresh.some(({ key, descriptor }) =>
     keys.has(key) && descriptor.role === 'heading' && anchorTexts(descriptor).some((text) => /^(?:customers|contacts|members|people|users)$/i.test(text)),
   );
-  const replacedMessage = routeMoved && previous.some((anchor) => {
-    if (!isMessage(anchor, directory)) return false;
-    const oldKey = anchorKey(anchor);
-    return !fresh.some(({ key }) => key === oldKey);
+  return fresh.filter(({ key, descriptor }) => {
+    if (keys.has(key) || isOutcome(descriptor, routeMoved)) return true;
+    if (!isPlainText(descriptor)) return false;
+    if (!routeMoved) return true;
+    if (missingText.length === 0) return false;
+    return !directory || !missingText.every((old) => changedDirectoryName(old, descriptor));
   });
-  return fresh.filter(({ key, descriptor }) =>
-    keys.has(key) || isOutcome(descriptor, routeMoved) ||
-    (routeMoved ? replacedMessage && isMessage(descriptor, directory) : isPlainText(descriptor)),
-  );
 }
 
-/** Keep plain messages even when neither wording uses a known progress term. */
-function isMessage(anchor: TraceTargetDescriptor, directory: boolean): boolean {
-  if (!isPlainText(anchor) || !anchorTexts(anchor).some((value) => /\S\s+\S/.test(value))) return false;
-  return !directory || !anchorTexts(anchor).every((value) => /^\p{Lu}[\p{L}'-]*(?: \p{Lu}[\p{L}'-]*)*$/u.test(value));
+/**
+ * A directory can expose a person's name as plain text. Only discard a
+ * replacement when both look like names and share no words. For example,
+ * "Customer Created" and "Customer Added" still identify the same result.
+ */
+function changedDirectoryName(before: TraceTargetDescriptor, after: TraceTargetDescriptor): boolean {
+  const name = /^\p{Lu}[\p{L}'-]+(?: \p{Lu}[\p{L}'-]+)+$/u;
+  const old = before.text ?? before.name;
+  const next = after.text ?? after.name;
+  if (!old || !next || !name.test(old) || !name.test(next)) return false;
+  const words = new Set(old.split(' '));
+  return !next.split(' ').some((word) => words.has(word));
 }
 
 /** A list row can change between visits, even when it contains several words. */
@@ -460,8 +468,8 @@ export function deltaMismatch(
 ): DeltaMismatch | undefined {
   const live = projectAnchors(nodes);
   const appeared = delta.endAnchors ?? [];
-  const moved = delta.startPath !== undefined && delta.endPath !== undefined && !sameRoute(delta.startPath, delta.endPath, 'exact');
-  const missing = appeared.filter((anchor) => !appearedIn(anchor, live, moved));
+  const appearedIn = appearanceMatcher(delta);
+  const missing = appeared.filter((anchor) => !appearedIn(anchor, live));
   const present = (delta.goneAnchors ?? []).filter((anchor) => anchorIn(anchor, live));
   const before = projectAnchors(beforeNodes).filter((anchor) => isAlert(anchor.descriptor));
   const unrecordedAlerts = live
@@ -508,6 +516,7 @@ export function deltaEvidenced(
   const outcome = [...appeared, ...gone].some((anchor) => !echoes(anchor));
   const counted = (anchor: TraceTargetDescriptor) => !outcome || !echoes(anchor);
   const baseline = projectAnchors(baselineNodes);
+  const appearedIn = appearanceMatcher(delta);
   return (
     appeared.some((anchor) => counted(anchor) && !appearedIn(anchor, baseline)) ||
     gone.some((anchor) => counted(anchor) && anchorIn(anchor, baseline))
@@ -529,9 +538,10 @@ function anchorIn(anchor: TraceTargetDescriptor, nodes: readonly AnchorNode[]): 
   return anchorOnTiers(anchor, nodes, (tier) => tier.kind !== 'shape');
 }
 
-/** Whether an anchor that appeared is on screen, on any tier: a minted test id matches any node of its shape. */
-function appearedIn(anchor: TraceTargetDescriptor, nodes: readonly AnchorNode[], destination = false): boolean {
-  return anchorOnTiers(anchor, nodes, () => true, destination);
+/** The baseline and final screen must agree on what counts as the same result. */
+function appearanceMatcher(delta: RecordedDelta) {
+  const destination = delta.startPath !== undefined && delta.endPath !== undefined && !sameRoute(delta.startPath, delta.endPath, 'exact');
+  return (anchor: TraceTargetDescriptor, nodes: readonly AnchorNode[]) => anchorOnTiers(anchor, nodes, () => true, destination);
 }
 
 /**

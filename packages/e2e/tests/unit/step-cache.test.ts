@@ -451,16 +451,20 @@ describe('StepTraceSession', () => {
     }
   });
 
-  it('requires a specific mobile order named in the step or its target', async () => {
+  it('requires the order named by the instruction, target or numeric parameter', async () => {
     const startPath = 'com.acme.app / Orders';
-    const endPath = 'com.acme.app / Order #100';
-    for (const [instruction, name] of [['Open order 100', 'Open'], ['Open the selected order', 'Order #100']] as const) {
+    const endPath = 'com.acme.app / Order #00100';
+    for (const [instruction, name, params] of [
+      ['Open order 00100', 'Open', undefined],
+      ['Open the selected order', 'Order #00100', undefined],
+      ['Open the specified order', 'Open', { order: 100 }],
+    ] as const) {
       const target = { role: 'button', name };
       const cache = entryContext({ startPath, endPath, actions: [{ name: 'tap', summary: 'tap order', target }] });
       const session = makeSession(cache, {
-        ...makeHost([startPath, 'com.acme.app / Order #101'], [[{ ...target, ref: { id: 's', revision: 'r1' } }], []]),
+        ...makeHost([startPath, 'com.acme.app / Order #00101'], [[{ ...target, ref: { id: 's', revision: 'r1' } }], []]),
         actions: { tap: async () => undefined } as unknown as ExecutorActions,
-      }, { instruction });
+      }, { instruction, params });
       expect(await session.begin(), instruction).toBeUndefined();
       expect(session.replayedPrefix?.stopReason).toBe('end-mismatch');
     }
@@ -600,17 +604,21 @@ describe('StepTraceSession', () => {
     expect(wrong.replayedPrefix?.stopReason).toBe('end-mismatch');
   });
 
-  it('keeps a fresh check when nothing recurs on the same screen, but can verify a navigation by route alone', async () => {
-    const fresh = { role: 'text', text: 'Bob' };
-    const row = { ref: { id: 'row', revision: 'r1' }, ...fresh };
-    for (const start of ['/customers', '/pricing']) {
-      const context = entryContext({ endPath: '/customers', endAnchors: [{ role: 'text', text: 'Alice' }] });
+  it('requires the fresh result unless navigation alone can verify a changing list row', async () => {
+    for (const [start, role, old, text] of [
+      ['/customers', 'listitem', 'Alice', 'Bob'],
+      ['/pricing', 'listitem', 'Alice', 'Bob'],
+      ['/pricing', 'text', 'Imported', 'Saved'],
+    ] as const) {
+      const fresh = { role, text };
+      const row = { ref: { id: 'row', revision: 'r1' }, ...fresh };
+      const context = entryContext({ endPath: '/customers', endAnchors: [{ role, text: old }] });
       const session = recordingSession(context, [start, '/customers', '/customers'], [[], [row]]);
       await session.begin();
       expect(session.replayedPrefix?.stopReason).toBe('end-mismatch');
-      await session.conclude('passed', 'customer visible');
+      await session.conclude('passed', 'customers imported');
       const trace = stagedTrace(context);
-      expect(trace.endAnchors).toEqual(start === '/customers' ? [fresh] : undefined);
+      expect(trace.endAnchors).toEqual(start === '/pricing' && role === 'listitem' ? undefined : [fresh]);
       const unchanged = recordingSession(entryContext(trace), ['/customers', '/customers'], [[]]);
       expect(await unchanged.begin()).toBeUndefined();
       expect(unchanged.replayedPrefix?.stopReason).toBe('end-mismatch');

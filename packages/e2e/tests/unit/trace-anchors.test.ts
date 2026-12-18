@@ -375,9 +375,9 @@ describe('dynamic screen anchors', () => {
 
   it('finds recurring anchors before the cap and records fresh test IDs and removals', () => {
     const start = screen({ role: 'button', name: 'Pay' });
-    const rows = Array.from({ length: MAX_TRACE_ANCHORS }, (_, i) => ({ text: `Customer ${i}` }));
+    const rows = Array.from({ length: MAX_TRACE_ANCHORS }, (_, i) => ({ role: 'listitem', text: `Customer ${i}` }));
     const end = screen(...rows, { ...receipt, testId: 'new' }, { text: 'Thank you' });
-    const previous = [{ ...receipt, testId: 'old' }, { text: 'Thank you' }, { text: 'Alice' }];
+    const previous = [{ ...receipt, testId: 'old' }, { text: 'Thank you' }, { role: 'listitem', text: 'Alice' }];
     expect(describeDelta(start, end, true, previous)).toEqual({
       appeared: [{ ...receipt, testId: 'new' }, { text: 'Thank you' }],
       gone: [{ role: 'button', name: 'Pay' }],
@@ -449,10 +449,14 @@ describe('dynamic screen anchors', () => {
     expect(deltaMismatch({ endAnchors }, screen(intro, result, ...buttons), screen())?.missing).toEqual([{ ...tab, states: ['selected'] }]);
   });
 
-  it.each(['All records are ready', 'Your files are in the library'])('keeps "%s" when only the import heading recurs', (text) => {
-    const title = { role: 'heading', name: 'Import' };
+  it.each([
+    ['Import', 'All records are available', 'Your files are in the library'],
+    ['Import', 'Imported', 'All rows are in'],
+    ['Customers', 'Customer Created', 'Customer Added'],
+  ])('keeps the result on %s when "%s" changes to "%s"', (name, old, text) => {
+    const title = { role: 'heading', name };
     const result = { text };
-    const previous = [title, { text: 'All records are available' }];
+    const previous = [title, { text: old }];
     const { appeared: endAnchors } = describeDelta(screen(), screen(title, result), true, previous);
     expect(deltaMismatch({ endAnchors }, screen(title), screen())?.missing).toEqual([result]);
   });

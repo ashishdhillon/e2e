@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { redactNode } from '../../src/agent/observation.ts';
-import { deltaMismatch, describeDelta } from '../../src/cache/anchors.ts';
+import { deltaEvidenced, deltaMismatch, describeDelta } from '../../src/cache/anchors.ts';
 import type { SemanticNode } from '../../src/engine/surface.ts';
 
 /** A screen in observation order with no registered secrets. */
@@ -34,6 +34,8 @@ describe('dynamic screens', () => {
     const trace = { startPath: '/request', endPath: '/refund', endAnchors: appeared };
     const updated = screen(heading, { text: 'Refund approved: $19.99 for Order #4822' });
     expect(deltaMismatch(trace, updated, start)).toBeUndefined();
+    expect(deltaEvidenced(trace, screen(heading), [])).toBe(true);
+    expect(deltaEvidenced(trace, updated, [])).toBe(false);
     const denied = screen(heading, { text: 'Refund denied: $10 for Order #4821' });
     expect(deltaMismatch(trace, denied, start)?.missing).toEqual([message]);
     expect(deltaMismatch({ ...trace, startPath: '/refund' }, updated, start)?.missing).toEqual([message]);
