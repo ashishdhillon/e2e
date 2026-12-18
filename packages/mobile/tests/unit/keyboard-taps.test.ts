@@ -114,6 +114,19 @@ describe('keyboard tap safety', () => {
     expect(h.fake.methods()).not.toContain('interactions.press');
   });
 
+  it('does not use a lone dock button in a cut tree to clear a point over the missing keys', async () => {
+    const h = harness();
+    await openHandle(h);
+    const nodes = [SETTINGS_NODES[0], { ref: 'e2', index: 1, parentIndex: 0, type: 'Button', role: 'UIKeyboardDockItemButton', rect: { x: 320, y: 805, width: 64, height: 39 } }];
+    const cut = { ...SETTINGS_SNAPSHOT, truncated: true, nodes };
+    h.fake.respond('capture.snapshot', () => cut);
+    await expect(h.handle.performAt!({ x: 40, y: 620 }, { kind: 'tap' }, testCall())).rejects.toMatchObject(blocked);
+    expect(h.fake.methods()).not.toContain('interactions.press');
+    h.fake.respond('capture.snapshot', () => ({ ...cut, keyboard }));
+    await h.handle.performAt!({ x: 40, y: 120 }, { kind: 'tap' }, testCall());
+    expect(h.fake.lastArgs('interactions.press')).toEqual({ x: 40, y: 120 });
+  });
+
   it.each(['sparse', 'invalid viewport'])('never retries a %s capture after computing a tap point', async failure => {
     const h = harness();
     await openHandle(h);
@@ -153,6 +166,41 @@ describe('keyboard tap safety', () => {
     const moved = await observed(h, 'About');
     await h.handle.performAt!({ x: 10, y: moved.rect!.y + 5 }, { kind: 'tap' }, testCall());
     expect(h.fake.lastArgs('interactions.press')).toEqual({ x: 10, y: 305 });
+  });
+
+  it.each(['a viewport read', 'an unrelated locator', 'a second moving locator', 'an unrelated tap'])('keeps the original moving bounds after %s', async step => {
+    const h = harness();
+    await openHandle(h);
+    h.fake.respond('capture.snapshot', () => moving);
+    await h.handle.locate!(testIdQuery('ABOUT'), testCall());
+    if (step === 'a second moving locator') await h.handle.locate!(testIdQuery('BackButton'), testCall());
+    h.fake.respond('capture.snapshot', () => ({ ...SETTINGS_SNAPSHOT, keyboard: { kind: 'absent' } }));
+    if (step === 'a viewport read') await h.handle.observe!({}, testCall());
+    if (step === 'an unrelated locator') await h.handle.locate!(testIdQuery('BackButton'), testCall());
+    if (step === 'an unrelated tap') await h.handle.performAt!({ x: 50, y: 40 }, { kind: 'tap' }, testCall());
+    const at = { x: 195, y: 125 };
+    const tap = () => h.handle.performAt!(at, { kind: 'tap' }, testCall());
+    await expect(tap()).rejects.toMatchObject(blocked);
+    expect(h.fake.lastArgs('interactions.press')).not.toEqual(at);
+    await h.handle.locate!(testIdQuery('ABOUT'), testCall());
+    await tap();
+    expect(h.fake.lastArgs('interactions.press')).toEqual(at);
+  });
+
+  it('keeps a refused bare point blocked until a locator refreshes that point', async () => {
+    const h = harness();
+    await openHandle(h);
+    h.fake.respond('capture.snapshot', () => moving);
+    const at = { x: 195, y: 125 };
+    const tap = () => h.handle.performAt!(at, { kind: 'tap' }, testCall());
+    await expect(tap()).rejects.toMatchObject(blocked);
+    h.fake.respond('capture.snapshot', () => ({ ...SETTINGS_SNAPSHOT, keyboard: { kind: 'absent' } }));
+    await h.handle.locate!(testIdQuery('BackButton'), testCall());
+    await expect(tap()).rejects.toMatchObject(blocked);
+    expect(h.fake.methods()).not.toContain('interactions.press');
+    await h.handle.locate!(testIdQuery('ABOUT'), testCall());
+    await tap();
+    expect(h.fake.lastArgs('interactions.press')).toEqual(at);
   });
 
   it('keeps an agent point blocked until it observes the settled screen', async () => {
