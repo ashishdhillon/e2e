@@ -23,7 +23,7 @@
  * else matched (`deltaMismatch`).
  */
 
-import type { RedactedNode } from '../agent/observation.ts';
+import { INTERACTIVE_ROLES, type RedactedNode } from '../agent/observation.ts';
 import { describeTarget } from '../agent/actions.ts';
 import { CLOCK_TIME, DAY_MONTH_DATE, ISO_DATE, MONTH_DAY_DATE } from '../internal/dates.ts';
 import { bound, collapseText } from '../internal/text.ts';
@@ -76,10 +76,13 @@ const ANNOUNCEMENT_ROLES: ReadonlySet<string> = new Set(['alert', 'alertdialog',
  */
 const ALERT_ROLES: ReadonlySet<string> = new Set(['alert', 'alertdialog']);
 
+/** After navigation, these identify the screen even when its list rows change. */
+const SCREEN_ROLES: ReadonlySet<string> = new Set(['heading', 'navigation', 'button', 'link', 'tab', 'tablist']);
+
 /**
  * Derives one step's delta between its starting observation and its passing
- * one. Each side is ordered announcements first, then leaves, then
- * containers, each in document order: a container's accessible name is
+ * one. Announcements come first, followed on a route change by controls
+ * and headings, then leaves and containers. A container's accessible name is
  * usually the concatenation of its children's, so it repeats what the
  * leaves already say, and on a list-heavy screen those repeats would crowd
  * the one status line that names the effect out of the cap. `routeMoved`
@@ -102,6 +105,7 @@ export function describeDelta(
   startNodes: ReadonlyMap<string, RedactedNode>,
   endNodes: ReadonlyMap<string, RedactedNode>,
   routeMoved: boolean,
+  previousEndAnchors?: readonly TraceTargetDescriptor[],
 ): StepDelta {
   const start = projectAnchors(startNodes);
   const end = projectAnchors(endNodes);
@@ -110,11 +114,24 @@ export function describeDelta(
   const appeared = deltaSide(end, start, (anchor) => startKeys.has(anchor.key), routeMoved);
   const candidates = anchorCandidates(end);
   const gone = deltaSide(start, end, ({ key, descriptor }) => endKeys.has(key) || anchorIn(descriptor, candidates(descriptor)), routeMoved);
-  const pick = (side: DeltaSide, other: DeltaSide) => {
-    const kept = side.stable.length > 0 ? side.stable : other.stable.length > 0 ? side.withCounts : side.all;
-    return kept.slice(0, MAX_TRACE_ANCHORS).map((anchor) => anchor.descriptor);
-  };
-  return { appeared: pick(appeared, gone), gone: pick(gone, appeared) };
+  const pick = (side: DeltaSide, other: DeltaSide) =>
+    side.stable.length > 0 ? side.stable : other.stable.length > 0 ? side.withCounts : side.all;
+  const capped = (nodes: readonly AnchorNode[]) => nodes.slice(0, MAX_TRACE_ANCHORS).map((anchor) => anchor.descriptor);
+  const fresh = pick(appeared, gone);
+  const kept = previousEndAnchors === undefined ? fresh : recurringAnchors(fresh, previousEndAnchors, routeMoved);
+  return { appeared: capped(kept), gone: capped(pick(gone, appeared)) };
+}
+
+/**
+ * After a confirmation without repair, keep the effects both runs saw.
+ * Intersect before the cap so new list rows cannot displace a known anchor.
+ * Announcements and control changes still describe the outcome. Without a
+ * shared anchor or a route change, keep the fresh check in full.
+ */
+function recurringAnchors(fresh: readonly AnchorNode[], previous: readonly TraceTargetDescriptor[], routeMoved: boolean): readonly AnchorNode[] {
+  const keys = new Set(previous.map(anchorKey));
+  if (!routeMoved && !fresh.some((anchor) => keys.has(anchor.key))) return fresh;
+  return fresh.filter(({ key, descriptor }) => keys.has(key) || isOutcome(descriptor, routeMoved));
 }
 
 /**
@@ -186,20 +203,21 @@ function deltaSide(
   };
   const seen = new Set<string>();
   const announcements: AnchorNode[] = [];
+  const structural: AnchorNode[] = [];
   const leaves: AnchorNode[] = [];
   const containers: AnchorNode[] = [];
   for (const anchor of nodes) {
     if (seen.has(anchor.key) || inOther(anchor)) continue;
     seen.add(anchor.key);
     const role = anchor.descriptor.role ?? '';
-    (ANNOUNCEMENT_ROLES.has(role) ? announcements : anchor.leaf ? leaves : containers).push(anchor);
+    if (ANNOUNCEMENT_ROLES.has(role)) announcements.push(anchor);
+    else if (routeMoved && (anchor.descriptor.testId !== undefined || SCREEN_ROLES.has(role))) structural.push(anchor);
+    else (anchor.leaf ? leaves : containers).push(anchor);
   }
-  const all = [...announcements, ...leaves, ...containers];
-  return {
-    all,
-    stable: all.filter((anchor) => isAlert(anchor.descriptor) || !isVolatileAnchor(anchor.descriptor, countIsData)),
-    withCounts: all.filter((anchor) => isAlert(anchor.descriptor) || !isTextVolatile(anchor.descriptor)),
-  };
+  const all = [...announcements, ...structural, ...leaves, ...containers];
+  const withCounts = all.filter(({ descriptor }) => isAlert(descriptor) || !isTextVolatile(descriptor, routeMoved));
+  const stable = withCounts.filter(({ descriptor }) => isAlert(descriptor) || !hasCount(descriptor) || !countIsData(descriptor));
+  return { all, stable, withCounts };
 }
 
 /**
@@ -220,6 +238,9 @@ const VOLATILE_TEXT: readonly RegExp[] = [
   ISO_DATE,
   CLOCK_TIME,
 ];
+
+/** Dynamic display data. Keep amounts and record numbers exact in alerts. */
+const DISPLAY_DATA = /\p{Sc}\s*\d|\d\s*(?:\p{Sc}|%)|#\d+\b|\b[A-Za-z]+-\d{2,}\b/u;
 
 /**
  * A count that names what it counts: a pagination range, `12 items`, `3
@@ -257,15 +278,30 @@ function isBareNumber(anchor: TraceTargetDescriptor): boolean {
   return label !== undefined && /^\d+$/.test(label) && anchor.testId === undefined && (anchor.name === undefined || anchor.text === undefined || anchor.name === anchor.text);
 }
 
-/** Whether an anchor's text, or a minted test id that is all it has, cannot read the same on the next run; `countIsData` decides an anchor holding a count. */
-function isVolatileAnchor(anchor: TraceTargetDescriptor, countIsData: (anchor: TraceTargetDescriptor) => boolean): boolean {
-  if (isTextVolatile(anchor)) return true;
-  return anchorTexts(anchor).some((value) => COUNT_TEXT.some((pattern) => pattern.test(value))) && countIsData(anchor);
+/** Whether any label or value reports a count. */
+function hasCount(anchor: TraceTargetDescriptor): boolean {
+  return anchorTexts(anchor).some((value) => COUNT_TEXT.some((pattern) => pattern.test(value)));
 }
 
-/** Whether an anchor is a clock, date, minted id or bare number: never a step's result, whatever the other side shows. */
-function isTextVolatile(anchor: TraceTargetDescriptor): boolean {
-  return isBareNumber(anchor) || descriptorTiers(anchor).some((tier) => tier.kind === 'shape') || anchorTexts(anchor).some((value) => VOLATILE_TEXT.some((pattern) => pattern.test(value)));
+/** A price in a checkbox label or a percentage in an import result must not hide the effect. */
+function isOutcome(anchor: TraceTargetDescriptor, routeMoved: boolean): boolean {
+  const role = anchor.role ?? '';
+  return (
+    ANNOUNCEMENT_ROLES.has(role) ||
+    anchor.states !== undefined ||
+    (INTERACTIVE_ROLES.has(role) && (!routeMoved || anchor.value !== undefined)) ||
+    (!routeMoved && hasCount(anchor))
+  );
+}
+
+/** Whether an anchor says only transient text or identifies itself only by a minted test id. */
+function isTextVolatile(anchor: TraceTargetDescriptor, routeMoved: boolean): boolean {
+  if (isBareNumber(anchor) || descriptorTiers(anchor).some((tier) => tier.kind === 'shape')) return true;
+  const texts = anchorTexts(anchor);
+  return (
+    texts.some((value) => VOLATILE_TEXT.some((pattern) => pattern.test(value))) ||
+    (texts.some((value) => DISPLAY_DATA.test(value)) && !isOutcome(anchor, routeMoved))
+  );
 }
 
 /** The texts an anchor can say its text in: its text, name and value. */

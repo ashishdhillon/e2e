@@ -211,12 +211,11 @@ export class StepTraceSession {
   /** True while `replayTrace` is running recorded actions, before any hand-off to the live executor. */
   private replayingTrace = false;
   /**
-   * Actions and gaps the executor recorded after an end-mismatch hand-off;
-   * undefined without one. Counted here, not read off the recording: a
-   * scroll that repeats the replayed one folds into it and leaves the
-   * recording's length as it was.
+   * The expanded trace until the executor acts after an end mismatch.
+   * A repeated scroll folds into the replayed one, so recording length
+   * alone cannot tell whether the executor repaired the flow.
    */
-  private actionsAfterEndMismatch: number | undefined;
+  private endMismatch: ActionTrace | 'repaired' | undefined;
 
   constructor(host: StepCacheHost, options: StepCacheOptions) {
     this.host = host;
@@ -249,14 +248,14 @@ export class StepTraceSession {
   /** Records one committed grammar action into the step trace. */
   record(action: RecordableAction): void {
     this.recorder?.record(action);
-    this.countAfterEndMismatch();
+    this.markRepair();
   }
 
   /** Records one project-tool call as a replay-ending gap. */
   recordGap(toolName: string): void {
     if (toolName === this.toolStop?.tool) this.calledStopTool = true;
     this.recorder?.recordGap(toolName);
-    this.countAfterEndMismatch();
+    this.markRepair();
   }
 
   /**
@@ -286,7 +285,7 @@ export class StepTraceSession {
   /** Records a fill whose value was this run's data as a replay-ending gap, with the rule that said so. */
   recordDerivedGap(reason: DerivedReason): void {
     this.recorder?.recordDerivedGap(reason);
-    this.countAfterEndMismatch();
+    this.markRepair();
   }
 
   /** How many actions the step's recording holds, gaps included; undefined when this step records nothing. */
@@ -444,7 +443,7 @@ export class StepTraceSession {
         if (this.consumedReplay && this.toolStop?.kind !== 'threw') await this.evict();
         return;
       case 'passed':
-        if (this.repairedAfterEndMismatch()) await this.evict();
+        if (this.endMismatch === 'repaired') await this.evict();
         else if (this.replayedWhole || this.keepsEntryAfterThrow()) {
           this.cache.staged.push({
             kind: 'keep',
@@ -453,7 +452,7 @@ export class StepTraceSession {
             recordedFor: recordedProvenance(this.claim.step, this.options.redact),
           });
         } else {
-          const staged = await this.stage(recorder, verdictSummary, recordedBy);
+          const staged = await this.stage(recorder, verdictSummary, recordedBy, this.endMismatch);
           if (staged !== 'staged' && this.readEntryHit) await this.evict();
           else if (staged === 'no-change') this.cache.staged.push({ kind: 'decided', outcome: 'no-change', keyHash: this.keyHash, step: this.options.step });
         }
@@ -602,6 +601,7 @@ export class StepTraceSession {
       this.info = this.missed(stopReason, outcome.total, outcome.derived, detail);
       return undefined;
     }
+    if (stopReason === 'end-mismatch') this.endMismatch = trace;
     this.handOff(outcome, stopReason, detail);
     return undefined;
   }
@@ -689,7 +689,6 @@ export class StepTraceSession {
 
   private handOff(outcome: ReplayOutcome, stopReason: HandOffReason, detail: string | undefined): void {
     this.handedOffMs = Date.now();
-    if (stopReason === 'end-mismatch') this.actionsAfterEndMismatch = 0;
     this.prefix = {
       // Checked again against the ledger as it is now: a secret the replay
       // resolved after a tool returned it or an action typed it (a lazy
@@ -742,7 +741,12 @@ export class StepTraceSession {
    * does a step that changed nothing a replay could check, no node and no
    * route: a trace without its check would replay on mechanics alone.
    */
-  private async stage(recorder: TraceRecorder, verdictSummary: string | undefined, recordedBy: RecordedModel | undefined): Promise<StageOutcome> {
+  private async stage(
+    recorder: TraceRecorder,
+    verdictSummary: string | undefined,
+    recordedBy: RecordedModel | undefined,
+    confirmed?: ActionTrace,
+  ): Promise<StageOutcome> {
     if (!this.host.traceEligible || this.startNodes === undefined || recorder.recordedCount === 0) return 'skipped';
     const observation = await probeScreen(this.host, 'held-still');
     if (!this.host.traceEligible || observation?.kind !== 'semantic') return 'skipped';
@@ -751,7 +755,8 @@ export class StepTraceSession {
     // the ledger as it is now, an unchanged node is no delta.
     const startNodes = redactNodesAgain(this.startNodes, this.redaction);
     const routeMoved = this.startPath !== undefined && endPath !== undefined && !sameRoute(this.startPath, endPath);
-    const delta = describeDelta(startNodes, endNodes, routeMoved);
+    const sameDestination = confirmed?.endPath === undefined || (endPath !== undefined && sameRoute(confirmed.endPath, endPath));
+    const delta = describeDelta(startNodes, endNodes, routeMoved, sameDestination ? confirmed?.endAnchors : undefined);
     if (delta.appeared.length === 0 && delta.gone.length === 0 && !routeMoved) return 'no-change';
     const trace = recorder.finalize({
       executor: this.options.executor,
@@ -802,12 +807,9 @@ export class StepTraceSession {
     if (deleted) this.cache.staged.push({ kind: 'decided', outcome: 'evicted', keyHash: this.keyHash, step: this.options.step });
   }
 
-  private countAfterEndMismatch(): void {
-    if (this.actionsAfterEndMismatch !== undefined) this.actionsAfterEndMismatch += 1;
-  }
-
-  private repairedAfterEndMismatch(): boolean {
-    return this.actionsAfterEndMismatch !== undefined && this.actionsAfterEndMismatch > 0;
+  /** Only a hand-off settled without further actions can teach the cache which anchors recur. */
+  private markRepair(): void {
+    if (this.endMismatch !== undefined) this.endMismatch = 'repaired';
   }
 
   /** Cache detail as the report keeps it: redacted, then cut to the schema's bound. */

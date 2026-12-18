@@ -519,6 +519,51 @@ describe('StepTraceSession', () => {
     }
   });
 
+  it('learns the recurring anchors on a no-action hand-off and finishes the next replay without the agent', async () => {
+    const heading = { role: 'heading', name: 'Customers' };
+    const list = (name: string): SemanticNode[] => [
+      { ref: { id: 'title', revision: 'r1' }, ...heading },
+      { ref: { id: 'customer', revision: 'r1' }, role: 'text', text: name },
+    ];
+    const recorded = fakeContext(async () => ({ status: 'miss' }));
+    const first = recordingSession(recorded, ['/pricing', '/customers'], [[], list('Alice')]);
+    await first.begin();
+    first.record({ name: 'navigate', url: '/customers' });
+    await first.conclude('passed', 'opened customers');
+    expect(stagedTrace(recorded).endAnchors).toEqual([heading, { role: 'text', text: 'Alice' }]);
+
+    const healed = entryContext(stagedTrace(recorded));
+    const second = recordingSession(healed, ['/pricing', '/customers', '/customers'], [[], list('Bob')]);
+    expect(await second.begin()).toBeUndefined();
+    expect(second.replayedPrefix?.stopReason).toBe('end-mismatch');
+    await second.conclude('passed', 'customers already open');
+    expect(stagedTrace(healed).endAnchors).toEqual([heading]);
+
+    const third = recordingSession(entryContext(stagedTrace(healed)), ['/pricing', '/customers'], [[], list('Carol')]);
+    expect(await third.begin()).toMatchObject({ status: 'passed' });
+    expect(third.cacheInfo?.mode).toBe('self-finalized');
+    const wrong = recordingSession(entryContext(stagedTrace(healed)), ['/pricing', '/customers'], [[], list('Carol').slice(1)]);
+    expect(await wrong.begin()).toBeUndefined();
+    expect(wrong.replayedPrefix?.stopReason).toBe('end-mismatch');
+  });
+
+  it('keeps a fresh check when nothing recurs on the same screen, but can verify a navigation by route alone', async () => {
+    const fresh = { role: 'text', text: 'Bob' };
+    const row = { ref: { id: 'row', revision: 'r1' }, ...fresh };
+    for (const start of ['/customers', '/pricing']) {
+      const context = entryContext({ endPath: '/customers', endAnchors: [{ role: 'text', text: 'Alice' }] });
+      const session = recordingSession(context, [start, '/customers', '/customers'], [[], [row]]);
+      await session.begin();
+      expect(session.replayedPrefix?.stopReason).toBe('end-mismatch');
+      await session.conclude('passed', 'customer visible');
+      const trace = stagedTrace(context);
+      expect(trace.endAnchors).toEqual(start === '/customers' ? [fresh] : undefined);
+      const unchanged = recordingSession(entryContext(trace), ['/customers', '/customers'], [[]]);
+      expect(await unchanged.begin()).toBeUndefined();
+      expect(unchanged.replayedPrefix?.stopReason).toBe('end-mismatch');
+    }
+  });
+
   it('re-records no longer end wait than the entry it healed', async () => {
     vi.useFakeTimers();
     vi.setTimerTickMode('nextTimerAsync');

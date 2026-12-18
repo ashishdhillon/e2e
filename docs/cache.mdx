@@ -182,9 +182,12 @@ across preview URLs that share an `app.identity` and `app.environment`.
   must navigate to another route). State that was already on screen before
   the step doesn't count.
 - An unexpected alert that didn't happen during recording stops the replay.
-- Volatile values like dates, durations, or generated UUIDs are tolerated as
-  long as a stable UI change also happened. A labeled count that appeared on
-  the same screen (like `3 records imported`) must still match on replay.
+- Replay can ignore dates, durations, generated IDs, prices, and percentages
+  when another UI change confirms the result. A labeled count that appeared
+  on the same screen (like `3 records imported`) must still match on replay.
+- If the agent confirms the result without taking another action, the cache
+  can use what both runs had in common. For example, a list heading can
+  stay the same even when the first customer changes.
 - Unnamed controls are matched by their position inside their named row,
   list item, or group. If a test ID changes, e2e falls back to role and name
   when that match is unambiguous.

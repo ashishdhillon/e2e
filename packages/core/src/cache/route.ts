@@ -31,8 +31,8 @@
  * both ends of a step: nothing recorded can tell a record's slug from a
  * route word, and a screen that looks alike on another route (a settings
  * page and a profile page sharing one layout) is exactly where a wrong link
- * lands. A device engine reports a screen title in place of a URL, which is
- * already a route and compares as itself.
+ * lands. A device reports the foreground app and a screen title instead.
+ * Only the title can contain a record id.
  */
 
 type Route =
@@ -47,6 +47,7 @@ type Route =
   | { readonly kind: 'opaque'; readonly location: string };
 
 const PARAM = ':id';
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
  * A segment shaped like a value the app mints per record: a uuid, a hex or
@@ -58,7 +59,7 @@ const PARAM = ':id';
  * these.
  */
 const MINTED_SEGMENT: readonly RegExp[] = [
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
+  UUID,
   /^[0-9a-f]{8,}$/i,
   /^\d+$/,
   /^(?=(?:[^\d]*\d){2})(?=.*[A-Za-z])[A-Za-z0-9_-]{12,}$/,
@@ -161,10 +162,24 @@ function queryTerms(search: string): string[] {
   return terms.toSorted();
 }
 
+/** Keep the app and literal title words, including short step numbers like "Step 2". */
+function opaqueRoute(location: string): string {
+  const [app, title] = splitOnce(location, ' / ');
+  if (!app || !title || URL.canParse(location)) return location;
+  const normalized = title.replace(/#\d+\b|\b[\w-]+\b/g, (word) => {
+    if (word.startsWith('#')) return `#${PARAM}`;
+    // A dashed title can include a screen name on either side of an id.
+    if (word.includes('-') && !UUID.test(word)) return word.replace(/\b\d{2,}\b/g, PARAM);
+    if (/^\d{1,2}$/.test(word)) return word;
+    return MINTED_SEGMENT.some((pattern) => pattern.test(word)) ? PARAM : word;
+  });
+  return `${app} / ${normalized}`;
+}
+
 /** The route of a location. */
 function routeOf(location: string): Route {
   const parts = locationParts(location);
-  if (parts === undefined) return { kind: 'opaque', location };
+  if (parts === undefined) return { kind: 'opaque', location: opaqueRoute(location) };
   const segments = parts.pathname
     .split('/')
     .filter((raw) => raw !== '')
