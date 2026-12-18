@@ -147,6 +147,7 @@ type StartAppOptions = Pick<AppLaunchOptions, 'launchArguments' | 'permissions'>
  * `coordinates` is the unit of the geometry on Android.
  */
 type RawSnapshot = Partial<Pick<CaptureSnapshotResult, 'nodes' | 'viewport' | 'truncated' | 'appName' | 'appBundleId' | 'snapshotQuality' | 'keyboard' | 'refsGeneration' | 'warnings' | 'coordinates'>>;
+type SnapshotMode = 'once' | 'settle';
 
 /**
  * How far the dismissing drag travels, as a share of the viewport: short
@@ -1571,7 +1572,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     return target;
   }
 
-  private async snapshot(signal: AbortSignal, interactiveOnly: boolean, budget: InputBudget): Promise<RawSnapshot> {
+  private async snapshot(signal: AbortSignal, interactiveOnly: boolean, budget: InputBudget, mode: SnapshotMode = 'settle'): Promise<RawSnapshot> {
     const handle = this.handle;
     let last: RawSnapshot = {};
     let captureMs = 0;
@@ -1585,7 +1586,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       if (signal.aborted) throw new EngineError('CANCELLED', 'snapshot cancelled', { retryable: false });
       const startedAt = Date.now();
       try {
-        last = await this.capture(signal, interactiveOnly, budget);
+        last = await this.capture(signal, interactiveOnly, budget, mode);
       } catch (cause) {
         if (backoffMs > 0 && !signal.aborted && cause instanceof EngineError && cause.code === 'OPERATION_TIMEOUT') {
           if (this.handle !== handle) throw invalidState('the handle has closed');
@@ -1599,19 +1600,19 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       if (last.appBundleId !== undefined || last.appName !== undefined) {
         this.appIdentity = last.appBundleId ?? last.appName;
       }
-      if (last.snapshotQuality?.state !== 'sparse') return last;
+      if (mode === 'once' || last.snapshotQuality?.state !== 'sparse') return last;
     }
     return last;
   }
 
   /**
-   * One capture, taken again once when the iOS runner acquired the tree but
+   * In settle mode, retry once when the iOS runner acquired the tree but
    * failed its own presentation check on it (a viewport it could not read, a
    * malformed graph). The check is per capture and a capture is a read, so
    * the retry is safe; a second failure is the runner's and propagates. Each
    * capture runs under `budget`, so one the budget abandoned is not retried.
    */
-  private async capture(signal: AbortSignal, interactiveOnly: boolean, budget: InputBudget): Promise<RawSnapshot> {
+  private async capture(signal: AbortSignal, interactiveOnly: boolean, budget: InputBudget, mode: SnapshotMode): Promise<RawSnapshot> {
     const take = (): Promise<RawSnapshot> =>
       budget.read((requestSignal) =>
         this.timed('snapshot', this.command('snapshot', async (client) => {
@@ -1623,7 +1624,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     try {
       return await take();
     } catch (cause) {
-      if (signal.aborted || !isSnapshotPresentationFailure(cause)) throw cause;
+      if (mode === 'once' || signal.aborted || !isSnapshotPresentationFailure(cause)) throw cause;
       return take();
     }
   }
@@ -2470,11 +2471,14 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   }
 
   /** Only a node can be resolved again after waiting for the keyboard to settle. */
-  private async tapSnapshot(operation: EngineCall, input: InputBudget, mode: 'once' | 'settle'): Promise<RawSnapshot> {
+  private async tapSnapshot(operation: EngineCall, input: InputBudget, mode: SnapshotMode): Promise<RawSnapshot> {
     // A positioned tap may have read its box mid-slide even if the next capture is stable.
     const latest = this.unchangedCapture;
     const movingAtRead = mode === 'once' && latest?.projected.keyboardSettling && Date.now() - latest.at <= CAPTURE_REUSE_MS;
     const { raw, shown } = await this.keyboardReading(operation.signal, input, mode);
+    if (mode === 'once' && raw.snapshotQuality?.state === 'sparse') {
+      throw notActionable('The iOS screen capture was incomplete. Wait for the screen to settle and check the tap point again.');
+    }
     if (movingAtRead || (typeof shown !== 'boolean' && shown.settling)) {
       throw notActionable('The soft keyboard was moving. Wait for it to settle or call screen.keyboard.dismiss() before tapping.');
     }
@@ -2554,7 +2558,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
    * in settle mode while the keyboard reads as moving and the budget allows. The
    * last reading is answered, settled or not.
    */
-  private async keyboardReading(signal: AbortSignal, input: InputBudget, mode: 'once' | 'settle' = 'settle'): Promise<{ readonly raw: RawSnapshot; readonly shown: boolean | KeyboardUnknown }> {
+  private async keyboardReading(signal: AbortSignal, input: InputBudget, mode: SnapshotMode = 'settle'): Promise<{ readonly raw: RawSnapshot; readonly shown: boolean | KeyboardUnknown }> {
     let reading: { readonly raw: RawSnapshot; readonly shown: boolean | KeyboardUnknown } | undefined;
     let captureMs = 0;
     for (const backoffMs of KEYBOARD_SETTLE_BACKOFF_MS) {
@@ -2564,7 +2568,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
         await sleep(backoffMs, signal);
       }
       const startedAt = Date.now();
-      const raw = await this.snapshot(signal, false, input);
+      const raw = await this.snapshot(signal, false, input, mode);
       // Drop the cached capture since this raw snapshot supersedes it without being projected.
       this.unchangedCapture = undefined;
       captureMs = Date.now() - startedAt;

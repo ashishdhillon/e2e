@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { CaptureSnapshotResult } from 'agent-device';
+import { AppError, type CaptureSnapshotResult } from 'agent-device';
 import { autoAdvanceTimers, observed, testIdQuery } from '../helpers/engine.ts';
 import { harness, openHandle, operation, testCall } from '../helpers/harness.ts';
 import { SETTINGS_NODES, SETTINGS_SNAPSHOT } from '../helpers/fake-client.ts';
@@ -99,6 +99,25 @@ describe('keyboard tap safety', () => {
     await openHandle(h);
     h.fake.respond('capture.snapshot', () => ({ ...SETTINGS_SNAPSHOT, keyboard: { kind: 'visibility-only', visible: true } }));
     await expect(h.handle.performAt!({ x: 350, y: 835 }, { kind: 'tap' }, testCall())).rejects.toMatchObject(blocked);
+    expect(h.fake.methods()).not.toContain('interactions.press');
+  });
+
+  it.each(['sparse', 'invalid viewport'])('never retries a %s capture after computing a tap point', async failure => {
+    const h = harness();
+    await openHandle(h);
+    const [about] = await h.handle.locate!(testIdQuery('ABOUT'), testCall());
+    let reads = 0;
+    h.fake.respond('capture.snapshot', () => {
+      if (++reads > 1) return SETTINGS_SNAPSHOT;
+      if (failure === 'invalid viewport') throw new AppError('IOS_SNAPSHOT_ENGINE_FAILED', 'invalid viewport');
+      return { nodes: [SETTINGS_NODES[0]], snapshotQuality: { state: 'sparse' }, keyboard: { kind: 'absent' } };
+    });
+    const at = { x: 10, y: about!.rect!.y + 5 };
+    await expect(h.handle.performAt!(at, { kind: 'tap' }, testCall())).rejects.toMatchObject({
+      code: failure === 'sparse' ? 'NOT_ACTIONABLE' : 'ENGINE_FAILURE',
+      retryable: false,
+    });
+    expect(reads).toBe(1);
     expect(h.fake.methods()).not.toContain('interactions.press');
   });
 
