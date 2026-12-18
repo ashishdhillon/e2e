@@ -15,7 +15,7 @@
 import { deltaEvidenced, deltaMismatch, describeDelta, type DeltaMismatch } from '../cache/anchors.ts';
 import type { AgentCacheContext, ClaimedKey, TraceStep } from '../cache/context.ts';
 import { decideTraceReplay, opensWithNavigate, type TraceReplayMissReason } from '../cache/decide.ts';
-import { sameRoute } from '../cache/route.ts';
+import { destinationMatcher, sameRoute } from '../cache/route.ts';
 import { keyContextChanges, type CacheAgentIdentity } from '../cache/identity.ts';
 import { recordedProvenance, TraceRecorder, type CompletedToolCall } from '../cache/recorder.ts';
 import { expandTrace, templateParams, templatesCollide, templateText, templateTrace, type ParamTemplate } from '../cache/template.ts';
@@ -514,6 +514,15 @@ export class StepTraceSession {
     return observation;
   }
 
+  /** Only read the step inputs when the destination could have a generated record id. */
+  private destination(trace: ActionTrace): (path: string) => boolean {
+    return destinationMatcher(trace.startPath, trace.endPath, () => {
+      const { instruction, params } = this.options;
+      const targets = inputTargets(trace).flatMap(({ name, text, testId }) => [name, text, testId]);
+      return [instruction, ...jsonWords(params ?? {}, { keys: false }), ...targets].join('\n');
+    });
+  }
+
   /**
    * Replays one hit: decides it against the start path, runs the recorded
    * actions, then checks the postcondition. Actions that all ran prove the
@@ -543,8 +552,9 @@ export class StepTraceSession {
     // the replay ends on, so a free action is preceded by a look until one
     // on the recorded end route has been seen.
     const screens: ObservedScreen[] = start === undefined ? [] : [start];
+    const destination = this.destination(trace);
     const onEndRoute = (screen: ObservedScreen | undefined) =>
-      screen !== undefined && (trace.endPath === undefined || (screen.path !== undefined && sameRoute(screen.path, trace.endPath)));
+      screen !== undefined && (trace.endPath === undefined || (screen.path !== undefined && destination(screen.path)));
     const host = this.host;
     const watched: ReplayHost = {
       get traceEligible() {
@@ -585,7 +595,7 @@ export class StepTraceSession {
     // failed once, so the entry stays unless this run calls the tool
     // itself (`keepsEntryAfterThrow`).
     if (outcome.toolStop?.kind === 'uncacheable') this.recorder?.recordGap(outcome.toolStop.tool);
-    const end = outcome.completed && start?.kind === 'semantic' ? await this.endStateMatches(trace, start, screens) : undefined;
+    const end = outcome.completed && start?.kind === 'semantic' ? await this.endStateMatches(trace, start, screens, destination) : undefined;
     const stopReason: HandOffReason | undefined = outcome.completed
       ? end?.matches === true
         ? undefined
@@ -619,9 +629,9 @@ export class StepTraceSession {
    * an outcome that already showed, or the anchors that did not hold on the
    * last look the wait took on the recorded end route.
    */
-  private async endStateMatches(trace: ActionTrace, start: SemanticScreen, screens: readonly ObservedScreen[]): Promise<EndStateCheck> {
+  private async endStateMatches(trace: ActionTrace, start: SemanticScreen, screens: readonly ObservedScreen[], destination: (path: string) => boolean): Promise<EndStateCheck> {
     if (!this.host.traceEligible) return { matches: false };
-    const arrived = await this.endScreen(trace);
+    const arrived = await this.endScreen(destination);
     if (arrived === undefined) return { matches: false };
     // Both captures may predate a secret the replay resolved; read with the
     // ledger as it is now, an unchanged node is no change.
@@ -638,7 +648,7 @@ export class StepTraceSession {
     // screen that moved on after the route first matched is another screen.
     let mismatch: DeltaMismatch | undefined;
     const holds = (screen: SemanticScreen) => {
-      if (trace.endPath !== undefined && screen.path !== undefined && !sameRoute(screen.path, trace.endPath)) return false;
+      if (screen.path !== undefined && !destination(screen.path)) return false;
       mismatch = deltaMismatch(trace, screen.nodes, beforeNodes);
       return mismatch === undefined;
     };
@@ -656,13 +666,12 @@ export class StepTraceSession {
    * now lands on a page sharing the recorded one's layout is exactly the
    * flow that went wrong.
    */
-  private async endScreen(trace: ActionTrace): Promise<SemanticScreen | undefined> {
+  private async endScreen(destination: (path: string) => boolean): Promise<SemanticScreen | undefined> {
     const startedMs = Date.now();
-    const recorded = trace.endPath;
     for (let attempt = 0; ; attempt += 1) {
       const observation = await probeScreen(this.host, 'raw');
       if (observation?.kind !== 'semantic' || !this.host.traceEligible) return undefined;
-      if (recorded === undefined || observation.path === undefined || sameRoute(recorded, observation.path)) return observation;
+      if (observation.path === undefined || destination(observation.path)) return observation;
       // The last delay repeats until the timeout, as in `pollSettled`.
       const delay = RETRY_DELAYS_MS[attempt] ?? RETRY_DELAYS_MS[RETRY_DELAYS_MS.length - 1]!;
       if (
@@ -754,8 +763,8 @@ export class StepTraceSession {
     // The start capture may predate a secret this step resolved; read with
     // the ledger as it is now, an unchanged node is no delta.
     const startNodes = redactNodesAgain(this.startNodes, this.redaction);
-    const routeMoved = this.startPath !== undefined && endPath !== undefined && !sameRoute(this.startPath, endPath);
-    const sameDestination = confirmed?.endPath === undefined || (endPath !== undefined && sameRoute(confirmed.endPath, endPath));
+    const routeMoved = this.startPath !== undefined && endPath !== undefined && !sameRoute(this.startPath, endPath, 'exact');
+    const sameDestination = confirmed?.endPath === undefined || (endPath !== undefined && this.destination(confirmed)(endPath));
     const delta = describeDelta(startNodes, endNodes, routeMoved, sameDestination ? confirmed?.endAnchors : undefined);
     if (delta.appeared.length === 0 && delta.gone.length === 0 && !routeMoved) return 'no-change';
     const trace = recorder.finalize({
@@ -906,7 +915,7 @@ function inputTargets(trace: ActionTrace): TraceTargetDescriptor[] {
 function baselineScreen(screens: readonly ObservedScreen[], endPath: string | undefined): SemanticScreen | undefined {
   let baseline: SemanticScreen | undefined;
   for (const screen of screens) {
-    if (endPath !== undefined && screen.path !== undefined && !sameRoute(screen.path, endPath)) baseline = undefined;
+    if (endPath !== undefined && screen.path !== undefined && !sameRoute(screen.path, endPath, 'exact')) baseline = undefined;
     else if (screen.kind === 'semantic') baseline ??= screen;
   }
   return baseline;

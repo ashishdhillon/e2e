@@ -27,6 +27,7 @@ import { INTERACTIVE_ROLES, type RedactedNode } from '../agent/observation.ts';
 import { describeTarget } from '../agent/actions.ts';
 import { CLOCK_TIME, DAY_MONTH_DATE, ISO_DATE, MONTH_DAY_DATE } from '../internal/dates.ts';
 import { bound, collapseText } from '../internal/text.ts';
+import { maskRecordIds } from './route.ts';
 import { descriptorTiers, fieldsEqual, tierView, type DescriptorField, type DescriptorTier } from './relocate.ts';
 import {
   MAX_TRACE_ANCHORS,
@@ -116,7 +117,9 @@ export function describeDelta(
   const gone = deltaSide(start, end, ({ key, descriptor }) => endKeys.has(key) || anchorIn(descriptor, candidates(descriptor)), routeMoved);
   const pick = (side: DeltaSide, other: DeltaSide) =>
     side.stable.length > 0 ? side.stable : other.stable.length > 0 ? side.withCounts : side.all;
-  const fresh = pick(appeared, gone);
+  // A status can acknowledge an import before its count changes.
+  const acknowledged = !routeMoved && appeared.stable.some(({ descriptor }) => ANNOUNCEMENT_ROLES.has(descriptor.role ?? ''));
+  const fresh = acknowledged ? appeared.withCounts : pick(appeared, gone);
   const kept = previousEndAnchors === undefined ? fresh : recurringAnchors(fresh, previousEndAnchors, routeMoved);
   return { appeared: capped(kept, routeMoved), gone: capped(pick(gone, appeared), false) };
 }
@@ -125,10 +128,18 @@ export function describeDelta(
 function capped(nodes: readonly AnchorNode[], destination: boolean): TraceTargetDescriptor[] {
   const selected = nodes.slice(0, MAX_TRACE_ANCHORS).map(({ descriptor }) => descriptor);
   if (!destination || nodes.length <= MAX_TRACE_ANCHORS) return selected;
-  const message = nodes.find(({ leaf, descriptor }) => leaf && !isStructural(descriptor) && !isOutcome(descriptor, true));
-  if (!message || selected.includes(message.descriptor)) return selected;
-  const slot = selected.findLastIndex((anchor) => isStructural(anchor) && !isOutcome(anchor, true));
-  if (slot !== -1) selected[slot] = message.descriptor;
+  // Share the cap between destination controls and plain text. The first
+  // line may be introductory copy and the next one the actual result.
+  let remaining = 2;
+  for (const { leaf, descriptor } of nodes) {
+    if (!leaf || !isPlainText(descriptor) || isStructural(descriptor) || isOutcome(descriptor, true)) continue;
+    if (!selected.includes(descriptor)) {
+      const slot = selected.findLastIndex((anchor) => isStructural(anchor) && !isOutcome(anchor, true));
+      if (slot === -1) break;
+      selected[slot] = descriptor;
+    }
+    if (--remaining === 0) break;
+  }
   return selected;
 }
 
@@ -143,18 +154,23 @@ function recurringAnchors(fresh: readonly AnchorNode[], previous: readonly Trace
   if (!routeMoved && !fresh.some(({ key, descriptor }) => keys.has(key) && ANNOUNCEMENT_ROLES.has(descriptor.role ?? ''))) return fresh;
   // A heading alone cannot replace the only message about what happened.
   if (previous.some(isProgress) && !fresh.some(({ descriptor }) => isProgress(descriptor))) return fresh;
-  const replacedMessage = previous.some((anchor) => {
-    if (!isMessage(anchor)) return false;
+  const keepMessages = !routeMoved || previous.some((anchor) => {
+    if (!isMessage(anchor, routeMoved)) return false;
     const oldKey = anchorKey(anchor);
     return !fresh.some(({ key }) => key === oldKey);
   });
-  return fresh.filter(({ key, descriptor }) => keys.has(key) || isOutcome(descriptor, routeMoved) || (replacedMessage && isMessage(descriptor)));
+  return fresh.filter(({ key, descriptor }) => keys.has(key) || isOutcome(descriptor, routeMoved) || (keepMessages && isMessage(descriptor, routeMoved)));
 }
 
 /** Keep plain messages even when neither wording uses a known progress term. */
-function isMessage(anchor: TraceTargetDescriptor): boolean {
+function isMessage(anchor: TraceTargetDescriptor, routeMoved: boolean): boolean {
+  return isPlainText(anchor) && (!routeMoved || anchorTexts(anchor).some((value) => /\S\s+\S/.test(value)));
+}
+
+/** A list row can change between visits, even when it contains several words. */
+function isPlainText(anchor: TraceTargetDescriptor): boolean {
   const role = anchor.role ?? 'text';
-  return (role === 'text' || role === 'paragraph' || role === 'statictext') && anchorTexts(anchor).some((value) => /\S\s+\S/.test(value));
+  return role === 'text' || role === 'paragraph' || role === 'statictext';
 }
 
 /**
@@ -249,7 +265,7 @@ function deltaSide(
   const stable = withCounts.filter(({ descriptor }) => isAlert(descriptor) || !hasCount(descriptor) || !countIsData(descriptor) || isProgress(descriptor));
   // An acknowledgment on the same screen can precede the actual balance update.
   if (routeMoved) {
-    const keep = ({ descriptor }: AnchorNode) => !anchorTexts(descriptor).some((value) => DISPLAY_DATA.test(value)) || isOutcome(descriptor, routeMoved);
+    const keep = ({ descriptor }: AnchorNode) => !anchorTexts(descriptor).some(isDisplayData) || isOutcome(descriptor, routeMoved);
     return { all, stable: stable.filter(keep), withCounts: withCounts.filter(keep) };
   }
   return { all, stable, withCounts };
@@ -275,7 +291,10 @@ const VOLATILE_TEXT: readonly RegExp[] = [
 ];
 
 /** Dynamic display data. Keep amounts and record numbers exact in alerts. */
-const DISPLAY_DATA = /\p{Sc}\s*\d|\d\s*(?:\p{Sc}|%)|#\d+\b|\b[A-Za-z]+-\d{2,}\b/u;
+function isDisplayData(value: string): boolean {
+  return /\p{Sc}\s*\d|\d\s*(?:\p{Sc}|%)|^#\d+$/u.test(value) || maskRecordIds(value) !== value;
+}
+
 const PROGRESS_TEXT = /\b(?:completed?|finished|done|ready|succeeded|failed)\b|\d\s*%\s*(?:progress|processed|imported|uploaded|downloaded|synced|migrated)\b/i;
 const DISCOUNT_TEXT = /\b(?:off|discount|save|savings)\b/i;
 
@@ -337,7 +356,7 @@ function isOutcome(anchor: TraceTargetDescriptor, routeMoved: boolean): boolean 
     isProgress(anchor) ||
     anchor.states !== undefined ||
     (INTERACTIVE_ROLES.has(role) && (!routeMoved || anchor.value !== undefined)) ||
-    (!routeMoved && (hasCount(anchor) || anchorTexts(anchor).some((text) => DISPLAY_DATA.test(text))))
+    (!routeMoved && (hasCount(anchor) || anchorTexts(anchor).some(isDisplayData)))
   );
 }
 

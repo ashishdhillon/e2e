@@ -164,23 +164,43 @@ function queryTerms(search: string): string[] {
   return terms.toSorted();
 }
 
-/** Mobile titles can be stage codes like CheckoutStep100. Only mask UUIDs and labeled IDs. */
-function opaqueRoute(location: string): string {
-  const [app, title] = splitOnce(location, ' / ');
-  if (!app || !title || URL.canParse(location)) return location;
-  const normalized = title
+/** Preserve stage labels such as Step #100 and CheckoutStep100 in titles and anchors. */
+export function maskRecordIds(text: string): string {
+  return text
     // A numeric first group would otherwise match as the entire order number.
     .replace(TITLE_UUID, PARAM)
     .replace(/\b((?:order|receipt|invoice|ticket)(?: #?|#|-))\d+\b/gi, `$1${PARAM}`)
     .replace(/\b((?:INV|ORD|TKT|PROJ|REF)-)\d{2,}\b/g, `$1${PARAM}`)
     .replace(/\b((?:key|token|id) [a-z]+_)(?=[a-z\d]*\d[a-z]+\d)[a-z\d]{12,}\b/gi, `$1${PARAM}`);
-  return `${app} / ${normalized}`;
+}
+
+/** A device title follows an exact bundle id. */
+function opaqueRoute(location: string): string {
+  const [app, title] = splitOnce(location, ' / ');
+  return !app || !title || URL.canParse(location) ? location : `${app} / ${maskRecordIds(title)}`;
+}
+
+const RECORD_REFERENCE = new RegExp(UUID.source + '|[a-z]+_[a-z0-9]{12,}|\\d+', 'gi');
+
+/**
+ * An explicit record reference pins the destination. Moving between two
+ * otherwise identical orders also needs the exact title to prove the move.
+ */
+export function destinationMatcher(start: string | undefined, end: string | undefined, references: () => string): (path: string) => boolean {
+  if (end === undefined) return () => true;
+  if (opaqueRoute(end) !== end) {
+    if (start !== undefined && sameRoute(start, end)) return (path) => path === end;
+    const [, title] = splitOnce(end, ' / ');
+    const ids = new Set(references().toLowerCase().match(RECORD_REFERENCE));
+    if (title.toLowerCase().match(RECORD_REFERENCE)?.some((id) => ids.has(id))) return (path) => path === end;
+  }
+  return (path) => sameRoute(end, path);
 }
 
 /** The route of a location. */
-function routeOf(location: string, phase: 'start' | 'end'): Route {
+function routeOf(location: string, mobile: 'exact' | 'dynamic'): Route {
   const parts = locationParts(location);
-  if (parts === undefined) return { kind: 'opaque', location: phase === 'start' ? location : opaqueRoute(location) };
+  if (parts === undefined) return { kind: 'opaque', location: mobile === 'exact' ? location : opaqueRoute(location) };
   const segments = parts.pathname
     .split('/')
     .filter((raw) => raw !== '')
@@ -192,8 +212,8 @@ function routeOf(location: string, phase: 'start' | 'end'): Route {
 }
 
 /** Whether two locations name the same screen: one origin, and segments and query that read alike. */
-export function sameRoute(recorded: string, live: string, phase: 'start' | 'end' = 'end'): boolean {
-  return routeIdentity(routeOf(recorded, phase)) === routeIdentity(routeOf(live, phase));
+export function sameRoute(recorded: string, live: string, mobile: 'exact' | 'dynamic' = 'dynamic'): boolean {
+  return routeIdentity(routeOf(recorded, mobile)) === routeIdentity(routeOf(live, mobile));
 }
 
 /** A route's parts as one comparable string, a slash inside a segment kept inside it. */

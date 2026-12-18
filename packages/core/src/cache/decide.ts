@@ -49,7 +49,7 @@ export function decideTraceReplay(entry: TraceEntry, currentPath: string | undef
   if (trace.truncated === true) return { action: 'miss', reason: 'truncated' };
   if (opensWithNavigate(trace)) return { action: 'replay' };
   if (trace.startPath === undefined || currentPath === undefined) return { action: 'miss', reason: 'wrong-context' };
-  return sameRoute(trace.startPath, currentPath, 'start') ? { action: 'replay' } : { action: 'miss', reason: 'wrong-context' };
+  return sameRoute(trace.startPath, currentPath, 'exact') ? { action: 'replay' } : { action: 'miss', reason: 'wrong-context' };
 }
 
 /**

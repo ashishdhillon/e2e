@@ -432,6 +432,40 @@ describe('StepTraceSession', () => {
     expect(tap).not.toHaveBeenCalled();
   });
 
+  it('records a title-only move between orders and refuses a replay that stays on the first order', async () => {
+    const first = 'com.acme.app / Order #100';
+    const second = 'com.acme.app / Order #101';
+    const recorded = fakeContext(async () => ({ status: 'miss' }));
+    const session = recordingSession(recorded, [first, second]);
+    await session.begin();
+    session.record({ name: 'back' });
+    await session.conclude('passed', 'returned to the first purchase');
+    const trace = stagedTrace(recorded);
+    for (const destination of [second, first, 'com.acme.app / Order #102']) {
+      const replay = makeSession(entryContext(trace), {
+        ...makeHost([first, destination]),
+        actions: { back: async () => undefined } as unknown as ExecutorActions,
+      });
+      expect((await replay.begin())?.status, destination).toBe(destination === second ? 'passed' : undefined);
+      if (destination !== second) expect(replay.replayedPrefix?.stopReason).toBe('end-mismatch');
+    }
+  });
+
+  it('requires a specific mobile order named in the step or its target', async () => {
+    const startPath = 'com.acme.app / Orders';
+    const endPath = 'com.acme.app / Order #100';
+    for (const [instruction, name] of [['Open order 100', 'Open'], ['Open the selected order', 'Order #100']] as const) {
+      const target = { role: 'button', name };
+      const cache = entryContext({ startPath, endPath, actions: [{ name: 'tap', summary: 'tap order', target }] });
+      const session = makeSession(cache, {
+        ...makeHost([startPath, 'com.acme.app / Order #101'], [[{ ...target, ref: { id: 's', revision: 'r1' } }], []]),
+        actions: { tap: async () => undefined } as unknown as ExecutorActions,
+      }, { instruction });
+      expect(await session.begin(), instruction).toBeUndefined();
+      expect(session.replayedPrefix?.stopReason).toBe('end-mismatch');
+    }
+  });
+
   it('self-finalizes on a minted-id route match, and refuses non-matching end routes even when anchors match', async () => {
     const minted = makeSession(entryContext({ endPath: '/projects/95488a620f65', endAnchors: [savedAnchor] }), makeHost(['/pricing', '/projects/0c1d2e3f4a5b'], [[], [savedMarker]]));
     expect((await minted.begin())?.status).toBe('passed');

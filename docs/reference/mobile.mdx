@@ -1657,9 +1657,12 @@ exactly after filling in this run's [unique values](/cache#what-must-match).
 
 At the destination, the bundle ID must still match. The cache recognizes
 UUIDs and record numbers labeled as orders, receipts, invoices, or tickets.
-For example, a step that opens `Order #4821` can replay to `Order #4822`.
-Numbered screens like `Step #100` and `Step #101` stay distinct, even when the number is
-part of a word like `CheckoutStep100`.
+For example, creating an order can land on `Order #4822` after a recording
+landed on `Order #4821`. To open a specific order, give its number in the
+instruction or params. Replay checks the exact title when the step or tap
+target names that record, or when moving between orders. Numbered screens
+like `Step #100` and `Step #101` stay distinct, as do `CheckoutStep100` and
+`CheckoutStep101`.
 
 ```ts
 await screen.getByText('General').tap();
