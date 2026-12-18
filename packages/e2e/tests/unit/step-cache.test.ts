@@ -907,6 +907,38 @@ describe('StepTraceSession', () => {
     expect(alreadySubscribed.cacheInfo).toMatchObject({ mode: 'agent-concluded', reason: 'end-mismatch' });
   });
 
+  it('checks the pre-tap state of the order that supplies the result after a transient title change', async () => {
+    vi.useFakeTimers();
+    vi.setTimerTickMode('nextTimerAsync');
+    const list = 'com.acme.app / Orders';
+    const order = 'com.acme.app / Order #7300';
+    const open = { role: 'button', name: 'Open' };
+    const approve = { role: 'button', name: 'Approve' };
+    for (const alreadySaved of [false, true]) {
+      const context = entryContext({
+        startPath: list,
+        endPath: order,
+        actions: [
+          { name: 'tap', summary: 'open order', target: open },
+          { name: 'tap', summary: 'approve order', target: approve },
+        ],
+        endAnchors: [savedAnchor],
+      });
+      const before = [{ ...approve, ref: { id: 'approve', revision: 'r2' } }, ...(alreadySaved ? [savedMarker] : [])];
+      const host = makeHost([list, order, 'com.acme.app / Order #7301', order], [
+        [{ ...open, ref: { id: 'open', revision: 'r1' } }], before, [], [savedMarker],
+      ]);
+      const session = makeSession(context, {
+        ...host,
+        remainingMs: () => 150,
+        actions: { tap: async () => undefined } as unknown as ExecutorActions,
+      });
+      const verdict = await session.begin();
+      if (alreadySaved) expect(session.replayedPrefix?.stopReason).toBe('end-mismatch');
+      else expect(verdict?.status).toBe('passed');
+    }
+  });
+
   it('takes no look of the end wait as the end state once the screen moved off the recorded route', async () => {
     vi.useFakeTimers();
     vi.setTimerTickMode('nextTimerAsync');

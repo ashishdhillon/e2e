@@ -136,7 +136,7 @@ function capped(nodes: readonly AnchorNode[], destination: boolean): TraceTarget
   for (const { leaf, descriptor } of nodes) {
     if (!leaf || !isPlainText(descriptor) || isStructural(descriptor) || isOutcome(descriptor, true)) continue;
     if (!selected.includes(descriptor)) {
-      const slot = selected.findLastIndex((anchor) => isStructural(anchor) && !isOutcome(anchor, true));
+      const slot = selected.findLastIndex((anchor) => anchor.role !== 'heading' && isStructural(anchor) && !isOutcome(anchor, true));
       if (slot === -1) break;
       selected[slot] = descriptor;
     }
@@ -172,8 +172,8 @@ function recurringAnchors(fresh: readonly AnchorNode[], previous: readonly Trace
 
 /**
  * A directory can expose a person's name as plain text. Only discard a
- * replacement when both look like names and share no words. For example,
- * "Customer Created" and "Customer Added" still identify the same result.
+ * replacement when both look like names and share no words. Keep a lone
+ * word without list semantics: it could be a confirmation like "Saved".
  */
 function changedDirectoryName(before: TraceTargetDescriptor, after: TraceTargetDescriptor): boolean {
   const name = /^\p{Lu}[\p{L}'-]+(?: \p{Lu}[\p{L}'-]+)+$/u;
@@ -265,6 +265,7 @@ function deltaSide(
   const seen = new Set<string>();
   const announcements: AnchorNode[] = [];
   const progress: AnchorNode[] = [];
+  const headings: AnchorNode[] = [];
   const structural: AnchorNode[] = [];
   const leaves: AnchorNode[] = [];
   const containers: AnchorNode[] = [];
@@ -274,10 +275,11 @@ function deltaSide(
     const role = anchor.descriptor.role ?? '';
     if (ANNOUNCEMENT_ROLES.has(role)) announcements.push(anchor);
     else if (routeMoved && isProgress(anchor.descriptor)) progress.push(anchor);
+    else if (routeMoved && role === 'heading') headings.push(anchor);
     else if (routeMoved && isStructural(anchor.descriptor)) structural.push(anchor);
     else (anchor.leaf ? leaves : containers).push(anchor);
   }
-  const all = [...announcements, ...progress, ...structural, ...leaves, ...containers];
+  const all = [...announcements, ...progress, ...headings, ...structural, ...leaves, ...containers];
   const withCounts = all.filter(({ descriptor }) => isAlert(descriptor) || !isTextVolatile(descriptor));
   const stable = withCounts.filter(({ descriptor }) => isAlert(descriptor) || !hasCount(descriptor) || !countIsData(descriptor) || (routeMoved && isProgress(descriptor)));
   // An acknowledgment on the same screen can precede the actual balance update.

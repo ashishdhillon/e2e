@@ -438,15 +438,18 @@ describe('dynamic screen anchors', () => {
     }
   });
 
-  it('keeps a selected tab and makes room for the result by replacing a different control', () => {
-    const buttons = Array.from({ length: MAX_TRACE_ANCHORS - 1 }, (_, i) => ({ role: 'button', name: `Action ${i}` }));
+  it('keeps the heading and selected tab when making room for the result', () => {
+    const buttons = Array.from({ length: MAX_TRACE_ANCHORS - 2 }, (_, i) => ({ role: 'button', name: `Action ${i}` }));
+    const title = { role: 'heading', name: 'Import' };
     const tab = { role: 'tab', name: 'Files', states: { selected: true } };
     const result = { text: 'Your files are in the library' };
     const intro = { text: 'Manage your files' };
-    const { appeared: endAnchors } = describeDelta(screen(), screen(intro, result, ...buttons, tab), true);
+    const { appeared: endAnchors } = describeDelta(screen(), screen(intro, result, ...buttons, tab, title), true);
     expect(endAnchors).toHaveLength(MAX_TRACE_ANCHORS);
-    expect(deltaMismatch({ endAnchors }, screen(intro, { text: 'Importing files' }, ...buttons, tab), screen())?.missing).toEqual([result]);
-    expect(deltaMismatch({ endAnchors }, screen(intro, result, ...buttons), screen())?.missing).toEqual([{ ...tab, states: ['selected'] }]);
+    const wrong = screen(intro, result, ...buttons, tab, { ...title, name: 'Export' });
+    expect(deltaMismatch({ endAnchors }, wrong, screen())?.missing).toEqual([title]);
+    expect(deltaMismatch({ endAnchors }, screen(intro, { text: 'Importing files' }, ...buttons, tab, title), screen())?.missing).toEqual([result]);
+    expect(deltaMismatch({ endAnchors }, screen(intro, result, ...buttons, title), screen())?.missing).toEqual([{ ...tab, states: ['selected'] }]);
   });
 
   it.each([

@@ -633,30 +633,40 @@ export class StepTraceSession {
     if (!this.host.traceEligible) return { matches: false };
     const arrived = await this.endScreen(destination);
     if (arrived === undefined) return { matches: false };
-    // Both captures may predate a secret the replay resolved; read with the
-    // ledger as it is now, an unchanged node is no change.
-    const baseline = baselineScreen(screens, arrived.path);
-    const baselineNodes = baseline === undefined ? undefined : redactNodesAgain(baseline.nodes, this.redaction);
-    if (!deltaEvidenced(trace, baselineNodes, inputTargets(trace))) {
-      // A recording with no delta fails the evidence too, but nothing of it
-      // showed before the replay acted: that is the generic detail.
-      const recorded = (trace.endAnchors?.length ?? 0) > 0 || (trace.goneAnchors?.length ?? 0) > 0;
-      return recorded ? { matches: false, failure: 'already-showing' } : { matches: false };
-    }
-    const beforeNodes = baselineNodes ?? redactNodesAgain(start.nodes, this.redaction);
-    // Every look the wait takes must still be on the recorded end route: a
-    // screen that moved on after the route first matched is another screen.
-    let mismatch: DeltaMismatch | undefined;
+    const targets = inputTargets(trace);
+    // A generated title can change while polling. Compare the result with
+    // what the replay saw on that specific record before the final action.
+    const evidenceFor = (path: string | undefined) => {
+      const baseline = baselineScreen(screens, path);
+      // Both captures may predate a secret the replay resolved.
+      const nodes = baseline === undefined ? undefined : redactNodesAgain(baseline.nodes, this.redaction);
+      if (!deltaEvidenced(trace, nodes, targets)) return undefined;
+      return nodes ?? redactNodesAgain(start.nodes, this.redaction);
+    };
+    let path = arrived.path;
+    let beforeNodes = evidenceFor(path);
+    const recorded = (trace.endAnchors?.length ?? 0) > 0 || (trace.goneAnchors?.length ?? 0) > 0;
+    const noEvidence = recorded ? 'already-showing' : undefined;
+    if (!beforeNodes) return recorded ? { matches: false, failure: 'already-showing' } : { matches: false };
+    let failure: EndStateCheck['failure'];
     const holds = (screen: SemanticScreen) => {
       if (screen.path !== undefined && !destination(screen.path)) return false;
-      mismatch = deltaMismatch(trace, screen.nodes, beforeNodes);
-      return mismatch === undefined;
+      if (screen.path !== path) {
+        path = screen.path;
+        beforeNodes = evidenceFor(path);
+      }
+      if (!beforeNodes) {
+        failure = noEvidence;
+        return false;
+      }
+      failure = deltaMismatch(trace, screen.nodes, beforeNodes);
+      return failure === undefined;
     };
     const matches = (await verifyEndState(this.host, holds, {
       initial: arrived,
       ...(trace.endWaitMs === undefined ? {} : { waitMs: trace.endWaitMs }),
     })) && this.host.traceEligible;
-    return matches ? { matches } : { matches, ...(mismatch === undefined ? {} : { failure: mismatch }) };
+    return matches || failure === undefined ? { matches } : { matches, failure };
   }
 
   /**
