@@ -556,8 +556,8 @@ importers:
         specifier: 26.6.12
         version: 26.6.12
       agent-device:
-        specifier: 0.22.5
-        version: 0.22.5(ai@7.1.4(zod@4.6.7))
+        specifier: 0.22.6
+        version: 0.22.6(ai@7.1.4(zod@4.6.7))
       e2e:
         specifier: workspace:*
         version: link:../e2e
@@ -589,8 +589,8 @@ importers:
   packages/browserstack:
     dependencies:
       '@agent-device/browserstack':
-        specifier: 0.22.5
-        version: 0.22.5
+        specifier: 0.22.6
+        version: 0.22.6
     devDependencies:
       '@e2e-dev/mobile':
         specifier: workspace:*
@@ -723,8 +723,8 @@ importers:
   packages/e2b:
     dependencies:
       agent-device:
-        specifier: 0.22.5
-        version: 0.22.5(ai@7.0.164(zod@4.6.7))
+        specifier: 0.22.6
+        version: 0.22.6(ai@7.0.164(zod@4.6.7))
     devDependencies:
       '@e2e-dev/mobile':
         specifier: workspace:*
@@ -1006,11 +1006,11 @@ importers:
   packages/limrun:
     dependencies:
       '@agent-device/limrun':
-        specifier: 0.22.5
-        version: 0.22.5(supports-color@8.1.1)
+        specifier: 0.22.6
+        version: 0.22.6(supports-color@8.1.1)
       agent-device:
-        specifier: 0.22.5
-        version: 0.22.5(ai@7.0.134(zod@4.6.7))
+        specifier: 0.22.6
+        version: 0.22.6(ai@7.0.134(zod@4.6.7))
     devDependencies:
       '@e2e-dev/mobile':
         specifier: workspace:*
@@ -1037,15 +1037,15 @@ importers:
         specifier: 0.4.0
         version: 0.4.0
       agent-device:
-        specifier: 0.22.5
-        version: 0.22.5(ai@7.1.11(zod@4.6.7))
+        specifier: 0.22.6
+        version: 0.22.6(ai@7.1.11(zod@4.6.7))
       zod:
         specifier: 4.6.7
         version: 4.6.7
     devDependencies:
       '@agent-device/browserstack':
-        specifier: 0.22.5
-        version: 0.22.5
+        specifier: 0.22.6
+        version: 0.22.6
       '@e2e-dev/core':
         specifier: workspace:*
         version: link:../core
@@ -1107,8 +1107,8 @@ importers:
   packages/revyl:
     dependencies:
       '@agent-device/revyl':
-        specifier: 0.22.5
-        version: 0.22.5
+        specifier: 0.22.6
+        version: 0.22.6
     devDependencies:
       '@e2e-dev/mobile':
         specifier: workspace:*
@@ -1153,8 +1153,8 @@ importers:
   packages/testmu:
     dependencies:
       '@agent-device/testmu':
-        specifier: 0.22.5
-        version: 0.22.5
+        specifier: 0.22.6
+        version: 0.22.6
     devDependencies:
       '@e2e-dev/mobile':
         specifier: workspace:*
@@ -1214,20 +1214,20 @@ importers:
 
 packages:
 
-  '@agent-device/browserstack@0.22.5':
-    resolution: {integrity: sha512-aCMpEtT+plZRx3LGgKl7dSJifwEJWxvAAKahcEmGuJWODczExN5RrrZDa1JKmSoGWeDZd0/RgR3KSlBb3Ks+cA==}
+  '@agent-device/browserstack@0.22.6':
+    resolution: {integrity: sha512-W0kLtIIaDF20lgV8Hh7ajicvAiQQylfDNgSOLluBV8lznEOHYjjsVclZ+X5YFYWkQBydWrEVrvzrvIeMvOGFkg==}
     engines: {node: '>=22.12'}
 
-  '@agent-device/limrun@0.22.5':
-    resolution: {integrity: sha512-LldvqpWVwVF0QeFvtYh6dUHElbRaxd6g6Rl88tRY6YcW18V9isjVO9UTRhHfYxdAxxHeBKK45AGeXWhImVYVcA==}
+  '@agent-device/limrun@0.22.6':
+    resolution: {integrity: sha512-kNH2dv69mMrXQwjY9rgltl4QjjkB9S+UXZ4gYVUvUA7BCIlzK53MnkUlV8e8YU2bUiuQhi8Caiu5jhCRZAuzIA==}
     engines: {node: '>=22.12'}
 
-  '@agent-device/revyl@0.22.5':
-    resolution: {integrity: sha512-ZBxcOulZW1TV0i2q9N9ZurABCJ+TkEiKvuZOmVzR2a/Ka4X+udvSkdqTnkmv8YzczBeUw9mDxCdVlmArLg3mHA==}
+  '@agent-device/revyl@0.22.6':
+    resolution: {integrity: sha512-d++EzC5Ej2/QgmbJRAtxBPb/G1gKKHjRF6loPPpuxXgcPWZLw8Jbd9T0wb9+yjajMkEOboszuOkPlLnUaRAH9g==}
     engines: {node: '>=22.12'}
 
-  '@agent-device/testmu@0.22.5':
-    resolution: {integrity: sha512-1uoZ/UKksOUibwk8x70CLZdUeUVIcEX50EePixaJHpZ+5rr13za1SsiggjEzAX8/vE7NoPwUuLW2yJd+66mBeA==}
+  '@agent-device/testmu@0.22.6':
+    resolution: {integrity: sha512-cmNPyqXefVLwSbmm1UDe5566VFDQ7WgRbhkLBPHr8fLHeX8ZHLlWo9f8dOd9JPv45an9T4W/hNikxtNx/m9uDQ==}
     engines: {node: '>=22.12'}
 
   '@agentclientprotocol/sdk@2.15.0':
@@ -4367,8 +4367,8 @@ packages:
     engines: {node: '>=18.18'}
     hasBin: true
 
-  agent-device@0.22.5:
-    resolution: {integrity: sha512-wMBZrYL4l1NnwdGCRg8WcahdJhRApn4cWeBKfHcJqK13hCGsvwmgcmjQSi2hMTBOAEdHmR9tXNNzoisSkNCa8A==}
+  agent-device@0.22.6:
+    resolution: {integrity: sha512-yk2ARsCaKNHccogez7XYpVoTIsh83GQvKs+KD7iigHsTl8x6IJTvx8jUGSfYtcIDh2JeAwveUcxkPWseHFS6kg==}
     engines: {node: '>=22.12'}
     hasBin: true
     peerDependencies:
@@ -7037,9 +7037,9 @@ packages:
 
 snapshots:
 
-  '@agent-device/browserstack@0.22.5': {}
+  '@agent-device/browserstack@0.22.6': {}
 
-  '@agent-device/limrun@0.22.5(supports-color@8.1.1)':
+  '@agent-device/limrun@0.22.6(supports-color@8.1.1)':
     dependencies:
       '@limrun/xdelta3-wasm': 0.2.0
       eventsource-client: 1.2.0
@@ -7047,16 +7047,16 @@ snapshots:
       ignore: 7.0.5
       proxy-from-env: 2.1.0
       undici: 7.30.1
-      ws: 8.23.2
+      ws: 8.23.3
       yauzl: 3.4.0
     transitivePeerDependencies:
       - bufferutil
       - supports-color
       - utf-8-validate
 
-  '@agent-device/revyl@0.22.5': {}
+  '@agent-device/revyl@0.22.6': {}
 
-  '@agent-device/testmu@0.22.5': {}
+  '@agent-device/testmu@0.22.6': {}
 
   '@agentclientprotocol/sdk@2.15.0(@modelcontextprotocol/server@2.5.0)(zod@4.6.7)':
     dependencies:
@@ -9915,19 +9915,19 @@ snapshots:
 
   agent-cli-detector@0.1.8: {}
 
-  agent-device@0.22.5(ai@7.0.134(zod@4.6.7)):
+  agent-device@0.22.6(ai@7.0.134(zod@4.6.7)):
     optionalDependencies:
       ai: 7.0.134(zod@4.6.7)
 
-  agent-device@0.22.5(ai@7.0.164(zod@4.6.7)):
+  agent-device@0.22.6(ai@7.0.164(zod@4.6.7)):
     optionalDependencies:
       ai: 7.0.164(zod@4.6.7)
 
-  agent-device@0.22.5(ai@7.1.11(zod@4.6.7)):
+  agent-device@0.22.6(ai@7.1.11(zod@4.6.7)):
     optionalDependencies:
       ai: 7.1.11(zod@4.6.7)
 
-  agent-device@0.22.5(ai@7.1.4(zod@4.6.7)):
+  agent-device@0.22.6(ai@7.1.4(zod@4.6.7)):
     optionalDependencies:
       ai: 7.1.4(zod@4.6.7)
 

@@ -64,7 +64,7 @@
     "node": "^22.22.3 || >=24.8.0"
   },
   "dependencies": {
-    "@agent-device/limrun": "0.22.5",
-    "agent-device": "0.22.5"
+    "@agent-device/limrun": "0.22.6",
+    "agent-device": "0.22.6"
   }
 }

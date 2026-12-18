@@ -47,7 +47,7 @@
   },
   "peerDependencies": {
     "@e2e-dev/mobile": ">=0.13.1 <1",
-    "agent-device": "0.21.45 || 0.22.5",
+    "agent-device": "0.21.45 || 0.22.6",
     "e2e": ">=0.15.0 <1"
   },
   "peerDependenciesMeta": {
@@ -58,7 +58,7 @@
   "devDependencies": {
     "@e2e-dev/mobile": "workspace:*",
     "@types/node": "26.6.12",
-    "agent-device": "0.22.5",
+    "agent-device": "0.22.6",
     "e2e": "workspace:*",
     "typescript": "7.0.2",
     "vitest": "5.1.2"

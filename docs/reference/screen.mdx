@@ -1155,8 +1155,22 @@ await screen.getByLabel('Password').fill(credentials.user('member').password);
 
 A `Secret` is never logged, reported, or sent to a model.
 
+On the native iOS runner, pass the digits and let the field format them.
+For strings of two or more digits (`0` to `9`), `fill` waits 80 ms between
+digits unless the field is secure or the value is a `Secret`. Check the
+formatted value the app displays.
+
+```ts
+const phone = screen.getByTestId('phone');
+await phone.fill('5551234567');
+await expect(phone).toHaveValue('(555) 123-4567');
+```
+
+If the formatter needs more time, use `clear()` followed by
+[`pressSequentially`](#presssequentially) with a longer `delay`.
+
 <Note>
-`fill` sets the value directly and fires no key events. An autocomplete, a
+On the web, `fill` sets the value directly and fires no key events. An autocomplete, a
 search-as-you-type box, or a masked input wired to `keydown` or `keyup`
 never reacts to it. Use [`pressSequentially`](#presssequentially) for those.
 </Note>

@@ -125,6 +125,58 @@ describe('input freshness', () => {
     }
   }
 
+  it.each(['test', 'agent'] as const)('paces digits in one targeted iOS fill for a %s', async (origin) => {
+    const h = harness({ transition: 0 });
+    await openHandle(h);
+    const field = { type: 'text-field', value: '(555) 123-4567' };
+    h.fake.respond('capture.snapshot', () => form(237, field));
+    const old = await observed(h, 'Account');
+    h.fake.respond('capture.snapshot', () => form(237, { ...field, ref: '@e42' }));
+    const before = h.fake.calls.length;
+    await h.handle.perform!(old.ref, { kind: 'fill', value: '9998887777', sensitive: false }, { ...operation(), origin });
+    expect(h.fake.methods().slice(before)).toEqual(['capture.snapshot', 'interactions.fill']);
+    expect(h.fake.lastArgs('interactions.fill')).toEqual({
+      ref: '@e42', text: '9998887777', delayMs: 80,
+      ...(origin === 'agent' ? { settle: true, settleQuietMs: 150 } : {}),
+    });
+  });
+
+  it.each([
+    ['android', 'Search', '123456', false],
+    ['ios', 'Search', '123456', true],
+    ['ios', 'Password', '123456', false],
+    ['ios', 'Search', 'A123', false],
+    ['ios', 'Search', '1', false],
+  ] as const)('keeps the default pace on %s for %s filled with %s (sensitive: %s)', async (platform, name, value, sensitive) => {
+    const h = harness({ platform, transition: 0 });
+    await openHandle(h);
+    const field = await observed(h, name);
+    await h.handle.perform!(field.ref, { kind: 'fill', value, sensitive }, { ...operation(), origin: 'test' });
+    expect(h.fake.lastArgs('interactions.fill')).toEqual({ ref: name === 'Password' ? '@e8' : '@e7', text: value });
+  });
+
+  it.each(['browserstack', 'testmu', 'revyl'])('leaves the pace to %s on iOS', async (leaseProvider) => {
+    const h = harness({ transition: 0 });
+    await openHandle(h, {
+      resource: { binding: { client: { leaseProvider } }, runId: 'run-1', targetName: 'ios', session: 'leased' },
+    });
+    const field = await observed(h, 'Search');
+    await h.handle.perform!(field.ref, { kind: 'fill', value: '123456', sensitive: false }, { ...operation(), origin: 'test' });
+    expect(h.fake.lastArgs('interactions.fill')).toEqual({ ref: '@e7', text: '123456' });
+  });
+
+  it('leaves the prefilled value alone when the digit delays would exhaust the timeout', async () => {
+    const h = harness({ transition: 0 });
+    await openHandle(h);
+    const field = await observed(h, 'Search');
+    const action = { kind: 'fill', value: '50000', sensitive: false } as const;
+    await expect(h.handle.perform!(field.ref, action, { ...operation(), timeoutMs: 320 })).rejects.toMatchObject({
+      code: 'NOT_ACTIONABLE',
+      message: expect.stringMatching(/fill needs more than 320 ms.*Raise the timeout/),
+    });
+    expect(h.fake.methods()).not.toContain('interactions.fill');
+  });
+
   it('refreshes an unchanged input even when the transition shortcut skips the wait', async () => {
     const h = harness();
     await openHandle(h);

@@ -82,8 +82,8 @@ export class InputBudget {
   /**
    * Sends one input with what is left of the budget. With none left it sends
    * nothing: `OPERATION_TIMEOUT`, or `ACTION_MAY_HAVE_COMMITTED` once an
-   * earlier input of this operation went out. A gesture that holds (`holdMs`)
-   * at least as long as the budget left could only be cut off mid-gesture, so
+   * earlier input of this operation went out. An input whose hold or typing
+   * delays consume the remaining budget would be cut off mid-action, so
    * it is refused unsent: `NOT_ACTIONABLE`, or `ACTION_MAY_HAVE_COMMITTED`
    * with an `OPERATION_TIMEOUT` cause after an earlier input went out, so
    * callers know the timeout ran out rather than the device failing (see
@@ -91,18 +91,18 @@ export class InputBudget {
    * may have landed, so it is `ACTION_MAY_HAVE_COMMITTED` and the runner
    * never repeats it.
    */
-  send<T>(dispatch: (signal: AbortSignal) => Promise<T>, holdMs = 0, kind: 'input' | 'swipe' = 'input'): Promise<T> {
+  send<T>(dispatch: (signal: AbortSignal) => Promise<T>, minimumMs = 0, kind: 'input' | 'swipe' = 'input'): Promise<T> {
     const remaining = this.remainingMs();
     if (remaining <= 0) return Promise.reject(this.spent());
-    if (holdMs >= remaining) {
-      const left = `holds for ${holdMs} ms, but only ${Math.floor(remaining)} ms of its timeout are left`;
+    if (minimumMs >= remaining) {
+      const left = `needs more than ${minimumMs} ms, but only ${Math.floor(remaining)} ms of its timeout are left`;
       return Promise.reject(
         this.sent
           ? new EngineError('ACTION_MAY_HAVE_COMMITTED', `${this.label} sent partial input, and the next part ${left}. Raise the timeout.`, {
             retryable: false,
             cause: new EngineError('OPERATION_TIMEOUT', `${this.label} ${left}`, { retryable: false }),
           })
-          : new EngineError('NOT_ACTIONABLE', `${this.label} ${left}; raise the timeout or shorten the hold`, { retryable: false }),
+          : new EngineError('NOT_ACTIONABLE', `${this.label} ${left}. Raise the timeout.`, { retryable: false }),
       );
     }
     const answerMs = Math.max(remaining, MIN_ANSWER_MS);

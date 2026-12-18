@@ -224,12 +224,10 @@ function measuredKeyboard(raw: RawSnapshot): boolean | undefined {
 }
 
 /**
- * agent-device lease providers whose Android devices take text through the
- * provider's own backend, not agent-device's adb, so a typed `\b` never
- * becomes the delete key: BrowserStack and TestMu AI type over WebDriver,
- * and Revyl enters text only at a point.
+ * These providers bypass agent-device's iOS runner and Android adb text
+ * entry. BrowserStack and TestMu AI use WebDriver. Revyl types at a point.
  */
-const NO_ADB_TEXT_PROVIDERS: ReadonlySet<string> = new Set(['browserstack', 'testmu', 'revyl']);
+const PROVIDER_TEXT_BACKENDS: ReadonlySet<string> = new Set(['browserstack', 'testmu', 'revyl']);
 
 /**
  * Whether a capture shows the soft keyboard, by {@link keyboardShownIn}: a
@@ -279,6 +277,9 @@ interface NodeBinding {
  * stayed the same; a visible keyboard can precede the app's relayout.
  */
 const DEFAULT_TRANSITION_MS = 500;
+
+/** The iOS runner's recovery interval gives a live formatter time to commit each digit before the next edit. */
+const IOS_DIGIT_DELAY_MS = 80;
 
 /**
  * How long after a test's swipe or scroll skipped agent-device's stabilization
@@ -2197,11 +2198,17 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
         case 'hover':
           return input.send(() => client.interactions.hover(this.actionTarget(target)));
         case 'fill':
+        case 'clear': {
+          const text = action.kind === 'fill' ? action.value : '';
+          const provider = this.device?.client?.leaseProvider;
+          // iOS doesn't expose the formatter. Pace raw digits in one bound replacement
+          // because a formatted read-back can't distinguish lost digits from an app edit.
+          const paced = this.options.platform === 'ios' && (provider === undefined || !PROVIDER_TEXT_BACKENDS.has(provider))
+            && action.kind === 'fill' && !action.sensitive && !target.node.states?.secure && /^\d{2,}$/.test(text);
+          const options = obj({ ...this.actionTarget(target), text, delayMs: paced ? IOS_DIGIT_DELAY_MS : undefined, ...settle });
           // oxlint-disable-next-line unicorn/no-array-fill-with-reference-type -- agent-device fill, not Array#fill
-          return input.send(() => client.interactions.fill({ ...this.actionTarget(target), text: action.value, ...settle }));
-        case 'clear':
-          // oxlint-disable-next-line unicorn/no-array-fill-with-reference-type -- agent-device fill, not Array#fill
-          return input.send(() => client.interactions.fill({ ...this.actionTarget(target), text: '', ...settle }));
+          return input.send(() => client.interactions.fill(options), paced ? (text.length - 1) * IOS_DIGIT_DELAY_MS : 0);
+        }
         case 'check':
         case 'uncheck': {
           const wanted = action.kind === 'check';
@@ -2398,7 +2405,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   /**
    * {@link softKey} on this device. On Android, the typed `\b` becomes
    * `KEYCODE_DEL` only through agent-device's adb backend. The cloud
-   * providers in {@link NO_ADB_TEXT_PROVIDERS} take text through their own
+   * providers in {@link PROVIDER_TEXT_BACKENDS} take text through their own
    * backend instead (a WebDriver session inserts the character, and Revyl
    * types only at a point), so Backspace is refused there before anything is
    * sent. Limrun reaches its Android instances over adb, so it keeps it.
@@ -2406,7 +2413,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   private softKey(key: string): SoftKey {
     const sent = softKey(key);
     const provider = this.device?.client?.leaseProvider;
-    if (sent.kind === 'delete' && this.options.platform === 'android' && provider !== undefined && NO_ADB_TEXT_PROVIDERS.has(provider)) {
+    if (sent.kind === 'delete' && this.options.platform === 'android' && provider !== undefined && PROVIDER_TEXT_BACKENDS.has(provider)) {
       throw unsupported(
         `agent-device cannot press Backspace on an Android device leased from ${provider}: only its own adb backend types \\b as the delete key; clear the field with locator.clear() or fill() instead`,
       );
