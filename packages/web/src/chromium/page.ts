@@ -293,7 +293,6 @@ const SENSITIVE_FILL_GUARD_INIT = `(() => {
       let wasBlocked = blocked;
       let why = reason;
       if (hadTarget && wasDelivered && !revalidated && (initial === null || host === null || !initial.isConnected || !stillSecure() || !holdsFocus(host))) {
-        restoreValue();
         wasBlocked = true;
         why ??= failReason();
       }
