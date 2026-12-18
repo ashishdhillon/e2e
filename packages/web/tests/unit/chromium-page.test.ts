@@ -1424,18 +1424,25 @@ describe('CdpPage regressions on real Chromium', () => {
       await performOnNode(own, reg, await findRef('#slot-fb'), { kind: 'tap' }, call(2_000));
       expect(await own.evaluateMainWorld(own.mainFrame, `window.slotFbHit`)).toBe(true);
 
-      // A display:contents shadow host with no light-DOM children can still be tapped via its rendered shadow content.
+      // A display:contents shadow host with no light-DOM children can still be tapped via its rendered shadow content,
+      // and a shadow host with both a shadow child and an offscreen slot aligns scrolling and aiming on the shadow child.
       await own.evaluateMainWorld(
         own.mainFrame,
         `(() => {
-          document.body.innerHTML = '<x-empty-host id="dc-sh" style="display:contents"></x-empty-host>';
-          window.dcShHit = false;
-          const root = document.querySelector('#dc-sh').attachShadow({ mode: 'open' });
-          root.innerHTML = '<button style="padding:10px" onclick="window.dcShHit=true">Shadow only</button>';
+          document.body.innerHTML = '<x-empty-host id="dc-sh" style="display:contents"></x-empty-host><div id="dc-inner-host"></div><x-slot-host id="dc-mixed" style="display:contents"><span>Slotted offscreen</span></x-slot-host>';
+          window.dcHits = [];
+          const r1 = document.querySelector('#dc-sh').attachShadow({ mode: 'open' });
+          r1.innerHTML = '<button style="padding:10px" onclick="window.dcHits.push(\\'sh\\')">Shadow only</button>';
+          const r2 = document.querySelector('#dc-inner-host').attachShadow({ mode: 'open' });
+          r2.innerHTML = '<button id="dc-shadow-text" style="display:contents" onclick="window.dcHits.push(\\'text\\')">Direct shadow text</button>';
+          const r3 = document.querySelector('#dc-mixed').attachShadow({ mode: 'open' });
+          r3.innerHTML = '<button style="display:block;padding:10px" onclick="window.dcHits.push(\\'mixed\\')">First shadow</button><div style="margin-top:2000px"><slot></slot></div>';
         })()`,
       );
       await performOnNode(own, reg, await findRef('#dc-sh'), { kind: 'tap' }, call(2_000));
-      expect(await own.evaluateMainWorld(own.mainFrame, `window.dcShHit`)).toBe(true);
+      await performOnNode(own, reg, await findRef('#dc-shadow-text'), { kind: 'tap' }, call(2_000));
+      await performOnNode(own, reg, await findRef('#dc-mixed'), { kind: 'tap' }, call(2_000));
+      expect(await own.evaluateMainWorld(own.mainFrame, `window.dcHits`)).toEqual(['sh', 'text', 'mixed']);
     } finally {
       await own.close();
     }

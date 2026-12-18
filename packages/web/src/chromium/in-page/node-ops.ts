@@ -252,10 +252,12 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
   /** Where an element with display: contents shows: the first box its content lays out; null for any other element. */
   const contentsBox = (element: Element): { readonly x: number; readonly y: number; readonly width: number; readonly height: number } | null => {
     if (element.getClientRects().length > 0 || getComputedStyle(element).display !== 'contents') return null;
-    const range = element.ownerDocument.createRange();
-    range.selectNodeContents(element);
-    const direct = firstArea(Array.from(range.getClientRects()));
-    if (direct !== null) return direct;
+    if (shadowOf(element) === null) {
+      const range = element.ownerDocument.createRange();
+      range.selectNodeContents(element);
+      const direct = firstArea(Array.from(range.getClientRects()));
+      if (direct !== null) return direct;
+    }
     const rendered = firstRenderedContent(element);
     if (rendered === null) return null;
     return rendered.kind === 'text' ? rendered.box : firstArea(Array.from(rendered.element.getClientRects()));
@@ -312,14 +314,32 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       if (block === 'end') return pos + size - high;
       return pos + size / 2 - (low + (high - low) / 2);
     };
-    if (getComputedStyle(anchor).position === 'fixed') return;
+    const isViewportFixed = (el: Element): boolean => {
+      for (let anc = flatParent(el); anc !== null; anc = flatParent(anc)) {
+        const s = getComputedStyle(anc);
+        if (
+          s.transform !== 'none'
+          || s.filter !== 'none'
+          || s.backdropFilter !== 'none'
+          || s.perspective !== 'none'
+          || s.contain.includes('paint')
+          || s.contain.includes('layout')
+          || /\b(transform|filter|perspective|backdrop-filter)\b/.test(s.willChange)
+        ) {
+          return false;
+        }
+      }
+      return true;
+    };
+    if (getComputedStyle(anchor).position === 'fixed' && isViewportFixed(anchor)) return;
     for (let at = flatParent(anchor); at !== null; at = flatParent(at)) {
       const isRoot = at === scrolling;
       const style = getComputedStyle(at);
+      const stopsAtFixed = style.position === 'fixed' && isViewportFixed(at);
       const canY = (isRoot || (style.overflowY !== 'visible' && style.overflowY !== 'clip')) && at.scrollHeight > at.clientHeight;
       const canX = (isRoot || (style.overflowX !== 'visible' && style.overflowX !== 'clip')) && at.scrollWidth > at.clientWidth;
       if (!canX && !canY) {
-        if (isRoot || style.position === 'fixed') break;
+        if (isRoot || stopsAtFixed) break;
         continue;
       }
       const bounds = isRoot ? { left: 0, top: 0, right: viewWidth(), bottom: viewHeight() } : at.getBoundingClientRect();
@@ -343,7 +363,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
           if (updated !== null) current = updated;
         }
       }
-      if (isRoot || style.position === 'fixed') break;
+      if (isRoot || stopsAtFixed) break;
     }
   };
   /** The element a scroll moves into view for `target`: itself, or for one with display: contents (no box of its own), its first rendered element child, else its nearest boxed ancestor. */
@@ -378,18 +398,24 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     if (typeof doc.elementFromPoint !== 'function') return null;
     let hit = doc.elementFromPoint(x, y);
     const visited = new Set<Element>();
+    const nodeProto: unknown = Object.getPrototypeOf(Element.prototype);
+    const rawGetRootNode = nodeProto !== null && typeof nodeProto === 'object'
+      ? (Object.getOwnPropertyDescriptor(nodeProto, 'getRootNode')?.value as ((this: Node) => Node) | undefined)
+      : undefined;
     while (hit !== null && !visited.has(hit)) {
       visited.add(hit);
       const shadow = shadowOf(hit);
       if (shadow === null) break;
-      // Blink's `shadow.elementFromPoint` retargets a slotted light-DOM text node back to the host,
-      // while `shadow.elementsFromPoint` places the flat-tree shadow element (e.g. `<button><slot></slot></button>`) first.
-      const inner = typeof shadow.elementsFromPoint === 'function'
-        ? (shadow.elementsFromPoint(x, y)[0] ?? null)
-        : typeof shadow.elementFromPoint === 'function'
-          ? shadow.elementFromPoint(x, y)
+      // Check `shadow.elementFromPoint` first (preserves direct text inside `display: contents` shadow elements);
+      // fall back to `elementsFromPoint()[0]` only when Blink retargets a slotted light-DOM text node back to `hit`.
+      const direct = typeof shadow.elementFromPoint === 'function' ? shadow.elementFromPoint(x, y) : null;
+      const inner = direct !== null && direct !== hit
+        ? direct
+        : typeof shadow.elementsFromPoint === 'function'
+          ? (shadow.elementsFromPoint(x, y)[0] ?? null)
           : null;
-      if (inner === null || inner === hit || inner.getRootNode() !== shadow) break;
+      const innerRoot = inner === null ? null : typeof rawGetRootNode === 'function' ? rawGetRootNode.call(inner) : inner.getRootNode();
+      if (inner === null || inner === hit || innerRoot !== shadow) break;
       hit = inner;
     }
     return hit;
