@@ -555,27 +555,28 @@ class LocatorImpl extends QueriesImpl implements Locator {
   }
 
   doubleTap(options?: ClickOptions): Promise<void> {
-    return this.clickWith('doubleTap', 'doubleTap', options);
+    return this.clickWith('doubleTap', options);
   }
 
   dblclick(options?: ClickOptions): Promise<void> {
-    return this.clickWith('dblclick', 'doubleTap', options);
+    return this.clickWith('dblclick', options);
   }
 
   secondaryTap(options?: ClickOptions): Promise<void> {
-    return this.clickWith('secondaryTap', 'secondaryTap', options);
+    return this.clickWith('secondaryTap', options);
   }
 
   /** A double or secondary tap, with the keys `modifiers` holds for it. */
   private clickWith(
     api: 'doubleTap' | 'dblclick' | 'secondaryTap',
-    kind: 'doubleTap' | 'secondaryTap',
     options: ClickOptions | undefined,
   ): Promise<void> {
     rejectUnknownOptions(api, options, ['timeout', 'modifiers']);
     const modifiers = requireModifiers(options?.modifiers, api);
-    const pointer: { readonly pointer?: 'mouse' } = api === 'dblclick' ? { pointer: 'mouse' } : {};
-    const action: TapAction = kind === 'doubleTap' ? { kind, ...pointer, ...modifiers } : { kind, ...modifiers };
+    const action: TapAction =
+      api === 'dblclick'
+        ? { kind: 'doubleTap', pointer: 'mouse', ...modifiers }
+        : { kind: api, ...modifiers };
     return this.dispatchTap(api, action, options?.timeout);
   }
 

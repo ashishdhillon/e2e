@@ -393,21 +393,16 @@ export type LocatorAction =
     }
   | {
       readonly kind: 'secondaryTap';
-      /**
-       * Keys held for the click, as a Shift-click extends a selection. Only
-       * an engine that declares `actions.modifiers` receives it; the harness
-       * refuses it for any other before dispatch.
-       */
+      /** As on `tap`: only an engine that declares `actions.modifiers` receives it. */
       readonly modifiers?: readonly KeyModifier[];
     }
   | {
       /**
        * `count` taps in a row on one point: 3 or more, since 2 is
-       * `doubleTap`. Mouse clicks in a browser arrive as one multi-click (a
-       * triple click selects a paragraph); touchscreen taps press `count`
-       * times in sequence; a device presses them at its own cadence, which a
-       * gesture detector may not read as one. Not in `LOCATOR_ACTION_KINDS`,
-       * so an engine lists it explicitly.
+       * `doubleTap`. A browser reads them as one multi-click (a triple click
+       * selects a paragraph); a device presses them at its own cadence,
+       * which a gesture detector may not read as one. Not in
+       * `LOCATOR_ACTION_KINDS`, so an engine lists it explicitly.
        */
       readonly kind: 'multiTap';
       readonly count: number;
@@ -524,9 +519,10 @@ export type PointerAction =
   | {
       readonly kind: 'tap';
       /**
-       * Set to `'mouse'` when the test called `click()` rather than `tap()`.
-       * An engine that emulates a touchscreen sends a mouse click for it
-       * instead of a touch. Any other engine reads it as a tap.
+       * Set to `'mouse'` when the test called `click({ position })` rather
+       * than `tap({ position })` or `screen.tapAt()`. An engine that emulates
+       * a touchscreen sends a mouse click for it instead of a touch. Any
+       * other engine reads it as a tap.
        */
       readonly pointer?: 'mouse';
     }

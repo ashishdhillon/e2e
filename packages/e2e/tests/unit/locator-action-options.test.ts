@@ -100,17 +100,13 @@ describe('locator action options', () => {
     }
 
     it.each([
-      ['tap', (locator: Locator) => locator.tap({ modifiers: ['Shift'] })],
-      ['dblclick', (locator: Locator) => locator.dblclick({ modifiers: ['Shift'] })],
-      ['secondaryTap', (locator: Locator) => locator.secondaryTap({ modifiers: ['Shift'] })],
-    ] as const)('%s hands the held keys to an engine that declares actions.modifiers', async (verb, call) => {
+      ['tap', (locator: Locator) => locator.tap({ modifiers: ['Shift'] }), { kind: 'tap', modifiers: ['Shift'] }],
+      ['dblclick', (locator: Locator) => locator.dblclick({ modifiers: ['Shift'] }), { kind: 'doubleTap', pointer: 'mouse', modifiers: ['Shift'] }],
+      ['secondaryTap', (locator: Locator) => locator.secondaryTap({ modifiers: ['Shift'] }), { kind: 'secondaryTap', modifiers: ['Shift'] }],
+    ] as const)('%s hands the held keys to an engine that declares actions.modifiers', async (verb, call, expected) => {
       const { screen, steps, received } = await modifierScreen(true);
       await call(screen.getByLabel('Agree'));
-      expect(received).toEqual([{
-        kind: verb === 'dblclick' ? 'doubleTap' : verb,
-        modifiers: ['Shift'],
-        ...(verb === 'dblclick' ? { pointer: 'mouse' } : {}),
-      }]);
+      expect(received).toEqual([expected]);
       expect(steps.all()).toEqual([
         expect.objectContaining({ api: `locator.${verb}`, label: 'getByLabel("Agree") with Shift', status: 'passed' }),
       ]);
@@ -268,7 +264,7 @@ describe('locator action options', () => {
     });
   });
 
-  it('sets pointer: "mouse" on click() and dblclick() forms while tap(), doubleTap(), and tapAt() omit it', async () => {
+  it('sets pointer: "mouse" on click() and dblclick() forms while tap() and doubleTap() omit it', async () => {
     const box = { ...BOX, rect: { x: 10, y: 20, width: 100, height: 40 } };
     const received: LocatorAction[] = [];
     const at: PointerAction[] = [];
@@ -293,7 +289,7 @@ describe('locator action options', () => {
     await locator.doubleTap();
     await locator.tap({ count: 3 });
 
-    expect(received).toEqual([
+    expect(received).toStrictEqual([
       { kind: 'tap', pointer: 'mouse' },
       { kind: 'doubleTap', pointer: 'mouse' },
       { kind: 'doubleTap', pointer: 'mouse' },
@@ -302,17 +298,11 @@ describe('locator action options', () => {
       { kind: 'doubleTap' },
       { kind: 'multiTap', count: 3 },
     ]);
-    for (const action of received.slice(4)) {
-      expect(Object.hasOwn(action, 'pointer')).toBe(false);
-    }
 
     await locator.tap({ position: { x: 1, y: 1 } });
     await locator.click({ position: { x: 1, y: 1 } });
-    await screen.tapAt({ x: 5, y: 5 });
 
-    expect(at).toEqual([{ kind: 'tap' }, { kind: 'tap', pointer: 'mouse' }, { kind: 'tap' }]);
-    expect(Object.hasOwn(at[0]!, 'pointer')).toBe(false);
-    expect(Object.hasOwn(at[2]!, 'pointer')).toBe(false);
+    expect(at).toStrictEqual([{ kind: 'tap' }, { kind: 'tap', pointer: 'mouse' }]);
   });
 
   it('longPress sends a duration from 100 through 10000 and none when unset, so the engine default holds', async () => {

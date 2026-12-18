@@ -385,7 +385,6 @@ reaches the engine.
 | `screen` and `Locator` actions | `perform`, each only for a kind listed in `actions.kinds` |
 | `screen.swipe()` | `perform` with `swipe` on the observation root |
 | `modifiers` on a tap (`row.click({ modifiers: ['Shift'] })`) | `actions.modifiers: true`; the keys are held for the click |
-| `click()`, `dblclick()` | `perform` with `tap`, `doubleTap`, or `multiTap`, or `performAt` with the `tap` pointer kind for a position, all with `pointer: 'mouse'` |
 | `screen.tapAt`, `tap({ position })` | `performAt` with the `tap` pointer kind |
 | `screen.doubleTapAt` | `performAt` with the `doubleTap` pointer kind |
 | `screen.swipe({ from, to })` | `performAt` with the `swipeTo` pointer kind |
@@ -1216,14 +1215,12 @@ export const LOCATOR_ACTION_KINDS = [
   it.
 - A `swipe` on the observation root swipes the viewport. The agent's `scroll`
   verb and `screen.swipe()` both arrive as `perform(root, swipe)`.
-- `multiTap` is `count` taps in a row: one multi-click for mouse clicks in a
-  browser, `count` taps in sequence on a touchscreen, or presses at the
-  device's cadence on a device. Two taps are a `doubleTap`.
+- `multiTap` is `count` taps in a row: one multi-click in a browser, presses
+  at the device's cadence on a device. Two taps are a `doubleTap`.
 - `click()` and `dblclick()` send `pointer: 'mouse'` on `tap`, `doubleTap`, and
-  `multiTap` (and on `tap` in `performAt` for `click({ position })`) to every
-  engine, while `tap()`, `doubleTap()`, and `screen.tapAt()` omit it.
-  Touchscreen-emulating engines dispatch a mouse click when
-  `pointer === 'mouse'`; other engines ignore the field.
+  `multiTap`, while `tap()` and `doubleTap()` omit it. An engine that emulates
+  a touchscreen sends a mouse click for it; any other engine can ignore the
+  field.
 - `scrollTo` scrolls a container to one of its edges, as far as it goes. On a
   node, that is the node when it scrolls along the edge's axis, else its
   nearest ancestor that does; an engine that cannot tell which node scrolls
@@ -1247,6 +1244,10 @@ export const LOCATOR_ACTION_KINDS = [
 Pointer actions use viewport coordinates when no semantic node is available.
 
 - `dragTo` ends at another point.
+- `click({ position })` sends `pointer: 'mouse'` on `tap`, while
+  `tap({ position })` and `screen.tapAt()` omit it. An engine that emulates a
+  touchscreen sends a mouse click for it; any other engine can ignore the
+  field.
 - `swipe` starts a scroll gesture at the given point.
 - `swipeTo` is the one kind with no node form: the finger's path from the
   point to `target`, a touch swipe on a device and a pointer drag on a
