@@ -1579,7 +1579,7 @@ export class CdpPage {
           if (this.documents !== snapshot.documents) break;
           if (this.hasOpenDialog()) continue;
           let matched = snapshot.expectedNavIndex === undefined || nowIndex === snapshot.expectedNavIndex;
-          if (!matched && nowIndex === undefined) {
+          if (!matched) {
             const history = await this.session.send('Page.getNavigationHistory');
             if (this.documents !== snapshot.documents) break;
             if (this.hasOpenDialog()) continue;

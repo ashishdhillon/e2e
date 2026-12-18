@@ -292,5 +292,26 @@ describe.each(browsers)('history moves in $name', ({ name, installed }) => {
         await expect(browser.shown.back({ timeout: 1 })).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
       });
     });
+
+    it.skipIf(!installed)('back reaches a pushState entry after an iframe navigation shifted joint history', async () => {
+      await attempt(async (browser) => {
+        await browser.shown.navigate('/');
+        await inPage(
+          browser,
+          `new Promise((resolve) => {
+            const frame = document.createElement('iframe');
+            frame.src = '/form';
+            frame.addEventListener('load', () => {
+              frame.addEventListener('load', () => resolve(true), { once: true });
+              frame.contentWindow.location.assign('/login');
+            }, { once: true });
+            document.body.append(frame);
+          })`,
+        );
+        await inPage(browser, "history.pushState(null, '', '#step-1'); history.pushState(null, '', '#step-2');");
+        await browser.shown.back();
+        expect(await browser.shown.url()).toBe(`${app.url}/#step-1`);
+      });
+    });
   });
 });
