@@ -1,8 +1,9 @@
 /** Line-delimited JSON sent on a dedicated attachment connection to the step socket. */
 
 import { z } from 'zod';
+import { ToolContractSchema } from '../session-tools/tool-contract.ts';
 
-export const ATTACH_PROTOCOL = 4;
+export const ATTACH_PROTOCOL = 5;
 
 export const AttachHello = z.object({
   type: z.literal('hello'),
@@ -17,6 +18,7 @@ export const AttachRequest = z.discriminatedUnion('type', [
     type: z.literal('attach'),
     id: z.string().min(1),
     sessionId: z.uuidv7(),
+    gateway: z.enum(['mcp', 'cli']),
   }),
   z.object({ type: z.literal('detail'), requestId, name: z.string() }),
   z.object({
@@ -44,14 +46,17 @@ export const AttachReply = z.discriminatedUnion('type', [
       projectTools: z.array(z.string()).readonly(),
       summary: z.string(),
       catalog: z.array(z.string()).readonly(),
+      tools: z.array(ToolContractSchema).readonly(),
       observation: z.string(),
     }),
   }),
-  z.object({ type: z.literal('detail'), requestId, text: z.string() }),
+  z.object({ type: z.literal('detail'), requestId, text: z.string(), tool: ToolContractSchema }),
   z.object({
     type: z.literal('result'),
+    tool: z.string().optional(),
     requestId,
     errorCode: z.string().optional(),
+    errorCategory: z.enum(['configuration', 'infrastructure', 'test', 'internal', 'interrupted']).optional(),
     result: z.object({
       content: z.array(z.discriminatedUnion('type', [
         z.object({ type: z.literal('text'), text: z.string() }),
@@ -80,12 +85,18 @@ export type AttachReply = z.infer<typeof AttachReply>;
 
 type AttachmentResult = Omit<Extract<AttachReply, { type: 'result' }>['result'], 'isError'> & {
   readonly isError?: boolean;
+  readonly tool?: string;
   /** The runner code of a failed call, when the worker reported one. */
   readonly errorCode?: string;
+  /** The error category of a failed call, when the worker reported one. */
+  readonly errorCategory?: Extract<AttachReply, { type: 'result' }>['errorCategory'];
 };
 
 /** The summary, catalog, and the line naming the first screen for a new attachment. */
 export type HeldTestOpening = Extract<AttachReply, { type: 'opening' }>['opening'];
+
+/** One tool's rendered detail and its contract. */
+export type HeldTestToolDetail = Omit<Extract<AttachReply, { type: 'detail' }>, 'type' | 'requestId'>;
 
 /** One connection to a held attempt. */
 export type HeldTestAttachment = {
@@ -95,7 +106,7 @@ export type HeldTestAttachment = {
   readonly signal: AbortSignal;
 
   /** Describes one tool, including its argument schema. */
-  detail(name: string): Promise<string>;
+  detail(name: string): Promise<HeldTestToolDetail>;
 
   /** Calls one tool and returns a redacted MCP result. */
   call(name: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<AttachmentResult>;

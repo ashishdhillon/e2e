@@ -15,7 +15,7 @@ export type OutputStream = 'stdout' | 'stderr';
 /** Writes text to the operator's stderr; the callback fires once the stream took it. Answers false while the stream is backed up, like `Writable.write`. */
 export type OutputSink = (text: string, callback?: () => void) => boolean;
 
-export class McpOutput {
+export class SessionOutput {
   /** Each stream's bytes decoded on their own, so a character split across writes stays whole. */
   private readonly decoders: Readonly<Record<OutputStream, StringDecoder>> = {
     stdout: new StringDecoder('utf8'),
@@ -36,6 +36,7 @@ export class McpOutput {
   constructor(
     private readonly sink: OutputSink,
     ledger: SecretLedger,
+    private readonly prefix = 'e2e mcp',
   ) {
     this.redactor = new StreamRedactor(ledger);
   }
@@ -123,7 +124,7 @@ export class McpOutput {
     const bytes = this.held.reduce((total, text) => total + Buffer.byteLength(text), 0);
     this.held = [];
     this.loadFailed = false;
-    if (bytes > 0) this.log(`e2e mcp: [warning] withheld ${bytes} bytes of output printed while a config failed to load: its secrets are unknown, so the output cannot be redacted`);
+    if (bytes > 0) this.log(`${this.prefix}: [warning] withheld ${bytes} bytes of output printed while a config failed to load: its secrets are unknown, so the output cannot be redacted`);
   }
 
   private emit(text: string, callback?: () => void): boolean {
@@ -134,4 +135,46 @@ export class McpOutput {
     this.atLineStart = text.endsWith('\n');
     return this.sink(text, callback);
   }
+}
+
+/**
+ * Redirects `process.stdout` and `process.stderr` through `output` so stray
+ * user writes (config loads, project tools, engines) are held and redacted.
+ * Returns a function that restores the original stream writers.
+ */
+export function redirectProcessOutput(
+  output: SessionOutput,
+  options: { readonly forwardDrain?: boolean } = {},
+): () => void {
+  const stdout = process.stdout;
+  const stderr = process.stderr;
+  const origStdout = stdout.write;
+  const origStderr = stderr.write;
+  // One forwarder at a time, however many writes stderr refuses before it drains.
+  let drainPending = false;
+  const forwardDrain = (): void => {
+    drainPending = false;
+    stdout.emit('drain');
+  };
+  for (const [stream, name] of [
+    [stdout, 'stdout'],
+    [stderr, 'stderr'],
+  ] as const) {
+    stream.write = ((chunk: string | Uint8Array, encoding?: BufferEncoding | (() => void), callback?: () => void): boolean => {
+      const done = typeof encoding === 'function' ? encoding : callback;
+      const text = typeof chunk === 'string' && typeof encoding === 'string' ? Buffer.from(chunk, encoding) : chunk;
+      const accepted = output.write(name, text, done);
+      if (options.forwardDrain === true && !accepted && stream === stdout && !drainPending) {
+        drainPending = true;
+        stderr.once('drain', forwardDrain);
+      }
+      return accepted;
+    }) as typeof stream.write;
+  }
+  return () => {
+    stdout.write = origStdout;
+    stderr.write = origStderr;
+    if (drainPending) stderr.off('drain', forwardDrain);
+    drainPending = false;
+  };
 }

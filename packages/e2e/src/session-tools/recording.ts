@@ -30,6 +30,8 @@ export interface SessionRecorderOptions {
   readonly operation: (timeoutMs: number) => EngineCall;
   /** How long starting or stopping a recording may take. */
   readonly timeoutMs: number;
+  /** How the gateway names closing a session, for the start hint. */
+  readonly closeName?: string | undefined;
 }
 
 /** A recording that stopped: its files in order, and how long it ran. */
@@ -88,7 +90,7 @@ export class SessionRecorder {
       }
       this.count += 1;
       this.active = { index: this.count, name, startedAt: new Date() };
-      return `${describe(this.active)} started. Act as usual; stop_recording saves the video, and close_session saves one still running.`;
+      return `${describe(this.active)} started. Act as usual; stop_recording saves the video, and ${this.options.closeName ?? 'close_session'} saves one still running.`;
     });
   }
 

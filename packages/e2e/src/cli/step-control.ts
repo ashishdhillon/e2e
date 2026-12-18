@@ -21,6 +21,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import picocolors from 'picocolors';
 import type { z } from 'zod';
 import { classifyError, codedMessage, ConfigurationError, errorMessage, exitCodeForCategory } from '@e2e-dev/core/lib/internal/errors';
+import { claimSocket, isSocketListening } from '../internal/local-socket.ts';
 import { bounded } from '../report/format.ts';
 import type { RunEventSink } from '../run/events.ts';
 import { writeTerminal } from '../run/process-output.ts';
@@ -61,8 +62,6 @@ type PauseKeyboardOptions = {
 const IDLE_STOP_MS = 30 * 60_000;
 /** How long an answer waits for more steps of the same `Promise.all` to be held beside the first. */
 const JOIN_MS = 100;
-/** A claim lock older than this was left by a run killed while it claimed, which takes milliseconds. */
-const STALE_LOCK_MS = 10_000;
 /** How often the starting command looks for the background run's socket while it boots. */
 const CONNECT_POLL_MS = 100;
 /** How long the run waits, once it has ended, for its last answers to reach their commands. */
@@ -103,22 +102,6 @@ function ask(wire: Wire, socket: string, request: StepRequest): Promise<StepRepl
   });
 }
 
-/** Whether a stepped run listens on `socket`; connects and hangs up without asking anything. */
-function listening(socket: string): Promise<boolean> {
-  return new Promise((resolve) => {
-    const connection = net.connect(socket, () => {
-      connection.end();
-      resolve(true);
-    });
-    connection.on('error', () => resolve(false));
-  });
-}
-
-/** Removes a socket file. Named pipes leave nothing behind. */
-function removeSocket(socket: string): void {
-  if (process.platform !== 'win32') fs.rmSync(socket, { force: true });
-}
-
 /** Reads what the log gained since `offset`. */
 function readSince(file: string, offset: number): { readonly text: string; readonly offset: number } {
   try {
@@ -135,7 +118,7 @@ function readSince(file: string, offset: number): { readonly text: string; reado
  * already listens for this directory.
  */
 export async function startStepped(address: StepAddress, args: readonly string[]): Promise<number> {
-  if (await listening(address.socket)) {
+  if (await isSocketListening(address.socket)) {
     throw new ConfigurationError('RUNNER_BUSY', ALREADY_GOING);
   }
   // Before the child starts, so a failed import leaves no run and no log behind.
@@ -183,66 +166,12 @@ export async function sendStep(address: StepAddress, action: StepAction): Promis
   return answer.exitCode;
 }
 
-/**
- * Listens on `address.socket`; a socket file a dead run left is removed, a
- * live run's is refused with `busyMessage`. The run holds `address.lock`, created exclusively,
- * while it claims, so two runs starting at once over a dead run's file cannot
- * both remove it and listen: the one without the lock is refused. A lock a
- * run killed mid-claim left is refused too, with its path to remove. Named pipes
- * go with their process, so a taken one is always live. When the process
- * exits while the server still listens (a forced exit, a host that ends
- * first), the socket file is removed on exit. Otherwise `server.close()`
- * removes it.
- */
-async function claim(server: net.Server, address: StepAddress, busyMessage: string): Promise<void> {
-  const busy = (cause: unknown): ConfigurationError =>
-    new ConfigurationError('RUNNER_BUSY', busyMessage, { cause });
-  const listen = (): Promise<void> =>
-    new Promise((resolve, reject) => {
-      const onError = (cause: Error): void => {
-        server.off('listening', onListening);
-        reject(cause);
-      };
-
-      const onListening = (): void => {
-        server.off('error', onError);
-        resolve();
-      };
-
-      server.once('error', onError);
-      server.once('listening', onListening);
-      server.listen(address.socket);
-    });
-  let held: number;
-  try {
-    held = fs.openSync(address.lock, 'wx', 0o600);
-  } catch (cause) {
-    if ((cause as NodeJS.ErrnoException).code !== 'EEXIST') throw cause;
-    // Never removed here: two runs that both found it stale could both take it.
-    const made = fs.statSync(address.lock, { throwIfNoEntry: false })?.mtimeMs ?? Date.now();
-    if (Date.now() - made < STALE_LOCK_MS) throw busy(cause);
-    throw new ConfigurationError('RUNNER_BUSY', `${address.lock} was left by a run killed while it took control of this directory; remove it and run again`, { cause });
-  }
-  try {
-    await listen();
-  } catch (cause) {
-    if ((cause as NodeJS.ErrnoException).code !== 'EADDRINUSE') throw cause;
-    if (process.platform === 'win32' || (await listening(address.socket))) throw busy(cause);
-    removeSocket(address.socket);
-    await listen();
-  } finally {
-    fs.closeSync(held);
-    fs.rmSync(address.lock, { force: true });
-  }
-
-  const removeOnExit = (): void => {
-    if (server.listening) {
-      removeSocket(address.socket);
-    }
-  };
-
-  process.once('exit', removeOnExit);
-  server.once('close', () => process.off('exit', removeOnExit));
+/** Listens on `address.socket` using the shared exclusive lockfile and stale-socket cleanup. */
+function claim(server: net.Server, address: StepAddress, busyMessage: string): Promise<void> {
+  return claimSocket(server, address, {
+    busy: busyMessage,
+    staleLock: (lock) => `${lock} was left by a run killed while it took control of this directory; remove it and run again`,
+  });
 }
 
 /**
@@ -351,7 +280,7 @@ function attachmentConnection(client: net.Socket, options: AttachmentSocketOptio
             throw new ConfigurationError('NO_SESSION', options.wire.NO_HELD_TEST);
           }
 
-          const opened = await attach(request.id, connection.signal, request.sessionId);
+          const opened = await attach(request.id, request.gateway, connection.signal, request.sessionId);
 
           if (connection.signal.aborted || client.writableEnded) {
             await opened.detach();
@@ -392,8 +321,8 @@ function attachmentConnection(client: net.Socket, options: AttachmentSocketOptio
           const { requestId, name } = request;
 
           requestIdToClear = requestId;
-          const text = await attached.detail(name);
-          write({ type: 'detail', requestId, text });
+          const { text, tool } = await attached.detail(name);
+          write({ type: 'detail', requestId, text, tool });
 
           return;
         }
@@ -405,8 +334,15 @@ function attachmentConnection(client: net.Socket, options: AttachmentSocketOptio
 
           requestIdToClear = requestId;
           calls.set(requestId, cancel);
-          const { errorCode, ...result } = await attached.call(name, args, cancel.signal);
-          write({ type: 'result', requestId, result, errorCode });
+          const { tool, errorCode, errorCategory, ...result } = await attached.call(name, args, cancel.signal);
+          write({
+            type: 'result',
+            requestId,
+            result,
+            ...(tool === undefined ? {} : { tool }),
+            ...(errorCode === undefined ? {} : { errorCode }),
+            ...(errorCategory === undefined ? {} : { errorCategory }),
+          });
 
           return;
         }
@@ -478,8 +414,8 @@ function commandServer(options: CommandServerOptions) {
             category: 'configuration',
             code: 'UNSUPPORTED_CAPABILITY',
             message: 'attachment protocol mismatch between ' +
-              `e2e mcp (e2e ${hello.version}) and e2e run (e2e ${options.version}). ` +
-              'Run the same e2e version for e2e mcp and e2e run.',
+              `the session client (e2e ${hello.version}) and e2e run (e2e ${options.version}). ` +
+              'Run the same e2e version for both.',
           };
         } else if (runEnded) {
           error = {

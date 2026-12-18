@@ -36,8 +36,8 @@ import type { ScriptedNode } from '../helpers/scripted-scene.ts';
 
 const resolveModule = new URL('../../dist/config/resolve-run.js', import.meta.url).href;
 const { resolveConfig } = (await import(resolveModule)) as typeof import('../../src/config/resolve-run.ts');
-const sessionModule = new URL('../../dist/mcp/session.js', import.meta.url).href;
-const { SessionHost } = (await import(sessionModule)) as typeof import('../../src/mcp/session.ts');
+const sessionModule = new URL('../../dist/session/host.js', import.meta.url).href;
+const { SessionHost } = (await import(sessionModule)) as typeof import('../../src/session/host.ts');
 const CLI = fileURLToPath(new URL('../../dist/cli/bin.js', import.meta.url));
 
 /** An app that logs its start, with `PORT` and `ALPHA_URL`, and its stop, then serves on `PORT`. */
@@ -2154,10 +2154,12 @@ test('signs in with the emailed code', async ({ agent, screen }) => {
     }
 
     /** The id an opening text names. */
-    const sessionId = (opening: string): string => /^Session (\S+) open/.exec(opening)?.[1] ?? '';
+    const sessionId = (opening: string | { readonly id: string }): string =>
+      typeof opening === 'string' ? /^Session (\S+) open/.exec(opening)?.[1] ?? '' : opening.id;
 
     /** Calls the `record` tool of session `id` with `what`. */
-    const record = (host: InstanceType<typeof SessionHost>, id: string, what: string) => host.call(id, 'record', { what }, { signal: new AbortController().signal });
+    const record = async (host: InstanceType<typeof SessionHost>, id: string, what: string) =>
+      (await host.call(id, 'record', { what }, { signal: new AbortController().signal })).result;
 
     it('lists an agent tool built from the services and calls the services through it', async () => {
       const port = await freePort();
@@ -2167,8 +2169,8 @@ test('signs in with the emailed code', async ({ agent, screen }) => {
         const opening = await host.open({});
         const id = sessionId(opening);
 
-        expect(opening).toContain('- record {what}: Records a line through the alpha service.');
-        expect(await host.catalog(id, 'record')).toContain('Records a line through the alpha service.');
+        expect(opening.text).toContain('- record {what}: Records a line through the alpha service.');
+        expect((await host.catalog(id, 'record')).text).toContain('Records a line through the alpha service.');
         expect((await record(host, id, 'from mcp')).content).toEqual([{ type: 'text', text: 'http://alpha.test 8' }]);
       } finally {
         await host.closeAll('done');
@@ -2212,7 +2214,7 @@ test('signs in with the emailed code', async ({ agent, screen }) => {
       const appStart = `app start ${port} http://alpha.test`;
 
       expect(eventLines(project)).toEqual(['start alpha', 'start beta', 'env', appStart]);
-      expect(first).toContain('Services: alpha, beta.');
+      expect(first.text).toContain('Services: alpha, beta.');
 
       const second = await host.open({});
 
@@ -2244,7 +2246,7 @@ test('reads a service', async ({ services }) => {
 
       const opening = await host.open({ test: 'tests/reads.e2e.ts' });
 
-      expect(opening).toMatch(/passed/);
+      expect(opening.text).toMatch(/passed/);
 
       await host.closeAll('done');
 
@@ -2266,7 +2268,7 @@ test('reads a service', async ({ services }) => {
 
       const id = sessionId(await host.open({}));
 
-      const result = await host.call(
+      const { result } = await host.call(
         id,
         'run_code',
         { code: "return { url: services.alpha.url, recorded: await services.alpha.record('from run_code') };" },
@@ -2326,7 +2328,7 @@ test('reads a service', async ({ services }) => {
       await host.close('done', sessionId(await host.open({})));
 
       const id = sessionId(await host.open({}));
-      const result = await host.call(id, 'run_code', { code: "return await services.alpha.record('again');" }, { signal: new AbortController().signal });
+      const { result } = await host.call(id, 'run_code', { code: "return await services.alpha.record('again');" }, { signal: new AbortController().signal });
 
       await host.closeAll('done');
 
@@ -3037,11 +3039,12 @@ test('runs on ios', { targets: ['ios'] }, async () => {});
     }
 
     /** The id an opening text names. */
-    const sessionId = (opening: string): string => /^Session (\S+) open/.exec(opening)?.[1] ?? '';
+    const sessionId = (opening: string | { readonly id: string }): string =>
+      typeof opening === 'string' ? /^Session (\S+) open/.exec(opening)?.[1] ?? '' : opening.id;
 
     /** The names of the services session `id` sees, from `run_code`. */
     const visible = async (host: InstanceType<typeof SessionHost>, id: string): Promise<string> => {
-      const result = await host.call(id, 'run_code', { code: "return Object.keys(services).join(',');" }, { signal: new AbortController().signal });
+      const { result } = await host.call(id, 'run_code', { code: "return Object.keys(services).join(',');" }, { signal: new AbortController().signal });
 
       return JSON.stringify(result.content);
     };
@@ -3082,7 +3085,7 @@ test('runs on ios', { targets: ['ios'] }, async () => {});
       const { host } = mcpProject();
 
       try {
-        expect(await host.open({ target: 'web' })).toContain('Services: alpha, beta.');
+        expect((await host.open({ target: 'web' })).text).toContain('Services: alpha, beta.');
       } finally {
         await host.closeAll('done');
       }
@@ -3093,7 +3096,7 @@ test('runs on ios', { targets: ['ios'] }, async () => {});
 
       try {
         const web = sessionId(await host.open({ target: 'web' }));
-        const result = await host.call(web, 'run_code', { code: "await services.beta.record('from web'); return 'done';" }, { signal: new AbortController().signal });
+        const { result } = await host.call(web, 'run_code', { code: "await services.beta.record('from web'); return 'done';" }, { signal: new AbortController().signal });
 
         expect(result.isError).not.toBe(true);
       } finally {
@@ -3703,11 +3706,12 @@ for (const name of ${JSON.stringify(targets)}) {
     }
 
     /** The id an opening text names. */
-    const sessionId = (opening: string): string => /^Session (\S+) open/.exec(opening)?.[1] ?? '';
+    const sessionId = (opening: string | { readonly id: string }): string =>
+      typeof opening === 'string' ? /^Session (\S+) open/.exec(opening)?.[1] ?? '' : opening.id;
 
     /** What `code` returns in session `id`. */
     const runCode = async (host: InstanceType<typeof SessionHost>, id: string, code: string): Promise<string> =>
-      JSON.stringify((await host.call(id, 'run_code', { code }, { signal: new AbortController().signal })).content);
+      JSON.stringify((await host.call(id, 'run_code', { code }, { signal: new AbortController().signal })).result.content);
 
     /**
      * A service that logs its start and stop to `events.log` in `dir`, needs
@@ -4258,10 +4262,10 @@ for (const name of ${JSON.stringify(targets)}) {
         const web = sessionId(await host.open({ target: 'web' }));
         const [shopClosed, webClosed] = await Promise.all([host.close('done', shop), host.close('done', web)]);
 
-        expect(shopClosed).toContain('a failed to stop');
-        expect(shopClosed).not.toContain('b failed to stop');
-        expect(webClosed).toContain('b failed to stop');
-        expect(webClosed).not.toContain('a failed to stop');
+        expect(shopClosed.text).toContain('a failed to stop');
+        expect(shopClosed.text).not.toContain('b failed to stop');
+        expect(webClosed.text).toContain('b failed to stop');
+        expect(webClosed.text).not.toContain('a failed to stop');
       } finally {
         await host.closeAll('done');
       }

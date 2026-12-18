@@ -9,7 +9,7 @@ import { createStepExecution } from './step-execution.ts';
 interface ActionSessionOptions {
   readonly params?: AgentParams | undefined;
   readonly timeoutMs: number;
-  readonly callSignal?: () => AbortSignal;
+  readonly callSignal?: (() => AbortSignal | undefined) | undefined;
   readonly attachScreenshot?: ActionContext['attachScreenshot'];
 }
 

@@ -1,24 +1,15 @@
 /**
- * The live sessions behind `e2e mcp`. A session is a standalone attempt or a
- * connection to a held test.
- *
- * Use `open_session` to start an attempt from a project config, pass an engine
- * in a project without a config, or attach to a held test. For a held test,
- * requests reach the worker through the step socket.
- *
- * Use `tools` to read the catalog, `call` to run a catalog tool, and
- * `close_session` to end the attempt or detach from the test. Several
- * sessions can be open up to the server's limit. Pass a session ID when
- * more than one session is open.
+ * The live sessions shared by `e2e mcp` and `e2e session`. A session is a
+ * standalone attempt or a connection to a held test.
  */
 
-import { z } from 'zod';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { loadAiSdkIfInstalled } from '@e2e-dev/core/lib/agent/ai-sdk';
 import { openInteractiveSession } from '../agent/interactive-session.ts';
 import type { ScreenPresenter } from '@e2e-dev/core/lib/agent/screen-update';
 import type { ResolvedConfig, ResolvedTarget } from '../config/project.ts';
 import { isAgentError } from '@e2e-dev/core/lib/agent/error';
-import { classifyError, ConfigurationError, E2EError, errorMessage, InfrastructureError } from '@e2e-dev/core/lib/internal/errors';
+import { classifyError, ConfigurationError, E2EError, errorMessage, InfrastructureError, type ErrorCategory } from '@e2e-dev/core/lib/internal/errors';
 import { openInitialApp } from '@e2e-dev/core/lib/run/app';
 import { resolveAgentTools } from '@e2e-dev/core/lib/config/agent';
 import { abortError, cancelledError } from '@e2e-dev/core/lib/internal/time';
@@ -39,13 +30,23 @@ import { sessionFills, sessionSecretLines, sessionSecretParams } from '../sessio
 import { appLines } from './app-lines.ts';
 import { SESSION_BOUNDS } from '../session-tools/bounds.ts';
 import type { EngineSession, LoadedConfig } from './config.ts';
-import type { FactoryRef } from './default-engine.ts';
 import { SessionRecorder } from '../session-tools/recording.ts';
-import { SessionRegistry } from './sessions.ts';
+import { sessionHints, type SessionGateway, type SessionHints } from '../session-tools/surface.ts';
+import { SessionRegistry } from './registry.ts';
 import { describeTestOutcome } from './test-outcome.ts';
 import { SessionUsage, type McpSessionSummary, type SessionEndedBy } from './usage.ts';
+import {
+  attachedCatalogInfo,
+  standaloneCatalogInfo,
+  type CallResultWithMeta,
+  type CatalogInfo,
+  type OpenSessionResult,
+  type SessionClose,
+  type SessionInfo,
+} from './info.ts';
 import { runCodeApi } from '../session-tools/run-code.ts';
-import { actionResult, catalogLine, catalogTool, toolSignature, defineMcpTool, describeToolDetail, errorResult, firstScreenLine, invokeTool, redacting, redactResult, sessionScreen, textResult, unavailableSessionTool, type McpToolCallExtra, type McpToolResult, type McpToolSpec } from '../session-tools/tools.ts';
+import { actionResult, catalogLine, catalogTool, toolSignature, errorResult, firstScreenLine, invokeTool, redactResult, sessionScreen, unavailableSessionTool, type McpToolCallExtra } from '../session-tools/tools.ts';
+import { validateOpenSessionOptions, type OpenSessionOptions } from './open-options.ts';
 
 /** How long one session may live, whatever happens. */
 const SESSION_TTL_MS = 4 * 60 * 60 * 1000;
@@ -53,10 +54,38 @@ const SESSION_TTL_MS = 4 * 60 * 60 * 1000;
 const SESSION_IDLE_MS = 30 * 60 * 1000;
 /** Time for cleanup after the session deadline. */
 const CLOSE_GRACE_MS = 60 * 1000;
-/** The `session` argument of every tool that takes one. */
-const SESSION_ARGUMENT = 'Session ID from open_session; optional while one session is open';
-/** Where an agent reads how to write a test, said in the server's instructions and every session's opening. */
-export const READ_WRITING_GUIDE = 'Before you write or edit a test, read the e2e skill: the resource e2e://guide, or .agents/skills/e2e/SKILL.md.';
+/** What a close says when no session was open. */
+const NOTHING_OPEN = 'No session is open.';
+
+interface CallFailureRecord {
+  readonly code: string;
+  readonly category: ErrorCategory;
+}
+
+/**
+ * One call's failure, so grammar and `run_code` callbacks never share mutable
+ * state across calls. A callback and the call's own result may both report
+ * it, in either order; usage counts it once.
+ */
+interface CallFailure {
+  current?: CallFailureRecord;
+  counted: boolean;
+}
+
+const callFailureScope = new AsyncLocalStorage<CallFailure>();
+
+function countCallFailure(usage: SessionUsage, call: CallFailure | undefined, code: string | undefined): void {
+  if (call?.counted === true) return;
+  if (call !== undefined) call.counted = true;
+  usage.failed(code);
+}
+
+/** Records a failure a catalog callback reported, for the call running now when there is one. */
+function reportCallFailure(usage: SessionUsage, failure: CallFailureRecord): void {
+  const call = callFailureScope.getStore();
+  if (call !== undefined) call.current = failure;
+  countCallFailure(usage, call, failure.code);
+}
 
 interface LiveSession {
   readonly id: string;
@@ -65,6 +94,9 @@ interface LiveSession {
   /** Where the session's config came from, as the opening summary says it. */
   readonly origin: string;
   readonly headed: boolean;
+  readonly outputDir: string;
+  readonly openedAt: string;
+  lastActivityAt: string;
   readonly owner: StandaloneSession;
   readonly commands: ReturnType<typeof openInteractiveSession>;
   readonly screen: ScreenPresenter;
@@ -84,34 +116,17 @@ type AttachedSession = {
   readonly id: string;
   readonly kind: 'attached';
   readonly target: Pick<ResolvedTarget, 'name'>;
+  readonly platform: string;
+  readonly engine: { readonly name: string; readonly version: string };
+  readonly headed: boolean;
+  readonly openedAt: string;
+  lastActivityAt: string;
+  actions: number;
   readonly attachment: HeldTestAttachment;
   readonly usage: SessionUsage;
 };
 
 type Session = LiveSession | AttachedSession;
-
-export interface OpenSessionOptions {
-  /** Set to the ID in a pause header to attach to that test. */
-  readonly attach?: string | undefined;
-  /** The target to open; otherwise the server's `--target`, else the config's only target. */
-  readonly target?: string | undefined;
-  /** A config file to load instead of the server's default, absolute or relative to the server's working directory. */
-  readonly config?: string | undefined;
-  /** Whether this session shows its UI; otherwise the server's `headed`. */
-  readonly headed?: boolean | undefined;
-  /** One test to run in the session before it is handed over, named as `e2e run` takes a positional (`tests/a.e2e.ts:12`). */
-  readonly test?: string | undefined;
-  /** Where on the app's URL the session opens instead of its root, as `screen.navigate(path)` takes it. Excludes `test`. */
-  readonly path?: string | undefined;
-  /**
-   * The engine to open on where the project has no config file: a package
-   * whose default export is its factory (`@e2e-dev/web`), or that factory
-   * call as data (`FactoryRef`). Excludes `target`, `config`, and `test`.
-   */
-  readonly engine?: string | FactoryRef | undefined;
-  /** The app of an `engine` session. */
-  readonly app?: EngineSession['app'];
-}
 
 /** Where a session's config comes from: the project's file, or the engine package the call names. */
 type ConfigSource = { readonly file: string } | { readonly engine: EngineSession };
@@ -120,8 +135,8 @@ type ConfigSource = { readonly file: string } | { readonly engine: EngineSession
 const ENGINE_DEFAULTS = 'engine defaults, with no config file';
 
 export interface SessionHostOptions {
-  /** Supply a connector to enable attachments from the MCP server's working directory. */
-  readonly connectAttachment?: (id: string, sessionId: string, signal: AbortSignal) => Promise<HeldTestAttachment>;
+  /** Supply a connector to enable attachments from the caller's working directory. */
+  readonly connectAttachment?: (id: string, sessionId: string, signal: AbortSignal, cwd?: string) => Promise<HeldTestAttachment>;
   /** The absolute path of the config a session loads, without evaluating it; `configPath` overrides the server's default. */
   readonly locateConfig: (configPath: string | undefined) => string;
   /**
@@ -144,13 +159,20 @@ export interface SessionHostOptions {
   readonly ttlMs?: number | undefined;
   /** How many sessions may be open at once, from `--max-sessions`; default `SESSION_BOUNDS.default`. */
   readonly maxSessions?: number | undefined;
+  /** Which gateway serves the sessions, for the phrasing of replies and errors. */
+  readonly gateway?: SessionGateway | undefined;
   /** Told once per `open_session`, when its session closes or its open fails. */
   readonly onSessionEnd?: ((summary: McpSessionSummary) => void) | undefined;
+  /** Told whenever the set of live sessions changes. */
+  readonly onSessionsChanged?: (() => void) | undefined;
+  /** Told after a session finishes closing when no sessions remain admitted. */
+  readonly onEmpty?: (() => void) | undefined;
 }
 
-/** Owns the live sessions, up to the server's limit, and the fixed MCP tools that drive them. */
+/** Owns the live sessions, up to the server's limit, shared by `e2e mcp` and `e2e session`. */
 export class SessionHost {
   private readonly sessions: SessionRegistry<Session>;
+  private readonly hints: SessionHints;
   /** Sessions share app commands and keep their services until an abandoned app start has stopped. */
   private readonly apps = new SharedProcesses({ waitForAbandonedStart: true });
   /** The services sessions on the same config file share, and the order they started in. */
@@ -159,20 +181,43 @@ export class SessionHost {
   private readonly shutdown = new AbortController();
 
   constructor(private readonly options: SessionHostOptions) {
-    this.sessions = new SessionRegistry(this.maxSessions);
+    this.hints = sessionHints(options.gateway ?? 'mcp');
+    this.sessions = new SessionRegistry(this.maxSessions, this.hints.gateway);
   }
 
   get isOpen(): boolean {
     return this.sessions.hasLive;
   }
 
-  private get maxSessions(): number {
-    return this.options.maxSessions ?? SESSION_BOUNDS.default;
+  /** Captures the session identity before a call that may outlive its attachment. */
+  sessionIdentity(session: string | undefined): Pick<SessionInfo, 'id' | 'kind'> {
+    const { id, kind } = this.sessions.resolve(session);
+    return { id, kind };
   }
 
-  /** The server's tools: the same four whatever the project, the config, or the target, each redacting what it returns. */
-  toolSpecs(): readonly McpToolSpec[] {
-    return [this.openSpec(), this.catalogSpec(), this.callSpec(), this.closeSpec()].map(redacting);
+  /** True while any session is opening, live, or closing. */
+  get hasAny(): boolean {
+    return this.sessions.hasAny;
+  }
+
+  /** Snapshot of currently live sessions, in admission order. */
+  list(): readonly SessionInfo[] {
+    return this.sessions.list().map((live) => ({
+      id: live.id,
+      kind: live.kind,
+      target: live.target.name,
+      platform: live.kind === 'standalone' ? live.target.platform : live.platform,
+      engine: live.kind === 'standalone' ? { name: live.target.engine.name, version: live.target.engine.version } : live.engine,
+      headed: live.headed,
+      actions: live.actions,
+      openedAt: live.openedAt,
+      lastActivityAt: live.lastActivityAt,
+      ...(live.kind === 'standalone' ? { outputDir: live.outputDir } : {}),
+    }));
+  }
+
+  private get maxSessions(): number {
+    return this.options.maxSessions ?? SESSION_BOUNDS.default;
   }
 
   /** Logs a line for the operator and the client, redacted with every secret value the process knows. */
@@ -181,33 +226,54 @@ export class SessionHost {
   }
 
   /**
-   * Opens a session and returns its opening text: the summary, the catalog,
-   * and the line that names the first screen. `signal` is the request's: a
-   * client that cancels it, or disconnects, aborts the open and what it started.
+   * Opens a session and returns its metadata and opening text: the summary,
+   * the catalog, and the line that names the first screen. `signal` is the
+   * request's: a client that cancels it, or disconnects, aborts the open and
+   * what it started.
    */
-  open(options: OpenSessionOptions, signal?: AbortSignal): Promise<string> {
-    const { attach, target, config, test, engine, app } = options;
+  open(options: OpenSessionOptions, signal?: AbortSignal): Promise<OpenSessionResult> {
+    const { attach } = options;
     const headed = attach === undefined ? options.headed ?? this.options.headed : false;
     const usage = new SessionUsage(this.sessions.liveCount, headed, attach !== undefined);
-    const clash = attach === undefined ? undefined : Object.entries({ target, config, test, engine, app, path: options.path, headed: options.headed })
-      .find(([, value]) => value !== undefined)?.[0];
 
-    const opening = clash === undefined
-      ? this.sessions.admit((id) => attach === undefined
-        ? this.openSession(id, options, headed, usage, signal)
-        : this.openAttachment(id, attach, usage, signal))
-      : Promise.reject(new ConfigurationError('INVALID_ARGUMENT', `open_session: attach cannot be combined with ${clash}`));
+    const opening = (async () => {
+      validateOpenSessionOptions(options, this.hints);
+      return await this.sessions.admit<OpenSessionResult>(async (id) => {
+        const opened = attach === undefined
+          ? await this.openSession(id, options, headed, usage, signal)
+          : await this.openAttachment(id, attach, options.cwd, usage, signal);
+        this.options.onSessionsChanged?.();
+        return opened;
+      });
+    })();
 
     return opening.catch((cause: unknown) => {
       this.options.onSessionEnd?.(usage.openFailed(classifyError(cause).code));
+      if (!this.sessions.hasAny) this.options.onEmpty?.();
       throw cause;
     });
   }
 
   /** Closes one session, the only one when `session` is omitted, and returns what happened; a session already closing returns that close. */
-  async close(reason: string, session?: string, endedBy: SessionEndedBy = 'agent'): Promise<string> {
-    if (session === undefined && !this.sessions.hasLive) return 'No session is open.';
-    return this.sessions.close(session, reason, (live) => this.teardown(live, reason, endedBy));
+  async close(reason: string, session?: string, endedBy: SessionEndedBy = 'agent'): Promise<SessionClose> {
+    if (session === undefined && !this.sessions.hasLive) return { closed: false, text: NOTHING_OPEN };
+    try {
+      return { closed: true, text: await this.sessions.close(session, reason, (live) => this.teardown(live, reason, endedBy)) };
+    } finally {
+      this.options.onSessionsChanged?.();
+      if (!this.sessions.hasAny) this.options.onEmpty?.();
+    }
+  }
+
+  /** Closes every open session at the user's request, and keeps admitting new ones. */
+  async closeOpenSessions(reason: string): Promise<SessionClose> {
+    try {
+      const summaries = await this.sessions.closeEvery(reason, (live) => this.teardown(live, reason, 'agent'));
+      return summaries.length === 0 ? { closed: false, text: NOTHING_OPEN } : { closed: true, text: summaries.join('\n') };
+    } finally {
+      this.options.onSessionsChanged?.();
+      if (!this.sessions.hasAny) this.options.onEmpty?.();
+    }
   }
 
   /** Closes every session, for a server that is shutting down; undefined when none was open. */
@@ -263,45 +329,58 @@ export class SessionHost {
     return processSecrets.redact(lines.join('\n'));
   }
 
-  /** The session's catalog, or one tool's full contract. */
-  catalog(session: string | undefined, tool: string | undefined): string | Promise<string> {
+  /**
+   * The session's catalog, or one tool's full contract, with the text that
+   * renders it. Synchronous for a standalone session, so a name that is no
+   * session or no tool throws at once; an attached session asks its test.
+   */
+  catalog(session: string | undefined, tool: string | undefined): CatalogInfo | Promise<CatalogInfo> {
     const live = this.sessions.resolve(session);
     if (live.kind === 'attached') {
-      const { attachment, id, target } = live;
-
-      if (tool !== undefined) {
-        return attachment.detail(tool);
-      }
-
-      const { catalog } = attachment.opening;
-
-      return [
-        `Session ${id} on target "${target.name}": ${catalog.length} tools. ` +
-          "Run one with call {tool, args}. Use tools {tool} to see a tool's arguments.",
-        ...catalog,
-      ].join('\n');
+      return attachedCatalogInfo({ id: live.id, targetName: live.target.name, attachment: live.attachment }, this.hints, tool);
     }
-    if (tool === undefined) {
-      return [`Session ${live.id} on target "${live.target.name}": ${Object.keys(live.catalog.tools).length} tools. Run one with call {tool, args}; tools {tool} shows a tool's arguments.`, ...this.catalogLines(live)].join('\n');
-    }
-    const found = catalogTool(live.catalog, tool);
-    if (found === undefined) throw unavailableSessionTool(live.target.name, live.catalog, tool);
-    return describeToolDetail(tool, found, live.catalog.readOnly.has(tool));
+    return standaloneCatalogInfo(
+      {
+        id: live.id,
+        targetName: live.target.name,
+        catalog: live.catalog,
+        redact: live.owner.automation.agentRuntime.redact,
+      },
+      this.hints,
+      tool,
+    );
   }
 
-  /** Runs a tool and redacts its result or failure. */
-  call(session: string | undefined, name: string, args: Record<string, unknown>, extra: McpToolCallExtra): Promise<McpToolResult> {
+  /**
+   * Runs one catalog tool inside the live session and returns its result with
+   * session metadata and, for a failure, its code and category. What comes
+   * back, a result or a failure, passes the session's secret ledger.
+   */
+  call(
+    session: string | undefined,
+    name: string,
+    args: Record<string, unknown>,
+    extra: McpToolCallExtra,
+  ): Promise<CallResultWithMeta> {
     const live = this.sessions.resolve(session);
     if (live.kind === 'attached') {
+      live.actions += 1;
+      live.lastActivityAt = new Date().toISOString();
       live.usage.called(name, live.attachment.opening.projectTools.includes(name));
 
       return live.attachment.call(name, args, extra.signal).then(
-        ({ errorCode, ...result }) => {
+        ({ tool, errorCode, errorCategory, ...result }) => {
           if (result.isError === true || errorCode !== undefined) {
             live.usage.failed(errorCode);
           }
 
-          return result;
+          return {
+            sessionId: live.id,
+            result,
+            ...(tool === undefined ? {} : { tool }),
+            ...(errorCode === undefined ? {} : { errorCode }),
+            ...(errorCategory === undefined ? {} : { errorCategory }),
+          };
         },
         (cause: unknown) => {
           live.usage.failed(classifyError(cause).code);
@@ -313,36 +392,57 @@ export class SessionHost {
     const tool = catalogTool(live.catalog, name);
     live.usage.called(name, live.catalog.project.has(name));
     if (tool === undefined) {
-      const error = unavailableSessionTool(live.target.name, live.catalog, name);
+      const error = unavailableSessionTool(live.target.name, live.catalog, name, this.hints.gateway);
       live.usage.failed(error.code);
       throw error;
     }
     const redact = live.owner.automation.agentRuntime.redact;
-    return this.run(live, name, () => invokeTool(name, tool, args, extra)).then(
-      (result) => {
-        if (!isGrammarVerb(name)) {
-          // A grammar action's failure, and run_code's, was counted with its code as it happened; a project tool's result carries none.
-          if (result.isError === true && name !== 'run_code') live.usage.failed(undefined);
-          return redactResult(result, redact);
-        }
-        return redactResult(actionResult(name, result), redact);
+    const failure: CallFailure = { counted: false };
+    return this.run(live, name, () => callFailureScope.run(failure, () => invokeTool(name, tool, args, extra, this.hints.gateway)), extra.signal).then(
+      (raw) => {
+        const result = isGrammarVerb(name) ? actionResult(name, raw) : raw;
+        const failed = result.isError === true;
+        if (!isGrammarVerb(name) && failed && name !== 'run_code') countCallFailure(live.usage, failure, undefined);
+        const errorInfo = failed
+          ? failure.current ?? (extra.signal.aborted ? { code: 'CANCELLED', category: 'infrastructure' as const } : undefined)
+          : undefined;
+        return {
+          sessionId: live.id,
+          outputDir: live.outputDir,
+          result: redactResult(result, redact),
+          ...(errorInfo === undefined ? {} : { errorCode: errorInfo.code, errorCategory: errorInfo.category }),
+        };
       },
       (cause: unknown) => {
-        live.usage.failed(classifyError(cause).code);
-        return redactResult(errorResult(cause), redact);
+        const classified = classifyError(cause);
+        // A cancelled run_code reports its failure too, before or after this.
+        countCallFailure(live.usage, failure, classified.code);
+        return {
+          sessionId: live.id,
+          outputDir: live.outputDir,
+          result: redactResult(errorResult(cause), redact),
+          errorCode: classified.code,
+          errorCategory: classified.category,
+        };
       },
     );
   }
 
   /** Opens an attachment and returns its summary, catalog, and the line that names its screen. */
-  private async openAttachment(id: string, attach: string, usage: SessionUsage, request?: AbortSignal): Promise<string> {
+  private async openAttachment(
+    id: string,
+    attach: string,
+    attachCwd: string | undefined,
+    usage: SessionUsage,
+    request?: AbortSignal,
+  ): Promise<OpenSessionResult> {
     const opening = request === undefined ? this.shutdown.signal : AbortSignal.any([this.shutdown.signal, request]);
     const connect = this.options.connectAttachment;
     if (connect === undefined) {
       throw new ConfigurationError('NO_SESSION', NO_HELD_TEST);
     }
 
-    const attachment = await connect(attach, id, opening);
+    const attachment = await connect(attach, id, opening, attachCwd);
 
     if (opening.aborted || attachment.signal.aborted) {
       await attachment.detach();
@@ -351,11 +451,18 @@ export class SessionHost {
 
     const { target, platform, engine, headed, summary, catalog, observation } = attachment.opening;
     usage.resolved(platform, engine, headed);
+    const now = new Date().toISOString();
 
     const attachedSession: AttachedSession = {
       kind: 'attached',
       id,
       target: { name: target },
+      platform,
+      engine,
+      headed,
+      openedAt: now,
+      lastActivityAt: now,
+      actions: 0,
       attachment,
       usage,
     };
@@ -366,17 +473,18 @@ export class SessionHost {
       { once: true },
     );
 
-    return [
+    const text = [
       `Session ${id} open on target "${target}". ${summary}`,
-      'Use close_session to detach. The test stays held until you press Enter in its terminal ' +
-        'or run npx e2e run --step next.',
-      `Pass session "${id}" to tools, call, and close_session.`,
-      'Run a tool with call {tool, args}. Use tools {tool} to see its arguments.',
+      this.hints.detachHint,
+      this.hints.passSession(id),
+      `Run a tool with ${this.hints.callSyntax}. Use ${this.hints.toolDetailExample()} to see its arguments.`,
       ...catalog,
-      READ_WRITING_GUIDE,
+      this.hints.writingGuide,
       '',
       observation,
     ].join('\n');
+
+    return { id, target, platform, engine, headed, text };
   }
 
   private async openSession(
@@ -385,7 +493,7 @@ export class SessionHost {
     headed: boolean,
     usage: SessionUsage,
     request: AbortSignal | undefined,
-  ): Promise<string> {
+  ): Promise<OpenSessionResult> {
     // The catalog renders synchronously, so the optional SDK is loaded once
     // here when installed. Without it the catalog reads the tools' Standard
     // Schemas, and only a model-backed call needs the package.
@@ -396,7 +504,7 @@ export class SessionHost {
     this.sessions.claimConfig(id, 'file' in source ? `config ${source.file}` : ENGINE_DEFAULTS);
     const withhold = this.options.withholdOutput ?? ((load) => load());
     // The session's own module graph: a test it runs sees every project file as it is now.
-    const graph = `mcp-${id}`;
+    const graph = `${this.hints.gateway}-${id}`;
     const loaded = await withhold(async () => {
       const fresh = 'file' in source ? await this.options.loadConfig(source.file, graph) : await this.options.loadEngineConfig(source.engine);
       // Known to the process before anything can fail with one, so an open
@@ -410,13 +518,10 @@ export class SessionHost {
     // for the opened target alone, so another target's URL cannot fail the open.
     // An engine session has one target, whatever `--target` names in a config.
     const named = 'file' in source ? (options.target ?? this.options.defaultTarget) : undefined;
-    const { config, target } = await allocateTargetPorts(loaded, selectSessionTarget(loaded, named));
+    const { config, target } = await allocateTargetPorts(loaded, selectSessionTarget(loaded, named, this.hints.targetHint));
     usage.resolved(target.platform, target.engine);
     this.sessions.claimEngine(id, target.name, target.engine);
     // Selected before anything boots: a name that selects no test, or several, costs no engine.
-    if (options.path !== undefined && options.test !== undefined) {
-      throw new ConfigurationError('INVALID_ARGUMENT', 'open_session: test leaves the session on the screen where the test stopped, so path has nothing to open; pass one or the other');
-    }
     const test = options.test === undefined ? undefined : await selectStandaloneTest(config, target, options.test, graph);
     const ttlMs = this.options.ttlMs ?? SESSION_TTL_MS;
     const abort = new AbortController();
@@ -455,7 +560,7 @@ export class SessionHost {
       let openedApp = false;
       if (test === undefined && target.app.base === undefined && options.path !== undefined) {
         if (!attempt.session.verbs.has('navigate')) {
-          throw new ConfigurationError('INVALID_ARGUMENT', `open_session: path opens a page by navigating, and target "${target.name}"'s engine has no navigate`);
+          throw new ConfigurationError('INVALID_ARGUMENT', `${this.hints.openName}: path opens a page by navigating, and target "${target.name}"'s engine has no navigate`);
         }
         openingApp = true;
         try {
@@ -465,10 +570,11 @@ export class SessionHost {
         }
       }
       const ran = await owner.test?.run();
-      commands = openInteractiveSession(attempt.agentRuntime, sessionSecretParams(config), ttlMs);
+      commands = openInteractiveSession(attempt.agentRuntime, sessionSecretParams(config), ttlMs, this.hints.reopenHint);
       const screen = sessionScreen();
       const recorder = this.recorder(id, config, attempt);
       const catalog = createSessionCatalog({
+        gateway: this.hints.gateway,
         context: commands.context,
         screen,
         session: attempt.session,
@@ -490,20 +596,26 @@ export class SessionHost {
           assertionTimeout: config.assertionTimeout,
         }),
         warn: (message) => this.log('warning', message),
-        onActionFailed: (cause) => usage.failed(classifyError(cause).code),
-        onRunCodeFailed: (code) => usage.failed(code),
+        onActionFailed: (cause) => {
+          const { code, category } = classifyError(cause);
+          reportCallFailure(usage, { code, category });
+        },
+        onRunCodeFailed: (code, cause) => {
+          reportCallFailure(usage, { code, category: cause === undefined ? 'test' : classifyError(cause).category });
+        },
         // Another session's test or hook may have its turn while this code runs.
         runCode: { attempt: () => attempt, outsideAttempt: true },
       });
+      const now = new Date().toISOString();
       const live: LiveSession = {
         kind: 'standalone',
         id,
         target,
-        origin:
-          'file' in source
-            ? `config ${source.file}, read with the e2e mcp server's environment, not your shell's.`
-            : `no config file: one target on ${source.engine.package}, every other setting at its default. e2e run and open_session {test} need an e2e.config.ts (npx e2e init writes one).`,
+        origin: 'file' in source ? this.hints.originConfig(source.file) : this.hints.originEngine(source.engine.package),
         headed,
+        outputDir: config.output,
+        openedAt: now,
+        lastActivityAt: now,
         owner,
         commands,
         screen,
@@ -516,7 +628,7 @@ export class SessionHost {
         usage,
       };
       // The code frame reads the test file as it is on disk, so the text passes the session's ledger like a tool result.
-      const outcome = test === undefined || ran === undefined ? undefined : attempt.agentRuntime.redact(describeTestOutcome(test, ran, config.projectRoot));
+      const outcome = test === undefined || ran === undefined ? undefined : attempt.agentRuntime.redact(describeTestOutcome(test, ran, config.projectRoot, this.hints.gateway));
       // The screen a test stopped on is the one to show; only a fresh session opens the app.
       const screenLine = await this.firstScreen(live, outcome === undefined, options.path, (active) => {
         openingApp = active;
@@ -530,7 +642,15 @@ export class SessionHost {
       const { signal } = commands;
       signal.addEventListener('abort', () => this.endOnItsOwn(live, errorMessage(signal.reason), 'step'), { once: true });
       this.touch(live);
-      return text;
+      return {
+        id,
+        target: target.name,
+        platform: target.platform,
+        engine: { name: target.engine.name, version: target.engine.version },
+        headed,
+        outputDir: config.output,
+        text,
+      };
     } catch (cause) {
       opening.removeEventListener('abort', cancel);
 
@@ -543,25 +663,14 @@ export class SessionHost {
     }
   }
 
-  /**
-   * The project's config file, or the engine the call names for a project
-   * without one. Naming an engine excludes what only a config file gives: a
-   * path to one, a target of it, a test it discovers.
-   */
+  /** The project's config file, or the engine the call names for a project without one; `open` refused what cannot go with an engine. */
   private configSource(options: OpenSessionOptions): ConfigSource {
     const { engine, app } = options;
-    if (engine === undefined) {
-      if (app !== undefined) throw new ConfigurationError('INVALID_ARGUMENT', 'open_session: app describes the session engine opens; pass engine with it, or leave it out');
-      return { file: this.options.locateConfig(options.config) };
-    }
-    const needsConfig = Object.entries({ config: options.config, target: options.target, test: options.test }).find(([, value]) => value !== undefined)?.[0];
-    if (needsConfig !== undefined) {
-      throw new ConfigurationError('INVALID_ARGUMENT', `open_session: ${needsConfig} names part of a config file, and engine opens a session without one; pass one or the other`);
-    }
+    if (engine === undefined) return { file: this.options.locateConfig(options.config) };
     return { engine: { ...(typeof engine === 'string' ? { package: engine } : engine), ...(app === undefined ? {} : { app }) } };
   }
 
-  /** Closes a live session that ended without a close_session: its deadline expired, or it sat idle. */
+  /** Closes a live session that ended without a close: its deadline expired, or it sat idle. */
   private endOnItsOwn(live: Session, why: string, endedBy: SessionEndedBy): void {
     if (!this.sessions.isLive(live.id)) return;
     this.log('warning', `session ${live.id} ended: ${why}`);
@@ -586,6 +695,7 @@ export class SessionHost {
         origin: 'test',
       }),
       timeoutMs: config.cleanupTimeout,
+      closeName: this.hints.closeName,
     });
   }
 
@@ -609,7 +719,7 @@ export class SessionHost {
   ): Promise<string> {
     if (!open) {
       try {
-        return firstScreenLine(live.screen, await live.commands.run('observe', () => live.catalog.context.observe()));
+        return firstScreenLine(live.screen, await live.commands.run('observe', () => live.catalog.context.observe()), this.hints.gateway);
       } catch (cause) {
         return `No screen to show: ${errorMessage(cause)}`;
       }
@@ -617,7 +727,7 @@ export class SessionHost {
     const base = live.target.app.base?.href;
     if (path !== undefined) {
       if (!live.commands.context.target.verbs.has('navigate')) {
-        throw new ConfigurationError('INVALID_ARGUMENT', `open_session: path opens a page by navigating, and target "${live.target.name}"'s engine has no navigate`);
+        throw new ConfigurationError('INVALID_ARGUMENT', `${this.hints.openName}: path opens a page by navigating, and target "${live.target.name}"'s engine has no navigate`);
       }
       try {
         // The engine's navigate resolves a path against app.url, or a device's app.linkBase.
@@ -683,7 +793,7 @@ export class SessionHost {
       live.catalog.lines.opened(canNavigate ? base : undefined);
     }
     const observation = await live.commands.run('observe', () => live.catalog.context.observe());
-    return firstScreenLine(live.screen, observation);
+    return firstScreenLine(live.screen, observation, this.hints.gateway);
   }
 
   /** The summary, the catalog, and the line that names the screen, after how the session's test ran when it ran one. */
@@ -695,34 +805,29 @@ export class SessionHost {
     ];
     lines.push(...appLines(live.target, live.owner.automation.session, outcome !== undefined, Object.keys(live.owner.automation.client.services), live.opened, live.openedApp));
     lines.push(...sessionSecretLines(config));
-    lines.push(
-      `Pass session "${live.id}" to tools, call, and close_session.`,
-    );
+    lines.push(this.hints.passSession(live.id));
     // The actions go by name and arguments alone: there are many, each says what it does, and `tools` holds the rest.
     const entries = Object.entries(live.catalog.tools);
     const isAction = (name: string): boolean => isGrammarVerb(name) && name !== 'observe';
     const actions = entries.filter(([name]) => isAction(name));
     lines.push(
-      `Tools (run one with call {tool, args}; tools {tool} shows a tool's arguments):`,
+      `Tools (run one with ${this.hints.callSyntax}; ${this.hints.toolDetailExample()} shows a tool's arguments):`,
       ...entries.filter(([name]) => !isAction(name) && name !== 'run_code').map(([name, tool]) => catalogLine(name, tool, live.catalog.readOnly.has(name))),
-      ...(actions.length === 0 ? [] : [`- Single actions, each on a node id (target) or a point of the latest screenshot (x, y); tools lists what each does: ${actions.map(([name, tool]) => toolSignature(name, tool)).join('; ')}.`]),
+      ...(actions.length === 0 ? [] : [`- Single actions, each on a node id (target) or a point of the latest screenshot (x, y); ${this.hints.toolsName} lists what each does: ${actions.map(([name, tool]) => toolSignature(name, tool)).join('; ')}.`]),
     );
     const runCode = live.catalog.tools['run_code'];
     if (runCode !== undefined) {
-      lines.push(`- ${toolSignature('run_code', runCode)}: JavaScript with loops, variables, and return values. Use it for most of the work: one call that reads, computes, acts, and asserts, in place of many single actions. A read's value shows in the result unless the code returns or logs. Its API:`, ...runCodeApi({ attempt: () => live.owner.automation }).map((line) => `  ${line}`));
+      lines.push(`- ${toolSignature('run_code', runCode)}: JavaScript with loops, variables, and return values. Use it for most of the work: one call that reads, computes, acts, and asserts, in place of many single actions. A read's value shows in the result unless the code returns or logs. Its API:`, ...runCodeApi({ attempt: () => live.owner.automation }, this.hints.gateway).map((line) => `  ${line}`));
     }
     lines.push(
-      'Node ids ("n42") come from the newest observation; an older id works only when exactly one node on the newest screen reads like its node. Every action prints the test line that repeats it. Call close_session when you are done.',
-      READ_WRITING_GUIDE,
+      `Node ids ("n42") come from the newest observation; an older id works only when exactly one node on the newest screen reads like its node. Every action prints the test line that repeats it. ${this.hints.closeWhenDone}`,
+      this.hints.writingGuide,
     );
     return `${lines.join('\n')}\n\n${screen}`;
   }
 
-  private catalogLines(live: LiveSession): string[] {
-    return Object.entries(live.catalog.tools).map(([name, tool]) => catalogLine(name, tool, live.catalog.readOnly.has(name)));
-  }
-
   private touch(live: LiveSession): void {
+    live.lastActivityAt = new Date().toISOString();
     if (live.idleTimer !== undefined) clearTimeout(live.idleTimer);
     const idleMs = this.options.idleMs ?? SESSION_IDLE_MS;
     live.idleTimer = setTimeout(() => this.endOnItsOwn(live, `idle for ${Math.round(idleMs / 60_000)} minutes`, 'idle'), idleMs);
@@ -730,129 +835,15 @@ export class SessionHost {
   }
 
   /** Counts a tool request when received, including one cancelled before execution. */
-  private run<T>(live: LiveSession, name: string, body: () => Promise<T>): Promise<T> {
+  private run<T>(live: LiveSession, name: string, body: () => Promise<T>, signal?: AbortSignal): Promise<T> {
     this.touch(live);
     live.actions += 1;
-    return live.commands.run(name, body);
-  }
-
-  // --- the fixed tools ---
-
-  private openSpec(): McpToolSpec {
-    return defineMcpTool({
-      name: 'open_session',
-      description: [
-        'Open a live session on one target of an e2e project, or on an app with no project. The reply has the session ID and its tools.',
-        "The target's config decides the engine, the app URL or pinned app, and any app command.",
-        'In a project without an e2e config file, pass engine and app: {engine: "@e2e-dev/web", app: {url: "http://localhost:3000"}}, or, for a desktop app on this computer, {engine: "@e2e-dev/desktop", app: {bundleId: "<app>"}}.',
-        'Pass test to run one test first; the session opens on the screen where it passed or failed, and a failure and its line lead the reply.',
-        'To use a held test, pass only attach: {attach: "k3f9"}.',
-      ].join(' '),
-      inputSchema: z.object({
-        attach: z.string().min(1).optional().describe('The ID from a pause header; excludes every other argument'),
-        target: z.string().min(1).optional().describe('Target name from the config; required when the config declares several'),
-        config: z.string().min(1).optional().describe("Path to an e2e config file, absolute or relative to the server's working directory; default: the nearest e2e.config.ts, .mts, .js, or .mjs"),
-        headed: z
-          .boolean()
-          .optional()
-          .describe('Show the browser or simulator; pass true when the user wants to watch. Default: headless, unless the server was started with --headed'),
-        path: z
-          .string()
-          .min(1)
-          .optional()
-          .describe('The page to open instead of the app\'s root: "/settings/members", against the app URL, or on a device against its app.linkBase'),
-        test: z
-          .string()
-          .min(1)
-          .optional()
-          .describe('One test to run first, named as npx e2e run takes it: tests/checkout.e2e.ts:12 (the line of its test( call, not a failing line inside it), or a file or name that selects one test. afterEach hooks and fixture teardown run at close_session. To rerun an edited test, close_session and open_session with test again'),
-        engine: z
-          .union([
-            z.string().min(1),
-            z
-              .object({
-                package: z.string().min(1).describe('The package, with a subpath when the factory lives on one: @e2e-dev/testmu/web'),
-                export: z.string().min(1).optional().describe('The export to call; default: the default export'),
-                options: z
-                  .record(z.string(), z.unknown())
-                  .optional()
-                  .describe('What the factory is called with, as in an e2e.config.ts'),
-              })
-              .strict(),
-          ])
-          .optional()
-          .describe(
-            'Only where the project has no config file: the engine to open on. A package name calls its default export with no options: "@e2e-dev/web". An object passes options, and an option of this same shape is called first and replaced by its result, which is how an engine gets a device or browser provider: {package: "@e2e-dev/mobile", options: {platform: "ios", device: {package: "@e2e-dev/limrun", export: "limrun", options: {region: "eu"}}}}. Excludes target, config, and test',
-          ),
-        app: z
-          .looseObject({
-            url: z.string().min(1).optional().describe('The URL the session opens, and the base of relative navigation'),
-            bundleId: z.string().min(1).optional().describe("An installed app to launch, as the engine names one: a bundle id, a package, an app's name, or an executable's name"),
-            appPath: z.string().min(1).optional().describe("A build, relative to the server's working directory: a desktop .app or .exe the engine launches, or a mobile .app, .ipa, or .apk it installs and launches"),
-          })
-          .optional()
-          .describe(
-            "With engine: the app under test, with any key of a config target's app, such as launchArguments, permissions, or command. @e2e-dev/web needs url; @e2e-dev/mobile and @e2e-dev/desktop need bundleId or appPath",
-          ),
-      }).strict(),
-      readOnly: false,
-      openWorld: true,
-      call: async (args, extra) => textResult(await this.open(args, extra.signal)),
-    });
-  }
-
-  private catalogSpec(): McpToolSpec {
-    return defineMcpTool({
-      name: 'tools',
-      description: "List the tools a session runs through call, one line each. With tool, shows that tool's full description and the JSON Schema of its arguments.",
-      inputSchema: z.object({
-        tool: z.string().min(1).optional().describe('A catalog tool name, for its full contract'),
-        session: z.string().min(1).optional().describe(SESSION_ARGUMENT),
-      }).strict(),
-      readOnly: true,
-      openWorld: false,
-      call: async (args) => textResult(await this.catalog(args.session, args.tool)),
-    });
-  }
-
-  private callSpec(): McpToolSpec {
-    return defineMcpTool({
-      name: 'call',
-      description:
-        'Run one tool of a session by name, with its arguments as an object: call {tool: "tap", args: {target: "n42"}, session: "<id>"}. The arguments may also sit beside tool: call {tool: "tap", target: "n42"}. open_session and tools name the tools and their arguments.',
-      inputSchema: z.object({
-        tool: z.string().min(1).describe('A tool of the session, e.g. "observe", "tap"'),
-        args: z.record(z.string(), z.unknown()).optional().describe("The tool's arguments; omit for a tool without any"),
-        session: z.string().min(1).optional().describe(SESSION_ARGUMENT),
-      }).catchall(z.unknown()),
-      readOnly: false,
-      openWorld: true,
-      call: ({ tool, args, session, ...beside }, extra) => {
-        // Agents often write the tool's arguments beside its name; the tool's own schema still refuses a key it does not declare.
-        if (args !== undefined && Object.keys(beside).length > 0) {
-          throw new ConfigurationError('INVALID_ARGUMENT', `call ${tool}: pass the tool's arguments in args or beside tool, not both (${Object.keys(beside).join(', ')})`);
-        }
-        return this.call(session, tool, args ?? beside, extra);
-      },
-    });
-  }
-
-  private closeSpec(): McpToolSpec {
-    return defineMcpTool({
-      name: 'close_session',
-      description: 'Close a session: saves a running recording and stops the engine and the app processes started for it. An attached session detaches and leaves its test held.',
-      inputSchema: z.object({
-        session: z.string().min(1).optional().describe(SESSION_ARGUMENT),
-      }).strict(),
-      readOnly: false,
-      openWorld: true,
-      call: async (args) => textResult(await this.close('closed by the agent', args.session)),
-    });
+    return live.commands.run(name, body, signal);
   }
 }
 
 /** Selects the named target, or the only one the config declares. */
-function selectSessionTarget(config: ResolvedConfig, name: string | undefined): ResolvedTarget {
+function selectSessionTarget(config: ResolvedConfig, name: string | undefined, hint: string): ResolvedTarget {
   const names = config.targets.map((target) => `"${target.name}"`).join(', ');
   if (name !== undefined) {
     const target = config.targets.find((candidate) => candidate.name === name);
@@ -862,7 +853,7 @@ function selectSessionTarget(config: ResolvedConfig, name: string | undefined): 
   const [only] = config.targets;
   if (only === undefined) throw new ConfigurationError('INVALID_CONFIG', 'the config declares no targets');
   if (config.targets.length > 1) {
-    throw new ConfigurationError('TARGET_REQUIRED', `the config declares several targets (${names}); pass target to open_session, or start e2e mcp --target <name>`);
+    throw new ConfigurationError('TARGET_REQUIRED', `the config declares several targets (${names}); ${hint}`);
   }
   return only;
 }

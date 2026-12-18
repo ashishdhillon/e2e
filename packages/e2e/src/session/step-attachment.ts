@@ -8,9 +8,11 @@ import {
   type AttachRequest,
   type HeldTestAttachment,
   type HeldTestOpening,
+  type HeldTestToolDetail,
   NO_HELD_TEST,
 } from '../run/step-attachment-wire.ts';
 import { parseLine, readSocketLines, stepAddress } from '../run/step-socket.ts';
+import type { SessionGateway } from '../session-tools/surface.ts';
 
 type RequestReply = Extract<AttachReply, { type: 'detail' | 'result' }>;
 
@@ -27,10 +29,11 @@ type PendingReply<Value> = {
   reject(reason: Error): void;
 };
 
-/** Connects to a held test in the MCP server's directory. */
+/** Connects to a held test in the session host's directory. */
 export async function connectHeldTest(
   cwd: string,
   version: string,
+  gateway: SessionGateway,
   id: string,
   sessionId: string,
   signal: AbortSignal,
@@ -40,7 +43,7 @@ export async function connectHeldTest(
     throw abortError(signal, cancelledError);
   }
 
-  const client = new AttachmentClient(stepAddress(cwd).socket, version, { type: 'attach', id, sessionId }, onRecording);
+  const client = new AttachmentClient(stepAddress(cwd).socket, version, { type: 'attach', id, sessionId, gateway }, onRecording);
 
   /** Closes the connection if the client cancels the open request. */
   const cancel = (): void => client.end(abortError(signal, cancelledError));
@@ -127,14 +130,14 @@ class AttachmentClient {
   }
 
   /** Reads the detailed contract of one tool. */
-  async detail(name: string): Promise<string> {
+  async detail(name: string): Promise<HeldTestToolDetail> {
     const reply = await this.request({ type: 'detail', requestId: uuidv7(), name });
 
     if (reply.type !== 'detail') {
       throw new Error('expected a tool detail reply from the step socket');
     }
 
-    return reply.text;
+    return { text: reply.text, tool: reply.tool };
   }
 
   /** Drives the held test via the runner and returns the worker's MCP result. */
@@ -149,7 +152,9 @@ class AttachmentClient {
     return {
       content,
       ...(isError === undefined ? {} : { isError }),
+      ...(reply.tool === undefined ? {} : { tool: reply.tool }),
       ...(reply.errorCode === undefined ? {} : { errorCode: reply.errorCode }),
+      ...(reply.errorCategory === undefined ? {} : { errorCategory: reply.errorCategory }),
     };
   }
 

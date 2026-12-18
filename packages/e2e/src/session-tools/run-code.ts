@@ -31,6 +31,7 @@ import { SoftFailures } from '../expect/soft.ts';
 import { expect } from '../expect/index.ts';
 import { KeptFailure, Recorder, type Outcome } from './code-recorder.ts';
 import { asRunCodeCall, queueRunCodeMicrotask } from './code-strays.ts';
+import { sessionHints, type SessionGateway } from './surface.ts';
 
 /** How long one screen action or matcher may wait unless the call says otherwise, in milliseconds. */
 const RUN_CODE_TIMEOUT_MS = 5_000;
@@ -70,14 +71,16 @@ export interface RunCodeSession {
 }
 
 interface RunCodeOptions extends RunCodeSession {
+  /** Which gateway serves the session, for the names the API lines use. */
+  readonly gateway?: SessionGateway | undefined;
   /** The session step, observed once the code ran. */
   readonly context: Pick<StepExecutorContext, 'observe'>;
   /** The session's presenter, so the screen comes back as changes since the one the agent holds. */
   readonly screen: Pick<ScreenPresenter, 'update'>;
   /** Told the source of every line that passed and is not a read, in the order they ran, for `test_lines`. */
   readonly record?: ((passed: readonly string[]) => void) | undefined;
-  /** Told the code a call failed with, for the session's count of failures by code. */
-  readonly onFailed?: ((code: string) => void) | undefined;
+  /** Told the code and cause a call failed with, for usage counting and error classification. */
+  readonly onFailed?: ((code: string, cause: unknown) => void) | undefined;
 }
 
 interface RunCodeArgs {
@@ -101,7 +104,8 @@ interface Ended {
 }
 
 /** What `run_code`'s code may call, as the session's opening and the tool's description both spell it. */
-export function runCodeApi(session: RunCodeSession): readonly string[] {
+export function runCodeApi(session: RunCodeSession, gateway: SessionGateway = 'mcp'): readonly string[] {
+  const hints = sessionHints(gateway);
   let context: object | undefined;
   let members: readonly string[] = [];
   let screen: readonly string[] = [];
@@ -122,6 +126,7 @@ export function runCodeApi(session: RunCodeSession): readonly string[] {
     'These are the objects an e2e test body gets; there is no page.',
     ...(screen.length === 0 ? [] : [`screen: ${screen.join(', ')}. The getBy* queries return locators.`]),
     ...RUN_CODE_API,
+    `Secrets: fill(credentials.user('name').password) and fill(secrets.get('name')) fill a configured value; credentials.user('name').username is the username. The names are the ones ${hints.openName} lists.`,
     `context: a test body's context: ${core}${members.length === 0 ? '' : `; what the engine adds: ${members.join(', ')}`}.`,
   ];
 }
@@ -150,7 +155,6 @@ const RUN_CODE_API: readonly string[] = [
   'app: open(), open({ restart: true }), close(); logs and errors, where the engine reports them: await app.logs.snapshot() and await app.errors.snapshot() return what the app wrote to its console and the errors it did not catch so far. context: storage.get(), storage.set(blob), storage.clear(); the last two leave the app closed until app.open().',
   "request: get, post, put, patch, delete, head(url, options?) and fetch(url, { method }) send an HTTP call from this process, a path against the app URL, with the options headers, params, json, body, timeout, redirect, and signal. It sends no cookie of the browser's. The response has status, ok, statusText, url, headers, and the reads json(), text(), body(): const created = await request.post('/api/orders', { json: { sku: 'A1' } }); expect(created).toBeOK(); return await created.json(). A call waits the config's actionTimeout, or its own timeout option.",
   "services: the config's services by name, the same as the services fixture. Their functions are async, so await them: await services.email.sent().",
-  "Secrets: fill(credentials.user('name').password) and fill(secrets.get('name')) fill a configured value; credentials.user('name').username is the username. The names are the ones open_session lists.",
 ];
 
 function scopeNames(): string {
@@ -169,7 +173,7 @@ export function runCodeTool(options: RunCodeOptions): ToolSet[string] {
       'It is ordinary JavaScript in Node, so variables, loops, conditionals, try/catch, functions, and await import() of a Node built-in or a file by its absolute path work. Read values, compute on them, and act on what you find in one call:',
       "const rows = screen.getByRole('listitem'); const prices = (await rows.allTextContents()).map((text) => Number(text.match(/\\$([\\d.]+)/)[1])); return { prices, sorted: prices.every((price, i) => i === 0 || prices[i - 1] <= price) };",
       'return a JSON value to get it back; console.log lines come back too. The result lists each test line the code ran, then what changed on screen.',
-      ...runCodeApi(options),
+      ...runCodeApi(options, options.gateway),
       `Actions, matchers, and navigations wait like a test: on screen each waits timeout ms by default, and a timeout in a line's own options replaces it, so a loop rarely needs a sleep. Without timeout each waits ${String(RUN_CODE_TIMEOUT_MS)} ms, or the config's timeout when that is shorter.`,
       'A line that fails throws the error a test gets, whose code is the runner code (LOCATOR_NOT_FOUND, ASSERTION_FAILED, ...); uncaught, it stops the code and the app stays where it is. Await each line: a failure nothing awaited fails the call.',
       "Lines that pass, except reads, join test_lines' draft in the order they ran.",
@@ -266,7 +270,7 @@ async function runCode(options: RunCodeOptions, args: RunCodeArgs, signal: Abort
   const failure = thrown ?? lost ?? stray[0] ?? (softFailure === undefined ? undefined : { cause: softFailure });
   const ended: Ended = { value: failure === undefined ? plain(value) : undefined, error: failure === undefined ? undefined : describe(failure.cause, Object.keys(scope)), logs, notes };
   const { outcomes } = recorder;
-  if (ended.error !== undefined) options.onFailed?.(ended.error.code ?? 'ERROR');
+  if (ended.error !== undefined) options.onFailed?.(ended.error.code ?? 'ERROR', failure?.cause);
   options.record?.(outcomes.flatMap((outcome) => ('error' in outcome || outcome.read ? [] : [outcome.source])));
   let screen: string;
   try {

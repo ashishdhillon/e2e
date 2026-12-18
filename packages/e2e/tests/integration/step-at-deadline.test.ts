@@ -20,8 +20,8 @@ import { createFakeEngine, type FakeEngineHandle } from '../helpers/fake-engine.
 import { engineConfig } from '../helpers/fixture-config.ts';
 import { createProject, resultByTitle, runProject } from '../helpers/run-project.ts';
 
-const sessionModule = new URL('../../dist/mcp/session.js', import.meta.url).href;
-const { SessionHost } = (await import(sessionModule)) as typeof import('../../src/mcp/session.ts');
+const sessionModule = new URL('../../dist/session/host.js', import.meta.url).href;
+const { SessionHost } = (await import(sessionModule)) as typeof import('../../src/session/host.ts');
 const resolveModule = new URL('../../dist/config/resolve-run.js', import.meta.url).href;
 const { resolveConfig } = (await import(resolveModule)) as typeof import('../../src/config/resolve-run.ts');
 
@@ -126,7 +126,7 @@ describe('a step waiting on the engine at its deadline', () => {
     });
     try {
       const opened = await sessions.open({ test: 'tests/one.e2e.ts' });
-      expect(opened).toMatch(/^Test "waits past its timeout" .* timed out after \S+; 1 step ran\.\nTEST_TIMEOUT: test timed out after 300 ms in phase body\n/);
+      expect(opened.text).toMatch(/^Test "waits past its timeout" .* timed out after \S+; 1 step ran\.\nTEST_TIMEOUT: test timed out after 300 ms in phase body\n/);
       for (const budget of locateBudgets(fake)) expect(budget).toBeLessThanOrEqual(300);
     } finally {
       await sessions.close('done');

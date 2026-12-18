@@ -1,9 +1,11 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import type { ErrorCategory } from '@e2e-dev/core/lib/internal/errors';
 
 type HeldTestToolCall = {
   readonly signal: AbortSignal;
   running: boolean;
   errorCode: string | undefined;
+  errorCategory: ErrorCategory | undefined;
 };
 
 export const heldTestToolCallScope = new AsyncLocalStorage<HeldTestToolCall>();

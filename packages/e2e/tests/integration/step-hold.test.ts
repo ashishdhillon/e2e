@@ -561,7 +561,7 @@ test('opens a page after the pause', async ({ screen }) => {
       hold: {
         steps: false,
         ask: async (step, { attach }) => {
-          const attached = await attach(step.attachId);
+          const attached = await attach(step.attachId, 'mcp');
           call = attached.call('navigate', { url: '/attached' });
           await Promise.race([
             started.promise,
@@ -623,7 +623,7 @@ test('continues after the pause', async ({ screen }) => {
       hold: {
         steps: false,
         ask: async (step, { attach }) => {
-          const attached = await attach(step.attachId);
+          const attached = await attach(step.attachId, 'mcp');
           const started = await attached.call('start_recording', {});
           expect(started.content).toEqual([
             { type: 'text', text: expect.stringContaining('Recording 1 started.') },

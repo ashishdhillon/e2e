@@ -189,10 +189,10 @@ describe('e2e/core', { timeout: 60_000 }, () => {
   });
 
   it('closes an e2e mcp test whose beforeAll hook failed with no close errors, and the engine opens again', async () => {
-    const attemptModule = new URL('../../dist/mcp/standalone.js', import.meta.url).href;
+    const attemptModule = new URL('../../dist/session/standalone.js', import.meta.url).href;
     const standaloneTestModule = new URL('../../dist/run/standalone-test.js', import.meta.url).href;
     const resolveRunModule = new URL('../../dist/config/resolve-run.js', import.meta.url).href;
-    const { openStandaloneSession } = (await import(attemptModule)) as typeof import('../../src/mcp/standalone.ts');
+    const { openStandaloneSession } = (await import(attemptModule)) as typeof import('../../src/session/standalone.ts');
     const { selectStandaloneTest } = (await import(standaloneTestModule)) as typeof import('../../src/run/standalone-test.ts');
     const { resolveConfig } = (await import(resolveRunModule)) as typeof import('../../src/config/resolve-run.ts');
     writeFileSync(path.join(dir, 'hooks.e2e.ts'), `import { beforeAll, test } from 'e2e';

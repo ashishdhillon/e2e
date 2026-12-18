@@ -16,7 +16,7 @@ import { GRAMMAR_ACTION_NAMES, GRAMMAR_TOOL_NAMES, HARNESS_TOOL_NAMES, MCP_SESSI
 import { modelLabel } from '@e2e-dev/core/lib/config/agent';
 import type { ResolvedRunConfig } from '../config/resolve-run.ts';
 import type { McpClient } from '../mcp/server.ts';
-import type { McpSessionSummary } from '../mcp/usage.ts';
+import type { McpSessionSummary } from '../session/usage.ts';
 import { builtinId } from '../report/builtin-id.ts';
 import type { Report1Document, ReportError, ReportExplore, ReportStep, ReportUsage } from '../report/build.ts';
 import { memberRan } from '../run/records.ts';
@@ -42,6 +42,8 @@ const EVENT_INIT_COMPLETED = 'e2e_init_completed';
 export const EVENT_UPGRADE_COMPLETED = 'e2e_upgrade_completed';
 /** One per `open_session` an `e2e mcp` server served, sent when the session closes or its open fails. */
 export const EVENT_MCP_SESSION = 'e2e_mcp_session';
+/** One per `e2e session open` a session daemon served, sent when the session closes or its open fails. */
+export const EVENT_LIVE_SESSION = 'e2e_session';
 /** The session's error code for a flag or argument commander rejected; no runner code exists for it. */
 export const USAGE_ERROR_CODE = 'CLI_USAGE';
 
@@ -517,6 +519,23 @@ const SESSION_TOOLS: ReadonlySet<string> = new Set([
 
 /** One MCP session: the client, the target's platform and engine, how it ended, and its calls by the runner's tool names. */
 export function mcpSessionEvent(summary: McpSessionSummary, client: McpClient | undefined): TelemetryEvent {
+  return {
+    name: EVENT_MCP_SESSION,
+    properties: {
+      client: client === undefined ? null : plainToken(client.name),
+      client_version: client === undefined ? null : plainToken(client.version),
+      ...sessionProperties(summary),
+    },
+  };
+}
+
+/** One `e2e session` session: the same properties as an MCP session's, without an MCP client. */
+export function liveSessionEvent(summary: McpSessionSummary): TelemetryEvent {
+  return { name: EVENT_LIVE_SESSION, properties: sessionProperties(summary) };
+}
+
+/** The target's platform and engine, how a session ended, and its calls by the runner's tool names. */
+function sessionProperties(summary: McpSessionSummary): Record<string, JsonValue> {
   const calls = new Map<string, number>();
   for (const [name, count] of summary.toolCalls) {
     const key = SESSION_TOOLS.has(name) ? name : 'other';
@@ -529,23 +548,18 @@ export function mcpSessionEvent(summary: McpSessionSummary, client: McpClient | 
     codes.set(key, (codes.get(key) ?? 0) + count);
   }
   return {
-    name: EVENT_MCP_SESSION,
-    properties: {
-      client: client === undefined ? null : plainToken(client.name),
-      client_version: client === undefined ? null : plainToken(client.version),
-      outcome: summary.outcome,
-      ended_by: summary.endedBy ?? null,
-      error_code: summary.openErrorCode === undefined ? null : errorCodeToken(summary.openErrorCode),
-      platform: summary.platform === undefined ? null : plainToken(summary.platform),
-      engine: summary.engine === undefined ? null : engineLabel(summary.engine),
-      headed: summary.headed,
-      attached: summary.attached,
-      duration_ms: Math.max(0, Math.round(summary.durationMs)),
-      sessions_open: summary.concurrent,
-      calls_total: [...calls.values()].reduce((total, count) => total + count, 0),
-      calls_failed: summary.failedCalls,
-      calls: sortedCounts(calls),
-      error_codes: sortedCounts(new Map([...codes].toSorted().slice(0, MAX_ERROR_CODES))),
-    },
+    outcome: summary.outcome,
+    ended_by: summary.endedBy ?? null,
+    error_code: summary.openErrorCode === undefined ? null : errorCodeToken(summary.openErrorCode),
+    platform: summary.platform === undefined ? null : plainToken(summary.platform),
+    engine: summary.engine === undefined ? null : engineLabel(summary.engine),
+    headed: summary.headed,
+    attached: summary.attached,
+    duration_ms: Math.max(0, Math.round(summary.durationMs)),
+    sessions_open: summary.concurrent,
+    calls_total: [...calls.values()].reduce((total, count) => total + count, 0),
+    calls_failed: summary.failedCalls,
+    calls: sortedCounts(calls),
+    error_codes: sortedCounts(new Map([...codes].toSorted().slice(0, MAX_ERROR_CODES))),
   };
 }

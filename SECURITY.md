@@ -140,13 +140,16 @@ event per `e2e mcp` session that closes or fails to open (one still open when
 the client kills the server is lost) carries the name and version the MCP client gives
 itself, the platform and engine, how the session ended, its duration, and its
 tool calls counted by the runner's own tool names with the error codes they
-failed with.
+failed with. When a session closes or fails to open, the detached
+`e2e session` daemon sends an `e2e_session` event with the same summary
+except for the MCP client name and version. Each foreground command sends
+its own `e2e_cli_session` event.
 Events are attributed to a random per-machine id and a hashed project id (the
 SHA-256 of the repository's root commit); in CI the vendor's name stands in for
 the machine, a platform that sets `E2E_TELEMETRY_FLEET` is attributed to that
 name, and without git, or with a shallow checkout, there is no project id. Test titles, file paths,
 URLs, instructions, observations, messages, stack traces, environment
-variables, and credentials are never sent as telemetry, nor are MCP tool
+variables, and credentials are never sent as telemetry, nor are MCP or CLI session tool
 arguments or results, exploration goals, or findings. Engine names, platforms, model
 ids, and MCP client names are sent as declared when they are plain tokens and as
 `other` otherwise; an error code that is not an upper-case token is `OTHER`.
@@ -167,8 +170,8 @@ full list, integrations and reporters included, is under
 [Outbound connections](https://e2e.com/docs/reference/security#outbound-connections):
 
 - one telemetry request per CLI invocation or completed `run()` to
-  `eu.i.posthog.com`, plus at most one per session that `e2e mcp` serves,
-  unless opted out
+  `eu.i.posthog.com`, plus at most one per session served by `e2e mcp`
+  or the `e2e session` daemon, unless opted out
 - one request to `eu.i.posthog.com` per `e2e feedback` someone runs, carrying
   the report written into its flags; `E2E_TELEMETRY_DISABLED` and
   `DO_NOT_TRACK` stop it

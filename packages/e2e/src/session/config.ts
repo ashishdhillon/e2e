@@ -5,6 +5,7 @@ import { discoverConfig, loadConfigModule, missingConfigError } from '../config/
 import { resolveConfig, type ResolvedRunConfig } from '../config/resolve-run.ts';
 import { ConfigurationError } from '@e2e-dev/core/lib/internal/errors';
 import type { TargetApp } from '../types/project.ts';
+import { sessionHints, type SessionGateway } from '../session-tools/surface.ts';
 import { loadEngine, type EngineLookup, type FactoryRef } from './default-engine.ts';
 
 export interface ProjectOptions {
@@ -17,13 +18,10 @@ export interface ProjectOptions {
 export type LoadedConfig = ResolvedRunConfig & { readonly configPath: string };
 
 /** The absolute path of a project's config, found without evaluating it. */
-export function locateProjectConfig(options: ProjectOptions): string {
+export function locateProjectConfig(options: ProjectOptions & { readonly gateway?: SessionGateway | undefined }): string {
   const { configPath } = discoverConfig(options.cwd, options.configPath);
   if (configPath === undefined) {
-    throw missingConfigError(
-      options.cwd,
-      'pass engine to open_session to open a session without one: {engine: "@e2e-dev/web", app: {url: "<app URL>"}}, or {engine: {package: "@e2e-dev/mobile", options: {platform: "ios"}}, app: {bundleId: "<app>"}}',
-    );
+    throw missingConfigError(options.cwd, sessionHints(options.gateway ?? 'mcp').missingConfigHint);
   }
   return configPath;
 }
@@ -38,6 +36,14 @@ export interface EngineSession extends FactoryRef {
   readonly app?: Readonly<Record<string, unknown>> | undefined;
 }
 
+/** Throws where `cwd` has a config file: a session with `engine` opens only where there is none. */
+export function refuseEngineWithConfig(cwd: string, configPath: string | undefined, gateway: SessionGateway = 'mcp'): void {
+  const found = discoverConfig(cwd, configPath).configPath;
+  if (found === undefined) return;
+  const hints = sessionHints(gateway);
+  throw new ConfigurationError('INVALID_ARGUMENT', `${hints.openName}: ${hints.engineWithConfig(found)}`);
+}
+
 /**
  * The config of a session opened with `engine`: one target on that engine
  * package, with the app the call names and every other setting at its
@@ -45,17 +51,12 @@ export interface EngineSession extends FactoryRef {
  * since that file is what a session on the project loads.
  */
 export async function loadEngineConfig(
-  options: ProjectOptions & { readonly env: NodeJS.ProcessEnv } & Pick<EngineLookup, 'enginesDir'>,
+  options: ProjectOptions & { readonly env: NodeJS.ProcessEnv; readonly gateway?: SessionGateway | undefined } & Pick<EngineLookup, 'enginesDir'>,
   session: EngineSession,
 ): Promise<ResolvedRunConfig> {
-  const { configPath } = discoverConfig(options.cwd, options.configPath);
-  if (configPath !== undefined) {
-    throw new ConfigurationError(
-      'INVALID_ARGUMENT',
-      `open_session: engine opens a session where there is no config file, and ${configPath} exists; leave engine out to open one of its targets, and pass path to open on one page of its app`,
-    );
-  }
-  const engine = await loadEngine(session, { cwd: options.cwd, enginesDir: options.enginesDir });
+  const gateway = options.gateway ?? 'mcp';
+  refuseEngineWithConfig(options.cwd, options.configPath, gateway);
+  const engine = await loadEngine(session, { cwd: options.cwd, enginesDir: options.enginesDir, gateway });
   return resolveConfig(
     { targets: [{ engine, ...(session.app === undefined ? {} : { app: session.app as TargetApp }) }] },
     { projectRoot: path.resolve(options.cwd), env: options.env },

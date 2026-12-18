@@ -11,6 +11,7 @@ import { abortError, cancelledError } from '@e2e-dev/core/lib/internal/time';
 import type { AttemptTimeout } from './attempt-timeout.ts';
 import type { StepHoldRequest } from '@e2e-dev/core/lib/run/steps';
 import { diagnosticCall, type EngineCall, type TargetSession } from '@e2e-dev/core/lib/engine/surface';
+import type { SessionGateway } from '../session-tools/surface.ts';
 import type { HeldTestAttachment } from './step-attachment-wire.ts';
 import { traceScreen, type TraceScreenOptions } from '@e2e-dev/core/lib/run/step-screens';
 import type { PausedKey, PausedStep, RunEventOf } from './events.ts';
@@ -137,7 +138,7 @@ export interface StepHoldContext {
   /** Aborts once the answer no longer matters: the step was abandoned, its attempt ended, or the run was interrupted. */
   readonly signal: AbortSignal;
   /** Attaches to a held test by its pause ID. */
-  attach(id: string, signal?: AbortSignal, sessionId?: string): Promise<HeldTestAttachment>;
+  attach(id: string, gateway: SessionGateway, signal?: AbortSignal, sessionId?: string): Promise<HeldTestAttachment>;
   /**
    * Tells the reporters the test waits, as a `paused` event, and `resumed`
    * once passed `undefined`. Unless an interactive reporter shows it, a

@@ -1,20 +1,20 @@
 import { describe, expect, it } from 'vitest';
 import { SecretLedger } from '@e2e-dev/core/lib/internal/redact';
-import { McpOutput } from '../../src/mcp/output.ts';
+import { SessionOutput } from '../../src/session/output.ts';
 
 const TOKEN = 'mcp-output-token-1';
 
-function output(): { out: McpOutput; ledger: SecretLedger; text: () => string } {
+function output(): { out: SessionOutput; ledger: SecretLedger; text: () => string } {
   const ledger = new SecretLedger();
   const written: string[] = [];
   const sink = (text: string): boolean => {
     written.push(text);
     return true;
   };
-  return { out: new McpOutput(sink, ledger), ledger, text: () => written.join('') };
+  return { out: new SessionOutput(sink, ledger), ledger, text: () => written.join('') };
 }
 
-describe('McpOutput', () => {
+describe('SessionOutput', () => {
   it('holds what is printed during a load and releases it redacted with the secrets the load registered', async () => {
     const { out, ledger, text } = output();
     await out.withholdDuring(async () => {

@@ -19,8 +19,8 @@ import type { ScriptedNode } from '../helpers/scripted-scene.ts';
 import { assertValidReport } from '../helpers/report-schema.ts';
 import { createProject, resultByTitle, runExisting, runProject, type FixtureProject } from '../helpers/run-project.ts';
 
-const sessionModule = new URL('../../dist/mcp/session.js', import.meta.url).href;
-const { SessionHost } = (await import(sessionModule)) as typeof import('../../src/mcp/session.ts');
+const sessionModule = new URL('../../dist/session/host.js', import.meta.url).href;
+const { SessionHost } = (await import(sessionModule)) as typeof import('../../src/session/host.ts');
 const resolveModule = new URL('../../dist/config/resolve-run.js', import.meta.url).href;
 const { resolveConfig } = (await import(resolveModule)) as typeof import('../../src/config/resolve-run.ts');
 
@@ -413,21 +413,21 @@ describe('failOnAppError in e2e mcp open_session {test}', { timeout: 120_000 }, 
     const project = createProject(SESSION_TESTS);
     const sessions = host(project, throwingEngine());
     try {
-      expect(await sessions.open({ test: 'tests/throws.e2e.ts' })).toMatch(
+      expect((await sessions.open({ test: 'tests/throws.e2e.ts' })).text).toMatch(
         /^Test "throws" \(tests\/throws\.e2e\.ts:\d+\) failed after \S+; \d+ steps? ran\.\nAPP_ERROR: the app threw an error nothing caught, and failOnAppError is on: "TypeError: failed \/boom"\./,
       );
       await sessions.close('done');
 
       for (const [file, title] of [['quiet', 'stays quiet'], ['opts-out', 'opts out']]) {
-        expect(await sessions.open({ test: `tests/${file}.e2e.ts` })).toMatch(new RegExp(`^Test "${title}" .* passed`));
-        expect(await sessions.close('done')).not.toContain('APP_ERROR');
+        expect((await sessions.open({ test: `tests/${file}.e2e.ts` })).text).toMatch(new RegExp(`^Test "${title}" .* passed`));
+        expect((await sessions.close('done')).text).not.toContain('APP_ERROR');
       }
 
-      expect(await sessions.open({ test: 'tests/teardown.e2e.ts' })).toMatch(/^Test "throws in afterEach" .* passed/);
-      expect(await sessions.close('done')).toContain('Cleanup (afterEach): APP_ERROR: the app threw an error nothing caught, and failOnAppError is on: "TypeError: failed /boom-teardown".');
+      expect((await sessions.open({ test: 'tests/teardown.e2e.ts' })).text).toMatch(/^Test "throws in afterEach" .* passed/);
+      expect((await sessions.close('done')).text).toContain('Cleanup (afterEach): APP_ERROR: the app threw an error nothing caught, and failOnAppError is on: "TypeError: failed /boom-teardown".');
 
-      expect(await sessions.open({ test: 'tests/left-open.e2e.ts' })).toMatch(/^Test "leaves a client open" .* passed/);
-      expect(await sessions.close('done')).toContain('Cleanup (afterEach): APP_ERROR: the app threw an error nothing caught, and failOnAppError is on: "TypeError: thrown as it closed".');
+      expect((await sessions.open({ test: 'tests/left-open.e2e.ts' })).text).toMatch(/^Test "leaves a client open" .* passed/);
+      expect((await sessions.close('done')).text).toContain('Cleanup (afterEach): APP_ERROR: the app threw an error nothing caught, and failOnAppError is on: "TypeError: thrown as it closed".');
     } finally {
       await sessions.closeAll('done');
       project.cleanup();
@@ -442,7 +442,7 @@ describe('failOnAppError in e2e mcp open_session {test}', { timeout: 120_000 }, 
         code: 'UNSUPPORTED_CAPABILITY',
         message: `target "throwing" (engine fake) ${NO_ERRORS} failOnAppError is on for it in the config; set failOnAppError on the targets whose engine reports errors instead, or failOnAppError: false on this one`,
       });
-      expect(await sessions.open({ test: 'tests/opts-out.e2e.ts' })).toMatch(/^Test "opts out" .* passed/);
+      expect((await sessions.open({ test: 'tests/opts-out.e2e.ts' })).text).toMatch(/^Test "opts out" .* passed/);
       await sessions.close('done');
     } finally {
       project.cleanup();

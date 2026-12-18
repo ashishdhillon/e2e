@@ -17,6 +17,7 @@ import type { Engine } from '@e2e-dev/core/lib/engine/index';
 import { isEngine } from '@e2e-dev/core/lib/engine/results';
 import { ConfigurationError, errorMessage, isE2EError } from '@e2e-dev/core/lib/internal/errors';
 import { packageVersion } from '@e2e-dev/core/lib/internal/package-version';
+import { sessionHints, type SessionGateway } from '../session-tools/surface.ts';
 
 const ENGINE_CONDITIONS = [
   'node',
@@ -51,6 +52,8 @@ export interface EngineLookup {
   readonly cwd: string;
   /** The directory engines are installed into for every project (`userEnginesDir()`), searched last. */
   readonly enginesDir: string;
+  /** Which gateway's commands error hints name. */
+  readonly gateway?: SessionGateway | undefined;
 }
 
 /** `~/.e2e/engines`: where an engine installed once serves every project that has no config. */
@@ -78,20 +81,22 @@ export async function loadEngine(ref: FactoryRef, lookup: EngineLookup): Promise
  * an `option` value read as a call by its shape.
  */
 async function callFactory(ref: FactoryRef, lookup: EngineLookup, role: 'engine' | 'option'): Promise<unknown> {
+  const gateway = lookup.gateway ?? 'mcp';
+  const hints = sessionHints(gateway);
   // A builtin's name resolves to itself, which a file URL would then read as a path in the project.
   if (!PACKAGE.test(ref.package) || isBuiltin(ref.package)) {
-    throw new ConfigurationError('INVALID_ARGUMENT', `open_session: engine names an installed package such as "@e2e-dev/web", got ${JSON.stringify(ref.package)}`);
+    throw new ConfigurationError('INVALID_ARGUMENT', `${hints.openName}: engine names an installed package such as "@e2e-dev/web", got ${JSON.stringify(ref.package)}`);
   }
   const name = ref.export ?? 'default';
   if (!EXPORT_NAME.test(name)) {
-    throw new ConfigurationError('INVALID_ARGUMENT', `open_session: export names one export of ${ref.package}, got ${JSON.stringify(name)}`);
+    throw new ConfigurationError('INVALID_ARGUMENT', `${hints.openName}: export names one export of ${ref.package}, got ${JSON.stringify(name)}`);
   }
   const { entry, sharedPackage } = resolveEntry(ref.package, lookup, role);
   let exports: Record<string, unknown>;
   try {
     exports = (await import(entry)) as Record<string, unknown>;
   } catch (cause) {
-    const refresh = sharedPackage === undefined ? '' : `\nRefresh the shared installation with \`${installCommand(lookup.enginesDir, sharedPackage)}\`. Then restart e2e mcp and call open_session again.`;
+    const refresh = sharedPackage === undefined ? '' : `\nRefresh the shared installation with \`${installCommand(lookup.enginesDir, sharedPackage)}\`. Then ${gateway === 'mcp' ? 'restart e2e mcp and call open_session again' : 'run e2e session close --all and retry e2e session open'}.`;
     throw new ConfigurationError('INVALID_CONFIG', `package ${ref.package} (${entry}) failed to load: ${errorMessage(cause)}${refresh}`, { cause });
   }
   const factory = exports[name];
@@ -174,9 +179,11 @@ function resolveEntry(name: string, lookup: EngineLookup, role: 'engine' | 'opti
   }
   // An option is only read as a call by its shape, so the message says how it was read before it names a command.
   const read = role === 'engine' ? '' : `an option value with only package, export, and options keys is read as a factory call, and `;
+  const gateway = lookup.gateway ?? 'mcp';
+  const hints = sessionHints(gateway);
   throw new ConfigurationError(
     'ENGINE_NOT_INSTALLED',
-    `${read}package ${name} is not installed in ${lookup.cwd}, beside e2e, or in ${lookup.enginesDir}. Install it once for every project with \`${installCommand(lookup.enginesDir, installable)}\`. Then call open_session again. If you cannot run it, for example without network access, ask the user to run it`,
+    `${read}package ${name} is not installed in ${lookup.cwd}, beside e2e, or in ${lookup.enginesDir}. Install it once for every project with \`${installCommand(lookup.enginesDir, installable)}\`. Then ${gateway === 'mcp' ? 'call' : 'run'} ${hints.openName} again. If you cannot run it, for example without network access, ask the user to run it`,
   );
 }
 
