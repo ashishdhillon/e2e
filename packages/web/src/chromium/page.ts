@@ -273,6 +273,9 @@ interface FrameState {
   functions: Map<string, { readonly contextId: number; readonly handle: Promise<string> }>;
 }
 
+/** Where a session draws an element's box upright: its top left and size, in the viewport of the session's root frame. */
+type DrawnBox = { readonly x: number; readonly y: number; readonly width: number; readonly height: number };
+
 /** A request `networkidle` waits for. */
 interface InflightRequest {
   readonly sessionId: string;
@@ -1216,14 +1219,8 @@ export class CdpPage {
       const owner = await this.resolveBackendNode(holder.frameId, backendNodeId, objectGroup);
       const laid = await this.callOn<ReturnType<typeof readFrame>>(holder.frameId, owner, READ_FRAME);
       if (!drawn && laid.scale !== null) return { laid, drawn: null };
-      // An element the browser draws no box for has no quads to give, and is placed nowhere like a frame not drawn upright.
-      const quads = await holder.session.send('DOM.getContentQuads', { backendNodeId }).then((answer) => answer.quads, () => []);
-      if (quads.length !== 1) return { laid, drawn: null };
-      // The corners start at the element's own top left and go clockwise as laid out, so a turn or a mirror moves them.
-      const [x1 = Number.NaN, y1 = Number.NaN, x2 = Number.NaN, y2 = Number.NaN, x3 = Number.NaN, y3 = Number.NaN, x4 = Number.NaN, y4 = Number.NaN] = quads[0] ?? [];
-      const near = (value: number): boolean => Math.abs(value) < 0.01;
-      const upright = near(y2 - y1) && near(x4 - x1) && near(x3 - x2 - x4 + x1) && near(y3 - y2 - y4 + y1) && x2 > x1 && y4 > y1;
-      return { laid, drawn: upright ? { width: x2 - x1, height: y4 - y1 } : null };
+      // An element the browser draws no box for is placed nowhere, like a frame not drawn upright.
+      return { laid, drawn: await this.drawnBox(holder, backendNodeId, 'border') ?? null };
     };
     try {
       const own = await ownerOf(frame, parent, false);
@@ -1241,6 +1238,22 @@ export class CdpPage {
     } finally {
       this.releaseGroup(parent.frameId, objectGroup);
     }
+  }
+
+  /**
+   * Where `holder`'s session draws the `box` box of the element
+   * `backendNodeId` names; null when it does not draw it as one upright
+   * rectangle (turned, mirrored, skewed, or tilted), undefined when the
+   * browser draws no box for it.
+   */
+  private async drawnBox(holder: FrameState, backendNodeId: number, box: 'border' | 'content'): Promise<DrawnBox | null | undefined> {
+    const model = await holder.session.send('DOM.getBoxModel', { backendNodeId }).then((answer) => answer.model, () => undefined);
+    if (model === undefined) return undefined;
+    // The corners start at the element's own top left and go clockwise as laid out, so a turn or a mirror moves them.
+    const [x1 = Number.NaN, y1 = Number.NaN, x2 = Number.NaN, y2 = Number.NaN, x3 = Number.NaN, y3 = Number.NaN, x4 = Number.NaN, y4 = Number.NaN] = model[box];
+    const near = (value: number): boolean => Math.abs(value) < 0.01;
+    const upright = near(y2 - y1) && near(x4 - x1) && near(x3 - x2 - x4 + x1) && near(y3 - y2 - y4 + y1) && x2 > x1 && y4 > y1;
+    return upright ? { x: x1, y: y1, width: x2 - x1, height: y4 - y1 } : null;
   }
 
   // --- navigation ---

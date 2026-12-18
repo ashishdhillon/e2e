@@ -22,20 +22,24 @@ interface Rect {
   readonly height: number;
 }
 
-interface FrameRead {
+export interface FrameRead {
   readonly width: number;
   readonly height: number;
+  /** The frame's border box in its own document's viewport (`getBoundingClientRect`). */
+  readonly box: Rect;
+  /** Where the frame's content box sits inside its border box, unscaled (past border and padding). */
+  readonly inset: Rect;
   /** The frame's scale when CSS alone says it, else null. */
   readonly scale: FrameScale | null;
 }
 
 /**
- * Page-side: the iframe's laid-out border box, and how much it is drawn
- * enlarged or shrunk when it and every element above it that draws a
- * transform only scale it up or down and move it in the plane; null when
- * one does anything else (turns, mirrors, skews, or moves along z, or
- * follows a motion path), which only the browser's drawing can place.
- * Sent to the page as source text: self-contained.
+ * Page-side: the iframe's laid-out border box, its local border box and
+ * unscaled content inset, and how much it is drawn enlarged or shrunk when it
+ * and every element above it that draws a transform only scale it up or down
+ * and move it in the plane; null scale when one does anything else (turns,
+ * mirrors, skews, or moves along z, or follows a motion path), which only the
+ * browser's drawing can place. Sent to the page as source text: self-contained.
  */
 export function readFrame(frame: Element): FrameRead {
   // A computed value's components, split at the spaces outside parentheses: `calc(10% + 2px) 3px` is two.
@@ -55,10 +59,12 @@ export function readFrame(frame: Element): FrameRead {
     return [...found, current];
   };
   const plain = (style: CSSStyleDeclaration): boolean => {
-    const matrix = /^matrix\((.*)\)$/.exec(style.transform)?.[1]?.split(', ').map(Number);
+    const matrix = /^matrix\((.*)\)$/.exec(style.transform)?.[1]?.split(',').map(Number);
+    const [a = 0, b = Number.NaN, c = Number.NaN, d = 0] = matrix ?? [];
     const scales = style.scale === 'none' ? [] : components(style.scale).map(Number);
     return (
-      (style.transform === 'none' || (matrix !== undefined && matrix[1] === 0 && matrix[2] === 0 && (matrix[0] ?? 0) > 0 && (matrix[3] ?? 0) > 0)) &&
+      // Full-turn transforms like `rotate(360deg)` leave floating-point trig residue (~1e-16) in the off-diagonal terms.
+      (style.transform === 'none' || (matrix !== undefined && a > 0 && d > 0 && Math.abs(b) < 1e-6 * a && Math.abs(c) < 1e-6 * d)) &&
       // A turn by no angle, about any axis, draws the frame as it is: its computed value keeps the zero, `0deg` or `x 0deg`.
       (style.rotate === 'none' || Number.parseFloat(components(style.rotate).at(-1) ?? '') === 0) &&
       scales.length <= 2 &&
@@ -78,11 +84,20 @@ export function readFrame(frame: Element): FrameRead {
   // A box that is not laid out, or an inline box that is not replaced, draws no transform: the browser ignores it.
   const drawsTransform = (node: Element, style: CSSStyleDeclaration): boolean =>
     style.display !== 'contents' && (style.display !== 'inline' || node === frame || node instanceof SVGElement);
+  // Check each top-layer pseudo-class once so an older browser lacking one (such as `:popover-open`) still matches the rest.
+  const topSelector = [':modal', ':popover-open', ':fullscreen'].filter((selector) => {
+    try {
+      // A form's field named `matches` hides the form's own method.
+      Element.prototype.matches.call(frame, selector);
+      return true;
+    } catch {
+      return false;
+    }
+  }).join(', ');
   let flat = true;
   // An element in the top layer (a modal dialog, an open popover, a fullscreen element) is drawn by its own transform only.
   for (let node: Element | null = frame, top = false; node !== null && !top && flat; node = drawnParent(node)) {
-    // A form's field named `matches` hides the form's own method.
-    top = Element.prototype.matches.call(node, ':modal, :popover-open, :fullscreen');
+    top = topSelector !== '' && Element.prototype.matches.call(node, topSelector);
     const style = getComputedStyle(node);
     flat = !drawsTransform(node, style) || plain(style);
   }
@@ -96,8 +111,19 @@ export function readFrame(frame: Element): FrameRead {
   // hundredth of a pixel: a size that close is not scaled. A scale of 1.0005 on a frame 2000 pixels wide draws it a
   // pixel wider, which is.
   const ratio = (drawn: number, laid: number): number => (laid > 0 && Math.abs(drawn - laid) >= 0.01 ? drawn / laid : 1);
-  const box = frame.getBoundingClientRect();
-  return { width, height, scale: flat ? { x: ratio(box.width, width), y: ratio(box.height, height) } : null };
+  const rect = frame.getBoundingClientRect();
+  const left = Number.parseFloat(style.paddingLeft) || 0;
+  const top = Number.parseFloat(style.paddingTop) || 0;
+  const right = Number.parseFloat(style.paddingRight) || 0;
+  const bottom = Number.parseFloat(style.paddingBottom) || 0;
+  const inset = {
+    x: frame.clientLeft + left,
+    y: frame.clientTop + top,
+    width: Math.max(0, frame.clientWidth - left - right),
+    height: Math.max(0, frame.clientHeight - top - bottom),
+  };
+  const box = { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
+  return { width, height, box, inset, scale: flat ? { x: ratio(rect.width, width), y: ratio(rect.height, height) } : null };
 }
 
 /** `drawn` against `laid`, as `readFrame` compares them. */

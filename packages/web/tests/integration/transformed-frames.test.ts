@@ -81,6 +81,9 @@ const ROUTES: Readonly<Record<string, string>> = {
   // A form names its fields as its own properties, so this one hides the form's `matches`.
   '/in-form': framed('', (iframe) => `<form><input type="hidden" name="matches">${iframe}</form>`),
   '/dialog-tilted': framed('', (iframe) => `<div style="perspective:250px"><dialog style="margin:0;padding:0;border:0;width:300px;height:140px;transform:rotateY(20deg)">${iframe}</dialog></div><script>document.querySelector('dialog').showModal()</script>`),
+  '/bordered-perspective': framed('border:10px solid black;padding:15px;transform:perspective(200px) scale(2);transform-origin:0 0'),
+  '/bordered-scaled': framed('border:10px solid black;padding:15px;transform:scale(2);transform-origin:0 0'),
+  '/full-turn': framed('transform:rotate(360deg)'),
 };
 
 describe('an iframe a CSS transform draws', () => {
@@ -113,7 +116,7 @@ describe('an iframe a CSS transform draws', () => {
     expect(await session.screen.evaluate<string[]>('window.clicked')).toEqual(['Left']);
   });
 
-  it.each(['/scaled', '/pushed', '/offset-calc', '/dialog-tilted', '/flat-perspective', '/flipped-twice', '/grouped-flipped-twice', '/turned-back', '/static-clipped'])('taps a position in an element of a frame %s, where the element shows', async (route) => {
+  it.each(['/scaled', '/pushed', '/offset-calc', '/dialog-tilted', '/flat-perspective', '/flipped-twice', '/grouped-flipped-twice', '/turned-back', '/static-clipped', '/bordered-perspective', '/bordered-scaled', '/full-turn'])('taps a position in an element of a frame %s, where the element shows', async (route) => {
     await using session = await launch(prepared);
     await session.screen.navigate(route);
     await session.screen.frameLocator('iframe').getByRole('button', 'Right').tap({ position: { x: 10, y: 10 } });
@@ -211,6 +214,9 @@ describe('an iframe a CSS transform draws', () => {
         '/in-form': { x: 50, y: 50, width: 100, height: 40 },
         // Drawn without the perspective above it, the dialog's turn only narrows it: by cos 20deg about its middle.
         '/dialog-tilted': { x: expect.closeTo(150 - 100 * Math.cos(Math.PI / 9), 3), y: 50, width: expect.closeTo(100 * Math.cos(Math.PI / 9), 3), height: 40 },
+        '/bordered-perspective': { x: 100, y: 100, width: 200, height: 80 },
+        '/bordered-scaled': { x: 100, y: 100, width: 200, height: 80 },
+        '/full-turn': { x: 50, y: 50, width: 100, height: 40 },
       });
     } finally {
       await opened.close();
@@ -230,13 +236,19 @@ describe('an iframe a CSS transform draws', () => {
       await other?.dispose();
     });
 
-    it.skipIf(!installed)('taps a position in an element of a frame a turn by no angle draws', async () => {
+    it.skipIf(!installed)('taps a position in an element of a frame CSS alone places', async () => {
       await using session = await launch(other);
-      await session.screen.navigate('/unchanged');
-      const right = session.screen.frameLocator('iframe').getByRole('button', 'Right');
-      expect(await right.boundingBox()).toEqual({ x: 150, y: 50, width: 100, height: 40 });
-      await right.tap({ position: { x: 10, y: 10 } });
-      expect(await session.screen.evaluate<string[]>('window.clicked')).toEqual(['Right']);
+      for (const [route, expected] of [
+        ['/unchanged', { x: 150, y: 50, width: 100, height: 40 }],
+        ['/full-turn', { x: 150, y: 50, width: 100, height: 40 }],
+        ['/bordered-scaled', { x: 300, y: 100, width: 200, height: 80 }],
+      ] as const) {
+        await session.screen.navigate(route);
+        const right = session.screen.frameLocator('iframe').getByRole('button', 'Right');
+        expect(await right.boundingBox()).toEqual(expected);
+        await right.tap({ position: { x: 10, y: 10 } });
+        expect(await session.screen.evaluate<string[]>('window.clicked')).toEqual(['Right']);
+      }
     }, 60_000);
 
     it.skipIf(!installed)('shows the agent the box of an element in a frame CSS alone places, and none in one only the drawing places', async () => {
@@ -244,7 +256,7 @@ describe('an iframe a CSS transform draws', () => {
       const opened = await openHandle(worker);
       try {
         const boxes: Record<string, SemanticNode['rect']> = {};
-        for (const route of ['/moved', '/scaled', '/unchanged', '/upright-middle', '/turned', '/in-form']) {
+        for (const route of ['/moved', '/scaled', '/bordered-scaled', '/unchanged', '/full-turn', '/upright-middle', '/turned', '/in-form']) {
           await opened.handle.navigate({ url: `${url}${route}` }, call());
           await expect.poll(async () => named((await opened.handle.observe({}, call())).root, 'Left')).toBeDefined();
           boxes[route] = named((await opened.handle.observe({}, call())).root, 'Left')?.rect;
@@ -252,7 +264,9 @@ describe('an iframe a CSS transform draws', () => {
         expect(boxes).toEqual({
           '/moved': { x: 80, y: 70, width: 100, height: 40 },
           '/scaled': { x: 50, y: 50, width: 200, height: 80 },
+          '/bordered-scaled': { x: 100, y: 100, width: 200, height: 80 },
           '/unchanged': { x: 50, y: 50, width: 100, height: 40 },
+          '/full-turn': { x: 50, y: 50, width: 100, height: 40 },
           '/upright-middle': undefined,
           '/turned': undefined,
           '/in-form': { x: 50, y: 50, width: 100, height: 40 },

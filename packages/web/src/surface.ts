@@ -75,7 +75,7 @@ import { captureObservation } from './observation-capture.ts';
 import { maskOptions, secureFieldMasks } from './observe.ts';
 import { clipOutsidePage, regionOptions } from './screenshot-region.ts';
 import { SHOWN_SELECTOR } from './shown-selector.ts';
-import { frameScale, scaleRect, type FrameScale } from './frame-transform.ts';
+import { readFrame, scaleRect, type FrameRead, type FrameScale } from './frame-transform.ts';
 import { withHiddenCaret } from './screenshot-caret.ts';
 import { readThroughNavigation } from './navigation-reads.ts';
 import { measureViewportIntersection } from './viewport-measure.ts';
@@ -122,6 +122,12 @@ interface NavigationWatch {
 
 /** A frame element's border box in the top-level viewport, and where its content box sits inside it. */
 type FrameBox = NonNullable<LocatedFrame>['ancestors'][number];
+
+/** The two reads common to a live frame locator and a pinned frame element. */
+interface MeasurableFrame {
+  boundingBox(): ReturnType<Locator['boundingBox']>;
+  evaluate(read: (element: Element) => FrameRead): Promise<FrameRead>;
+}
 
 type RoutePredicate = (url: URL) => boolean;
 type RouteHandler = (route: Route) => Promise<void>;
@@ -1110,7 +1116,7 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
   }
 
   /** Clip the inner viewport to each enclosing frame, including pinned probe frames. */
-  private async frameGeometry(elements: readonly (Locator | ElementHandle<Element>)[], hidden: boolean): Promise<{ box: LocatedFrame; scale?: FrameScale; hidden: boolean }> {
+  private async frameGeometry(elements: readonly MeasurableFrame[], hidden: boolean): Promise<{ box: LocatedFrame; scale?: FrameScale; hidden: boolean }> {
     if (elements.length === 0) return { box: undefined, hidden };
     try {
       // Each frame is placed from its box in its own document, carried into the top viewport by the frames above it:
@@ -1122,27 +1128,18 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
       for (const each of elements) {
         // A frame with no box shows nothing of the frames inside it.
         if ((await each.boundingBox()) === null) return { box: null, hidden };
-        const handle: ElementHandle<Element> = 'elementHandle' in each ? await each.elementHandle() : each;
-        try {
-          const own = await frameScale(handle);
-          if (own === null) return { box: null, hidden };
-          const local = await handle.evaluate((node) => {
-            const { x, y, width, height } = node.getBoundingClientRect();
-            return { x, y, width, height };
-          });
-          const border = { x: origin.x + local.x * scale.x, y: origin.y + local.y * scale.y, width: local.width * scale.x, height: local.height * scale.y };
-          scale = { x: scale.x * own.x, y: scale.y * own.y };
-          const inset = scaleRect(await handle.evaluate(readSemanticsFunction<{ kind: 'frameInset' }>, {
-            testIdAttribute: this.testIdAttribute,
-            secureFieldSelector: SECURE_FIELD_SELECTOR,
-            mode: { kind: 'frameInset' as const },
-          }), scale);
-          origin = { x: border.x + inset.x, y: border.y + inset.y };
-          boxes.push({ border, inset });
-        } finally {
-          // A pinned frame element belongs to the observation that holds it: only a handle taken here is let go.
-          if (handle !== each) await handle.dispose();
-        }
+        const frame = await each.evaluate(readFrame);
+        if (frame.scale === null) return { box: null, hidden };
+        const border = {
+          x: origin.x + frame.box.x * scale.x,
+          y: origin.y + frame.box.y * scale.y,
+          width: frame.box.width * scale.x,
+          height: frame.box.height * scale.y,
+        };
+        scale = { x: scale.x * frame.scale.x, y: scale.y * frame.scale.y };
+        const inset = scaleRect(frame.inset, scale);
+        origin = { x: border.x + inset.x, y: border.y + inset.y };
+        boxes.push({ border, inset });
       }
       const innermost = boxes.at(-1);
       if (innermost === undefined) return { box: undefined, hidden };
