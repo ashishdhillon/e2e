@@ -221,8 +221,9 @@ export interface DocumentRead {
   readonly invalid: Record<string, string>;
   /** Where a locator counts each listed element inside a shadow root, after the elements outside any: by its root, numbered from 1 (see `PAGE_READ`). Set by a locator read. */
   readonly order?: Record<string, number>;
-  /** The ids whose DOM text matched each requested `textPatterns` entry, positionally aligned. */
+  /** The ids of nodes inside a `<label>` whose control is a password input. */
   readonly secureLabels?: readonly string[];
+  /** The ids whose DOM text matched each requested `textPatterns` entry, positionally aligned. */
   readonly textMatches?: string[][];
   /** The ids whose Playwright primary label matched each requested `labelPatterns` entry, positionally aligned. */
   readonly labelMatches?: string[][];

@@ -196,7 +196,7 @@ const SENSITIVE_FILL_GUARD_INIT = `(() => {
   const onWindowInputCapture = (event) => {
     if (mode !== 'target') return;
     activeEvent = null;
-    if (!revalidated && (initial === null || host === null || !initial.isConnected || !stillSecure() || !holdsFocus(host))) {
+    if (initial === null || host === null || !initial.isConnected || !stillSecure() || !holdsFocus(host)) {
       restoreValue();
       blocked = true;
       reason ??= failReason();
@@ -1784,7 +1784,13 @@ export class CdpPage {
     const existing = this.allSessions();
     for (const session of existing) seen.add(session.sessionId);
     this.hooks.add(hook);
-    const settled = await this.raceWait(Promise.allSettled(existing.map(install)), Math.max(1, timeoutMs), signal, 'sensitive fill document guard');
+    let settled: PromiseSettledResult<void>[];
+    try {
+      settled = await this.raceWait(Promise.allSettled(existing.map(install)), Math.max(1, timeoutMs), signal, 'sensitive fill document guard');
+    } catch (cause) {
+      await dispose().catch(() => undefined);
+      throw cause;
+    }
     const installFailure = settled.find((entry): entry is PromiseRejectedResult => entry.status === 'rejected');
     if (installFailure !== undefined) {
       await dispose().catch(() => undefined);

@@ -820,12 +820,13 @@ describe('CdpPage regressions on real Chromium', () => {
         ),
       ).toEqual(['', '', '']);
 
-      // 3. Live foreign frame whose guard installation fails refuses dispatch fail-closed and leaves no stranded blocker on surviving frames.
+      // 3. Arm one foreign frame, fail setup on a second foreign frame, and verify ordinary fill still works inside the armed foreign frame.
       await own.evaluateMainWorld(own.mainFrame, `(() => {
-        document.body.innerHTML = '<input id="pw-live" type="password"><input id="after-fail" type="text"><iframe id="other" srcdoc="<input id=x>"></iframe>';
+        document.body.innerHTML = '<input id="pw-live" type="password"><iframe id="first-other" srcdoc="<input id=armed-in type=text>"></iframe><iframe id="second-other" srcdoc="<input id=fail-in type=text>"></iframe>';
       })()`);
-      await expect.poll(() => own.frames().filter((frame) => frame.mainWorldId !== undefined).length).toBe(2);
-      const foreignFrame = own.frames().find((frame) => frame.frameId !== own.mainFrame)!;
+      await expect.poll(() => own.frames().filter((frame) => frame.mainWorldId !== undefined).length).toBe(3);
+      const foreignFrames = own.frames().filter((frame) => frame.frameId !== own.mainFrame);
+      const failingFrame = foreignFrames[1]!;
       const [pwLive] = await nodesOn(own, { kind: 'custom', type: 'selector', value: '#pw-live' });
       const insertTextCalls: string[] = [];
       const origInsert = own.keyboard.insertText.bind(own.keyboard);
@@ -835,7 +836,7 @@ describe('CdpPage regressions on real Chromium', () => {
       }) as typeof own.keyboard.insertText;
       const origArmBlock = own.armSensitiveBlock.bind(own);
       own.armSensitiveBlock = (async (frameId: string, token: number, timeoutMs: number, signal: AbortSignal) => {
-        if (frameId === foreignFrame.frameId) throw new Error('simulated live frame guard failure');
+        if (frameId === failingFrame.frameId) throw new Error('simulated live frame guard failure');
         return origArmBlock(frameId, token, timeoutMs, signal);
       }) as typeof own.armSensitiveBlock;
       try {
@@ -847,10 +848,28 @@ describe('CdpPage regressions on real Chromium', () => {
         own.keyboard.insertText = origInsert;
         own.armSensitiveBlock = origArmBlock;
       }
-      // Subsequent plain fill must work cleanly (no stranded blocker).
-      const [afterFail] = await nodesOn(own, { kind: 'custom', type: 'selector', value: '#after-fail' });
-      await performOnNode(own, registry, afterFail!.ref, { kind: 'fill', value: 'recovered', sensitive: false }, call());
-      expect(await own.evaluateMainWorld<string>(own.mainFrame, `document.getElementById('after-fail').value`)).toBe('recovered');
+      // Subsequent plain fill inside the previously armed foreign frame must work cleanly (no stranded blocker).
+      const [armedIn] = await nodesOn(own, frameNode('#first-other', { kind: 'custom', type: 'selector', value: '#armed-in' }));
+      await performOnNode(own, registry, armedIn!.ref, { kind: 'fill', value: 'recovered', sensitive: false }, call());
+      expect(await own.evaluateMainWorld<string>(own.mainFrame, `document.getElementById('first-other').contentDocument.getElementById('armed-in').value`)).toBe('recovered');
+
+      // 4. An iframe appended by a password field's input listener must not stay armed in block mode after the sensitive fill completes.
+      await own.evaluateMainWorld(own.mainFrame, `(() => {
+        document.body.innerHTML = '<input id="pw-spawn" type="password">';
+        document.getElementById('pw-spawn').addEventListener('input', () => {
+          if (document.getElementById('spawned-frame')) return;
+          const frame = document.createElement('iframe');
+          frame.id = 'spawned-frame';
+          frame.srcdoc = '<input id="spawned-in" type="text">';
+          document.body.appendChild(frame);
+        });
+      })()`);
+      const [pwSpawn] = await nodesOn(own, { kind: 'custom', type: 'selector', value: '#pw-spawn' });
+      await performOnNode(own, registry, pwSpawn!.ref, { kind: 'fill', value: 'spawn-secret', sensitive: true }, call());
+      await expect.poll(() => own.frames().filter((frame) => frame.mainWorldId !== undefined).length).toBe(2);
+      const [spawnedIn] = await nodesOn(own, frameNode('#spawned-frame', { kind: 'custom', type: 'selector', value: '#spawned-in' }));
+      await performOnNode(own, registry, spawnedIn!.ref, { kind: 'fill', value: 'after-spawn', sensitive: false }, call());
+      expect(await own.evaluateMainWorld<string>(own.mainFrame, `document.getElementById('spawned-frame').contentDocument.getElementById('spawned-in').value`)).toBe('after-spawn');
     } finally {
       await own.close();
     }
@@ -885,7 +904,7 @@ describe('CdpPage regressions on real Chromium', () => {
       const [pwCap] = await nodesOn(own, { kind: 'custom', type: 'selector', value: '#pw-cap' });
       own.keyboard.insertText = (async (text: string) => {
         await own.evaluateMainWorld(own.mainFrame, `(() => {
-          window.__guardSymbolVisible = Reflect.get(window, Symbol.for('e2e.sensitiveFillGuard')) !== undefined;
+          window.__guardSymbolVisible = Reflect.get(window, '__e2eSensitiveGuard') !== undefined;
           document.getElementById('decoy-cap').focus();
         })()`);
         return origInsert(text);
