@@ -533,10 +533,11 @@ class LocatorImpl extends QueriesImpl implements Locator {
     rejectUnknownOptions(api, options, ['timeout', 'position', 'modifiers', 'count']);
     const modifiers = requireModifiers(options?.modifiers, api);
     const count = requireTapCount(options?.count, api);
+    const pointer: { readonly pointer?: 'mouse' } = api === 'click' ? { pointer: 'mouse' } : {};
     if (options?.position === undefined) {
-      if (count === 1) return this.dispatchTap(api, { kind: 'tap', ...modifiers }, options?.timeout);
-      if (count === 2) return this.dispatchTap(api, { kind: 'doubleTap', ...modifiers }, options?.timeout, count);
-      return this.dispatchTap(api, { kind: 'multiTap', count, ...modifiers }, options?.timeout, count);
+      if (count === 1) return this.dispatchTap(api, { kind: 'tap', ...pointer, ...modifiers }, options?.timeout);
+      if (count === 2) return this.dispatchTap(api, { kind: 'doubleTap', ...pointer, ...modifiers }, options?.timeout, count);
+      return this.dispatchTap(api, { kind: 'multiTap', count, ...pointer, ...modifiers }, options?.timeout, count);
     }
     if (count !== 1) {
       throw new TestError('INVALID_ARGUMENT', `${api}() does not take count with a position yet; drop one of them`);
@@ -549,7 +550,7 @@ class LocatorImpl extends QueriesImpl implements Locator {
       'locator',
       `locator.${api}`,
       `${this.label} at ${describePoint(position)}`,
-      () => this.context.engine.performWithin(this.expression, position, { kind: 'tap' }, options.timeout),
+      () => this.context.engine.performWithin(this.expression, position, { kind: 'tap', ...pointer }, options.timeout),
     );
   }
 
@@ -572,7 +573,10 @@ class LocatorImpl extends QueriesImpl implements Locator {
     options: ClickOptions | undefined,
   ): Promise<void> {
     rejectUnknownOptions(api, options, ['timeout', 'modifiers']);
-    return this.dispatchTap(api, { kind, ...requireModifiers(options?.modifiers, api) }, options?.timeout);
+    const modifiers = requireModifiers(options?.modifiers, api);
+    const pointer: { readonly pointer?: 'mouse' } = api === 'dblclick' ? { pointer: 'mouse' } : {};
+    const action: TapAction = kind === 'doubleTap' ? { kind, ...pointer, ...modifiers } : { kind, ...modifiers };
+    return this.dispatchTap(api, action, options?.timeout);
   }
 
   /**

@@ -13,6 +13,7 @@ import {
   type LocatorAction,
   type LocatorActionKind,
   type LocatorExpression,
+  type PointerAction,
   LOCATOR_ACTION_KINDS,
 } from '@e2e-dev/core/lib/engine/index';
 import type { ActionOptions, Locator, ScreenScope, TapOptions } from '@e2e-dev/core/lib/types';
@@ -105,7 +106,11 @@ describe('locator action options', () => {
     ] as const)('%s hands the held keys to an engine that declares actions.modifiers', async (verb, call) => {
       const { screen, steps, received } = await modifierScreen(true);
       await call(screen.getByLabel('Agree'));
-      expect(received).toEqual([{ kind: verb === 'dblclick' ? 'doubleTap' : verb, modifiers: ['Shift'] }]);
+      expect(received).toEqual([{
+        kind: verb === 'dblclick' ? 'doubleTap' : verb,
+        modifiers: ['Shift'],
+        ...(verb === 'dblclick' ? { pointer: 'mouse' } : {}),
+      }]);
       expect(steps.all()).toEqual([
         expect.objectContaining({ api: `locator.${verb}`, label: 'getByLabel("Agree") with Shift', status: 'passed' }),
       ]);
@@ -260,6 +265,26 @@ describe('locator action options', () => {
       expect(steps.all()).toEqual([
         expect.objectContaining({ api: 'locator.tap', label: 'getByLabel("Agree") at (1, 1)', status: 'passed' }),
       ]);
+    });
+
+    it('marks a click at a position with pointer: "mouse", while a tap there and tapAt stay plain taps', async () => {
+      const box = { ...BOX, rect: { x: 10, y: 20, width: 100, height: 40 } };
+      const at: PointerAction[] = [];
+      const { screen } = await screenOver({
+        locate: async (expression) => resolveExpression(expression, [box]),
+        observe: () => snapshot([box]),
+        perform: () => undefined,
+        performAt: (_point, action) => {
+          at.push(action);
+        },
+        timeoutMs: 1_000,
+      });
+
+      await screen.getByLabel('Agree').tap({ position: { x: 1, y: 1 } });
+      await screen.getByLabel('Agree').click({ position: { x: 1, y: 1 } });
+      await screen.tapAt({ x: 5, y: 5 });
+
+      expect(at).toEqual([{ kind: 'tap' }, { kind: 'tap', pointer: 'mouse' }, { kind: 'tap' }]);
     });
   });
 

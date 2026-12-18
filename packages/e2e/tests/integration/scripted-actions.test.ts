@@ -94,9 +94,9 @@ describe('scripted engine: actions and app hooks', () => {
     const fixtureOne = path.join(run.project.dir, 'fixtures', 'one.txt');
     expect(performs).toEqual([
       ['submit', { kind: 'tap' }],
-      ['submit', { kind: 'tap' }],
+      ['submit', { kind: 'tap', pointer: 'mouse' }],
       ['submit', { kind: 'doubleTap' }],
-      ['submit', { kind: 'doubleTap' }],
+      ['submit', { kind: 'doubleTap', pointer: 'mouse' }],
       ['submit', { kind: 'secondaryTap' }],
       ['submit', { kind: 'longPress' }],
       ['submit', { kind: 'longPress', durationMs: 800 }],

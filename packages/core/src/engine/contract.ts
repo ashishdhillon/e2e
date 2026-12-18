@@ -376,7 +376,23 @@ export interface ObservationPixels {
  */
 export type LocatorAction =
   | {
-      readonly kind: 'tap' | 'doubleTap' | 'secondaryTap';
+      readonly kind: 'tap' | 'doubleTap';
+      /**
+       * Keys held for the click, as a Shift-click extends a selection. Only
+       * an engine that declares `actions.modifiers` receives it; the harness
+       * refuses it for any other before dispatch.
+       */
+      readonly modifiers?: readonly KeyModifier[];
+      /**
+       * Set to `'mouse'` when the test called `click()` or `dblclick()` rather
+       * than `tap()` or `doubleTap()`. An engine that emulates a touchscreen
+       * sends a mouse click for it instead of a touch. Any other engine reads
+       * it as a tap.
+       */
+      readonly pointer?: 'mouse';
+    }
+  | {
+      readonly kind: 'secondaryTap';
       /**
        * Keys held for the click, as a Shift-click extends a selection. Only
        * an engine that declares `actions.modifiers` receives it; the harness
@@ -387,15 +403,18 @@ export type LocatorAction =
   | {
       /**
        * `count` taps in a row on one point: 3 or more, since 2 is
-       * `doubleTap`. A browser reads them as one multi-click (a triple click
-       * selects a paragraph); a device presses them at its own cadence,
-       * which a gesture detector may not read as one. Not in
-       * `LOCATOR_ACTION_KINDS`, so an engine lists it explicitly.
+       * `doubleTap`. Mouse clicks in a browser arrive as one multi-click (a
+       * triple click selects a paragraph); touchscreen taps press `count`
+       * times in sequence; a device presses them at its own cadence, which a
+       * gesture detector may not read as one. Not in `LOCATOR_ACTION_KINDS`,
+       * so an engine lists it explicitly.
        */
       readonly kind: 'multiTap';
       readonly count: number;
       /** As on `tap`: only an engine that declares `actions.modifiers` receives it. */
       readonly modifiers?: readonly KeyModifier[];
+      /** As on `tap`: set to `'mouse'` when the test called `click({ count })`. */
+      readonly pointer?: 'mouse';
     }
   | {
       readonly kind:
@@ -502,7 +521,16 @@ export const KNOWN_LOCATOR_ACTION_KINDS = [...LOCATOR_ACTION_KINDS, 'blur', 'set
  * before it drags.
  */
 export type PointerAction =
-  | { readonly kind: 'tap' | 'doubleTap' | 'secondaryTap' | 'hover' }
+  | {
+      readonly kind: 'tap';
+      /**
+       * Set to `'mouse'` when the test called `click()` rather than `tap()`.
+       * An engine that emulates a touchscreen sends a mouse click for it
+       * instead of a touch. Any other engine reads it as a tap.
+       */
+      readonly pointer?: 'mouse';
+    }
+  | { readonly kind: 'doubleTap' | 'secondaryTap' | 'hover' }
   | { readonly kind: 'longPress'; readonly durationMs?: number }
   | { readonly kind: 'dragTo'; readonly target: ViewportPoint }
   | Omit<SwipeAction, 'continuation'>

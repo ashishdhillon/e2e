@@ -385,6 +385,7 @@ reaches the engine.
 | `screen` and `Locator` actions | `perform`, each only for a kind listed in `actions.kinds` |
 | `screen.swipe()` | `perform` with `swipe` on the observation root |
 | `modifiers` on a tap (`row.click({ modifiers: ['Shift'] })`) | `actions.modifiers: true`; the keys are held for the click |
+| `click()`, `dblclick()` | `perform` with `tap`, `doubleTap`, or `multiTap`, or `performAt` with the `tap` pointer kind for a position, all with `pointer: 'mouse'` |
 | `screen.tapAt`, `tap({ position })` | `performAt` with the `tap` pointer kind |
 | `screen.doubleTapAt` | `performAt` with the `doubleTap` pointer kind |
 | `screen.swipe({ from, to })` | `performAt` with the `swipeTo` pointer kind |
@@ -1064,9 +1065,9 @@ dispatch on a handle without it.
 
 | Kind | Fields | `actions.kinds` | `pointerActions.kinds` |
 | --- | --- | --- | --- |
-| `tap` | `modifiers?` on a node | yes | yes |
-| `doubleTap` | `modifiers?` on a node | yes | yes |
-| `multiTap` | `count` (3 or more), `modifiers?`; `tap({ count })` | yes | - |
+| `tap` | `modifiers?` on a node, `pointer?: 'mouse'` from `click()` | yes | yes |
+| `doubleTap` | `modifiers?` on a node, `pointer?: 'mouse'` on a node from `dblclick()` or `click({ count: 2 })` | yes | yes |
+| `multiTap` | `count` (3 or more), `modifiers?`, `pointer?: 'mouse'` from `click({ count })` | yes | - |
 | `secondaryTap` | `modifiers?` on a node | yes | yes |
 | `longPress` | `durationMs?` | yes | yes |
 | `fill` | `value`, `sensitive` | yes | - |
@@ -1138,13 +1139,19 @@ async perform(ref, action, call) {
 ```ts
 export type LocatorAction =
   | {
-      readonly kind: 'tap' | 'doubleTap' | 'secondaryTap';
+      readonly kind: 'tap' | 'doubleTap';
+      readonly modifiers?: readonly KeyModifier[];
+      readonly pointer?: 'mouse';
+    }
+  | {
+      readonly kind: 'secondaryTap';
       readonly modifiers?: readonly KeyModifier[];
     }
   | {
       readonly kind: 'multiTap';
       readonly count: number;
       readonly modifiers?: readonly KeyModifier[];
+      readonly pointer?: 'mouse';
     }
   | {
       readonly kind:
@@ -1209,8 +1216,9 @@ export const LOCATOR_ACTION_KINDS = [
   it.
 - A `swipe` on the observation root swipes the viewport. The agent's `scroll`
   verb and `screen.swipe()` both arrive as `perform(root, swipe)`.
-- `multiTap` is `count` taps in a row: one multi-click in a browser, presses
-  at the device's cadence on a device. Two taps are a `doubleTap`.
+- `multiTap` is `count` taps in a row: one multi-click for mouse clicks in a
+  browser, `count` taps in sequence on a touchscreen, or presses at the
+  device's cadence on a device. Two taps are a `doubleTap`.
 - `scrollTo` scrolls a container to one of its edges, as far as it goes. On a
   node, that is the node when it scrolls along the edge's axis, else its
   nearest ancestor that does; an engine that cannot tell which node scrolls
@@ -1248,7 +1256,8 @@ Pointer actions use viewport coordinates when no semantic node is available.
 
 ```ts
 export type PointerAction =
-  | { readonly kind: 'tap' | 'doubleTap' | 'secondaryTap' | 'hover' }
+  | { readonly kind: 'tap'; readonly pointer?: 'mouse' }
+  | { readonly kind: 'doubleTap' | 'secondaryTap' | 'hover' }
   | { readonly kind: 'longPress'; readonly durationMs?: number }
   | { readonly kind: 'dragTo'; readonly target: ViewportPoint }
   | Omit<SwipeAction, 'continuation'>

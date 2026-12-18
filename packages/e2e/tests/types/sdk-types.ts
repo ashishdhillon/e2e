@@ -1136,6 +1136,21 @@ void screen.scrollTo({ x: 0, y: 500 });
 void screen.scrollTo('bottomRight');
 declare const scrollToAction: Extract<import('../../src/engine/index.ts').LocatorAction, { kind: 'scrollTo' }>;
 void (scrollToAction.edge satisfies import('../../src/index.ts').ScrollEdge);
+declare const locatorAction: import('../../src/engine/index.ts').LocatorAction;
+if (locatorAction.kind === 'tap' || locatorAction.kind === 'doubleTap' || locatorAction.kind === 'multiTap') {
+  void (locatorAction.pointer satisfies 'mouse' | undefined);
+}
+// @ts-expect-error pointer only accepts 'mouse' or undefined.
+({ kind: 'tap', pointer: 'touch' }) satisfies import('../../src/engine/index.ts').LocatorAction;
+({ kind: 'doubleTap', pointer: 'mouse' }) satisfies import('../../src/engine/index.ts').LocatorAction;
+({ kind: 'multiTap', count: 3, pointer: 'mouse' }) satisfies import('../../src/engine/index.ts').LocatorAction;
+// @ts-expect-error secondaryTap has no mouse-or-touch pointer choice.
+({ kind: 'secondaryTap', pointer: 'mouse' }) satisfies import('../../src/engine/index.ts').LocatorAction;
+({ kind: 'tap', pointer: 'mouse' }) satisfies import('../../src/engine/index.ts').PointerAction;
+// @ts-expect-error PointerAction doubleTap has no mouse-or-touch pointer choice.
+({ kind: 'doubleTap', pointer: 'mouse' }) satisfies import('../../src/engine/index.ts').PointerAction;
+// @ts-expect-error hover has no mouse-or-touch pointer choice.
+({ kind: 'hover', pointer: 'mouse' }) satisfies import('../../src/engine/index.ts').PointerAction;
 // @ts-expect-error a point has both coordinates.
 void screen.tapAt({ x: 1 });
 // @ts-expect-error a path swipe names both ends.
