@@ -303,7 +303,7 @@ describe.each(browsers)('history moves in $name', ({ name, installed }) => {
             frame.src = '/form';
             frame.addEventListener('load', () => {
               frame.addEventListener('load', () => resolve(true), { once: true });
-              frame.contentWindow.location.assign('/login');
+              setTimeout(() => frame.contentWindow.location.assign('/login'), 0);
             }, { once: true });
             document.body.append(frame);
           })`,
