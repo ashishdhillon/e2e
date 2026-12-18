@@ -48,7 +48,7 @@ type Route =
 
 const PARAM = ':id';
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
-const TITLE_UUID = new RegExp('\\b' + UUID.source + '\\b', 'gi');
+const TITLE_UUID = new RegExp('(?<![\\p{L}\\p{N}])' + UUID.source + '(?![\\p{L}\\p{N}])', 'giu');
 
 /**
  * A segment shaped like a value the app mints per record: a uuid, a hex or
@@ -163,15 +163,15 @@ function queryTerms(search: string): string[] {
   return terms.toSorted();
 }
 
-/** A bare number can identify a screen ("Step 100"). Require a record label or ID marker. */
+/** Even a number with a hash can identify a screen ("Step #100"). Require a record label. */
 function opaqueRoute(location: string): string {
   const [app, title] = splitOnce(location, ' / ');
   if (!app || !title || URL.canParse(location)) return location;
   const normalized = title
     // A numeric first group would otherwise match as the entire order number.
     .replace(TITLE_UUID, PARAM)
-    .replace(/(#|\b(?:order|receipt|invoice|ticket)[ -])\d+\b/gi, `$1${PARAM}`)
-    .replace(/\b([A-Z]{2,}-)\d{2,}\b/g, `$1${PARAM}`)
+    .replace(/\b((?:order|receipt|invoice|ticket)(?: #?|#|-))\d+\b/gi, `$1${PARAM}`)
+    .replace(/\b((?:INV|ORD|TKT|PROJ|REF)-)\d{2,}\b/g, `$1${PARAM}`)
     .replace(/\b[\w-]+\b/g, (word) => {
       if (word.includes('-') || /^\d+$/.test(word)) return word;
       return MINTED_SEGMENT.some((pattern) => pattern.test(word)) ? PARAM : word;

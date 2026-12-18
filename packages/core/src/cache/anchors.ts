@@ -81,8 +81,9 @@ const SCREEN_ROLES: ReadonlySet<string> = new Set(['heading', 'navigation', 'but
 
 /**
  * Derives one step's delta between its starting observation and its passing
- * one. Announcements come first, followed on a route change by controls
- * and headings, then leaves and containers. A container's accessible name is
+ * one. Announcements come first. After navigation, progress messages rank
+ * ahead of controls and headings, followed by leaves and containers.
+ * A container's accessible name is
  * usually the concatenation of its children's, so it repeats what the
  * leaves already say, and on a list-heavy screen those repeats would crowd
  * the one status line that names the effect out of the cap. `routeMoved`
@@ -203,6 +204,7 @@ function deltaSide(
   };
   const seen = new Set<string>();
   const announcements: AnchorNode[] = [];
+  const progress: AnchorNode[] = [];
   const structural: AnchorNode[] = [];
   const leaves: AnchorNode[] = [];
   const containers: AnchorNode[] = [];
@@ -211,12 +213,13 @@ function deltaSide(
     seen.add(anchor.key);
     const role = anchor.descriptor.role ?? '';
     if (ANNOUNCEMENT_ROLES.has(role)) announcements.push(anchor);
+    else if (routeMoved && isProgress(anchor.descriptor)) progress.push(anchor);
     else if (routeMoved && (anchor.descriptor.testId !== undefined || SCREEN_ROLES.has(role))) structural.push(anchor);
     else (anchor.leaf ? leaves : containers).push(anchor);
   }
-  const all = [...announcements, ...structural, ...leaves, ...containers];
+  const all = [...announcements, ...progress, ...structural, ...leaves, ...containers];
   const withCounts = all.filter(({ descriptor }) => isAlert(descriptor) || !isTextVolatile(descriptor));
-  const stable = withCounts.filter(({ descriptor }) => isAlert(descriptor) || !hasCount(descriptor) || !countIsData(descriptor));
+  const stable = withCounts.filter(({ descriptor }) => isAlert(descriptor) || !hasCount(descriptor) || !countIsData(descriptor) || isProgress(descriptor));
   // A price can be the only result of a save. A field echo cannot replace it.
   if (routeMoved || stable.some(({ descriptor }) => ANNOUNCEMENT_ROLES.has(descriptor.role ?? ''))) {
     const keep = ({ descriptor }: AnchorNode) => !anchorTexts(descriptor).some((value) => DISPLAY_DATA.test(value)) || isOutcome(descriptor, routeMoved);
@@ -246,7 +249,17 @@ const VOLATILE_TEXT: readonly RegExp[] = [
 
 /** Dynamic display data. Keep amounts and record numbers exact in alerts. */
 const DISPLAY_DATA = /\p{Sc}\s*\d|\d\s*(?:\p{Sc}|%)|#\d+\b|\b[A-Za-z]+-\d{2,}\b/u;
-const PROGRESS_TEXT = /\b100\s*%(?!\s*\p{L})|\d\s*%\s*(?:completed?|done|progress|processed|imported|uploaded|downloaded|synced|migrated|failed)\b/iu;
+const PROGRESS_TEXT = /\b(?:completed?|finished|done|succeeded|failed)\b|\d\s*%\s*(?:progress|processed|imported|uploaded|downloaded|synced|migrated)\b/i;
+const DISCOUNT_TEXT = /\b(?:off|discount|save|savings)\b/i;
+
+/** A destination can show its controls while an operation is still running. */
+function isProgress(anchor: TraceTargetDescriptor): boolean {
+  if (anchor.role === 'progressbar') return true;
+  const control = INTERACTIVE_ROLES.has(anchor.role ?? '');
+  return anchorTexts(anchor).some((text) =>
+    (!control || text.includes('%')) && (PROGRESS_TEXT.test(text) || (/\b100\s*%/.test(text) && !DISCOUNT_TEXT.test(text))),
+  );
+}
 
 /**
  * A count that names what it counts: a pagination range, `12 items`, `3
@@ -294,8 +307,7 @@ function isOutcome(anchor: TraceTargetDescriptor, routeMoved: boolean): boolean 
   const role = anchor.role ?? '';
   return (
     ANNOUNCEMENT_ROLES.has(role) ||
-    role === 'progressbar' ||
-    anchorTexts(anchor).some((text) => PROGRESS_TEXT.test(text)) ||
+    isProgress(anchor) ||
     anchor.states !== undefined ||
     (INTERACTIVE_ROLES.has(role) && (!routeMoved || anchor.value !== undefined)) ||
     (!routeMoved && hasCount(anchor))

@@ -418,6 +418,24 @@ describe('StepTraceSession', () => {
     expect(other.cacheInfo).not.toHaveProperty('notRecorded');
   });
 
+  it('checks numbered mobile screens before tapping and before accepting the result', async () => {
+    const step = 'com.acme.app / Step #100';
+    const other = 'com.acme.app / Step #101';
+    const target = { role: 'button', name: 'Submit' };
+    const tap = vi.fn(async () => undefined);
+    const start = makeSession(entryContext({ actions: [{ name: 'tap', summary: 'tap Submit', target }], startPath: step }), {
+      ...makeHost([other], [[{ ...target, ref: { id: 's', revision: 'r1' } }]]),
+      actions: { tap } as unknown as ExecutorActions,
+    });
+    expect(await start.begin()).toBeUndefined();
+    expect(start.cacheInfo).toMatchObject({ mode: 'missed', reason: 'wrong-context' });
+    expect(tap).not.toHaveBeenCalled();
+
+    const end = makeSession(entryContext({ endPath: step, endAnchors: [savedAnchor] }), makeHost(['com.acme.app / Home', other], [[], [savedMarker]]));
+    expect(await end.begin()).toBeUndefined();
+    expect(end.replayedPrefix?.stopReason).toBe('end-mismatch');
+  });
+
   it('self-finalizes on a minted-id route match, and refuses non-matching end routes even when anchors match', async () => {
     const minted = makeSession(entryContext({ endPath: '/projects/95488a620f65', endAnchors: [savedAnchor] }), makeHost(['/pricing', '/projects/0c1d2e3f4a5b'], [[], [savedMarker]]));
     expect((await minted.begin())?.status).toBe('passed');

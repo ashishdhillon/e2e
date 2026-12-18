@@ -183,7 +183,8 @@ across preview URLs that share an `app.identity` and `app.environment`.
   the step doesn't count.
 - An unexpected alert that didn't happen during recording stops the replay.
 - Replay can ignore dates, durations, generated IDs, prices, and percentages
-  when another UI change confirms the result. A labeled count that appeared
+  when another UI change confirms the result. A completion message like
+  `100% finished` takes priority over destination controls. A labeled count that appeared
   on the same screen (like `3 records imported`) must still match on replay.
 - If the agent confirms the result without acting, replay can check the
   destination and its recurring heading even when the first customer changes.

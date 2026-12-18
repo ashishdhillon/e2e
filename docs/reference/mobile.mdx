@@ -1652,9 +1652,10 @@ failed stop callback does not confirm that the recording stopped.
 The replay cache anchors on the [`location`](#capabilities) a device reports,
 `<bundle id> / <screen title>`. A step recorded on
 `com.apple.Preferences / General` replays only when Settings is on General
-again. The bundle ID must match exactly. Record IDs in the title can change,
-so `Order #4821` and `Order #4822` match in the same app. Numbered screens
-like `Step 100` and `Step 101` stay distinct.
+again. The bundle ID must match exactly. The cache recognizes UUIDs and
+record numbers labeled as orders, receipts, invoices, or tickets. For example,
+`Order #4821` and `Order #4822` match in the same app. Numbered screens
+like `Step #100` and `Step #101` stay distinct.
 
 ```ts
 await screen.getByText('General').tap();
