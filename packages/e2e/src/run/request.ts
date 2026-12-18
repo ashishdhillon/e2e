@@ -429,7 +429,11 @@ function requestBody(options: APIRequestOptions | undefined, headers: Headers): 
  * bytes have none.
  */
 function rawBody(raw: unknown, headers: Headers): SentBody {
-  if (typeof raw === 'string') return raw;
+  if (typeof raw === 'string') {
+    // Bun does not supply Fetch's default content type for strings.
+    if (!headers.has('content-type')) headers.set('content-type', 'text/plain;charset=UTF-8');
+    return raw;
+  }
   if (isSecret(raw)) throw new ConfigurationError('POLICY_DENIED', 'request: body must not be a Secret');
   if (raw instanceof URLSearchParams) {
     if (!headers.has('content-type')) headers.set('content-type', 'application/x-www-form-urlencoded;charset=UTF-8');
@@ -460,6 +464,9 @@ function rawBody(raw: unknown, headers: Headers): SentBody {
  * the original and its native clones, but don't let JSON errors quote the body.
  */
 function safeResponse(response: Response, label: string): Response {
+  // Bun keeps fragments from both request and redirect URLs, even on a native clone.
+  const fragment = response.url.indexOf('#');
+  if (fragment !== -1) Object.defineProperty(response, 'url', { configurable: true, value: response.url.slice(0, fragment) });
   const clone = response.clone.bind(response);
   Object.defineProperties(response, {
     clone: { configurable: true, writable: true, value: () => safeResponse(clone(), label) },

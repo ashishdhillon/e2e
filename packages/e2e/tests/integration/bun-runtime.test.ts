@@ -20,6 +20,7 @@ import { pathToFileURL } from 'node:url';
 import { stripVTControlCharacters } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { unsupportedRuntimeMessage } from '../../src/internal/runtime.ts';
+import { useServers } from '../helpers/recording-server.ts';
 import { createTypeScriptProject, FILES, LOCAL_ENGINE, PACKAGE_ROOT, writeFiles } from '../helpers/typescript-project.ts';
 
 const CLI = path.join(PACKAGE_ROOT, 'dist', 'cli', 'bin.js');
@@ -107,6 +108,8 @@ describe.runIf(bun !== undefined && !supported)('the CLI on a Bun older than it 
 });
 
 describe.runIf(bun !== undefined && (supported || Boolean(process.env['E2E_BUN'])))('the CLI on Bun', () => {
+  const serve = useServers(afterEach);
+
   beforeEach(() => {
     // Outside the repository, which would lend the fixture its ESM package and tsconfig.json.
     dir = mkdtempSync(path.join(os.tmpdir(), 'e2e-bun-runtime-'));
@@ -122,6 +125,45 @@ describe.runIf(bun !== undefined && (supported || Boolean(process.env['E2E_BUN']
 
   afterEach(() => {
     rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('sends text bodies with a default content type and omits URL fragments from responses', async () => {
+    const server = await serve(({ url, headers }, response) => {
+      if (url === '/redirect') {
+        response.writeHead(307, { location: '/echo?q=%23tag#section' }).end();
+        return;
+      }
+      response.end(headers['content-type'] ?? 'none');
+    });
+    const file = `import { expect, test } from 'e2e';
+
+test('text bodies default to text/plain unless the caller sets a content type', async ({ request }) => {
+  const url = '${server.url}/echo';
+  const empty = await request.post(url, { body: '' });
+  expect(await empty.text()).toBe('text/plain;charset=UTF-8');
+  const csv = await request.post(url, { body: 'a,b', headers: { 'Content-Type': 'text/csv' } });
+  expect(await csv.text()).toBe('text/csv');
+  const absent = await request.post(url);
+  expect(await absent.text()).toBe('none');
+});
+
+test('a redirect keeps the text body type and drops only the URL fragment', async ({ request }) => {
+  const response = await request.post('${server.url}/redirect#first', { body: 'hello' });
+  expect(response.url).toBe('${server.url}/echo?q=%23tag');
+  const copy = response.clone();
+  expect(copy.url).toBe(response.url);
+  expect(copy.clone().url).toBe(response.url);
+  expect(await response.text()).toBe('text/plain;charset=UTF-8');
+  const direct = await request.get('${server.url}/echo#');
+  expect(direct.url).toBe('${server.url}/echo');
+  const manual = await request.get('${server.url}/redirect#kept', { redirect: 'manual' });
+  expect(manual.url).toBe('${server.url}/redirect');
+});
+`;
+    createTypeScriptProject(dir, { type: 'module' }, { ...BUN_FILES, 'tests/request.e2e.ts': file });
+    const { code, stdout, stderr } = await runBun([CLI, 'run', '--no-cache', 'tests/request.e2e.ts', '--workers', '1']);
+    expect(code, stdout + stderr).toBe(0);
+    expect(stdout).toContain('2 passed');
   });
 
   it('answers --version, and e2e doctor names Bun', async () => {

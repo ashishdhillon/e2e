@@ -94,7 +94,7 @@ A `GET` or `HEAD` request takes no body.
 
   | `body` | `content-type` |
   | --- | --- |
-  | A string | `text/plain;charset=UTF-8` on Node.js. None on Bun 1.4.3. |
+  | A string | `text/plain;charset=UTF-8` |
   | `URLSearchParams` | `application/x-www-form-urlencoded;charset=UTF-8` |
   | `FormData` | `multipart/form-data` with its boundary |
   | `Blob` | Its `type`, or none |
@@ -130,10 +130,9 @@ const text = await copy.text();
 
 - `ok` is true for status codes 200 through 299. `statusText` holds the server's
   reason phrase, or an empty string when the server sends none.
-- `url` is the final URL after redirects when `redirect` is `'follow'`, or the
-  requested URL when `redirect` is `'manual'`. Node.js strips the fragment from
-  `response.url`, while Bun 1.4.3 keeps it. Neither runtime sends the fragment to
-  the server.
+- `url` holds the URL after redirects when `redirect` is `'follow'`, or the
+  requested URL when `redirect` is `'manual'`. The `request` fixture omits
+  the URL fragment for `'follow'` and `'manual'`.
 - `redirected` reports whether Fetch followed a redirect. `type` holds the
   response type the runtime reports.
 - `headers` is a `Headers` object. Read a header with

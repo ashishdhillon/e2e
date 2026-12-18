@@ -215,7 +215,7 @@ test('redirect modes', async ({ request }) => {
   expect(explicitFollow.status).toBe(200);
   expect(explicitFollow.url).toBe('${api.url}/api/ok');
 
-  const manual = await request.get('/api/redirect', { redirect: 'manual' });
+  const manual = await request.get('/api/redirect#section', { redirect: 'manual' });
   expect(manual.status).toBe(302);
   expect(manual.redirected).toBe(false);
   expect(manual.url).toBe('${api.url}/api/redirect');
@@ -501,6 +501,7 @@ test('bodies', async ({ request }) => {
   const bytesOf = (raw: Raw) => [...Buffer.from(raw.body, 'base64')];
   const textOf = (raw: Raw) => Buffer.from(raw.body, 'base64').toString('utf8');
 
+  expect((await sent('a,b', { 'Content-Type': 'text/csv' })).contentType).toBe('text/csv');
   const form = await sent(new URLSearchParams({ a: '1 2', b: 'ż' }));
   expect(form.contentType).toBe('application/x-www-form-urlencoded;charset=UTF-8');
   expect(textOf(form)).toBe('a=1+2&b=%C5%BC');
@@ -633,7 +634,7 @@ test('params', async ({ request }) => {
   expect((await asked('/api/raw?a=1&', 'b=2')).sent).toBe('/api/raw?a=1&b=2');
   const fragment = await asked('${api.url}/api/raw#top', { token: '${PLACEHOLDER}' });
   expect(fragment.sent).toBe('/api/raw?token=${PLACEHOLDER}');
-  expect(fragment.url).toBe('${api.url}/api/raw?token=${PLACEHOLDER}' + (process.versions.bun ? '#top' : ''));
+  expect(fragment.url).toBe('${api.url}/api/raw?token=${PLACEHOLDER}');
   expect((await (await request.post('/api/raw', { params: { dry: true }, json: { a: 1 } })).json()).url).toBe('/api/raw?dry=true');
 });
 
