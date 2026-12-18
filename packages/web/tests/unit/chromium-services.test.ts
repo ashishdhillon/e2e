@@ -1350,12 +1350,14 @@ echo libvpx-vp9
     const liveFile = path.join(dir, 'live-bytes.txt');
     const fakeFast = path.join(dir, 'fake-fast.mjs');
     await writeFile(fakeFast, `#!/usr/bin/env node
-import { writeFileSync } from 'node:fs';
+import { renameSync, writeFileSync } from 'node:fs';
 const out = process.argv.at(-1);
 let total = 0;
 process.stdin.on('data', (chunk) => {
   total += chunk.length;
-  writeFileSync(${JSON.stringify(liveFile)}, String(total));
+  // A rename replaces the count in one step, so a concurrent read never sees the file emptied by a rewrite.
+  writeFileSync(${JSON.stringify(liveFile + '.tmp')}, String(total));
+  renameSync(${JSON.stringify(liveFile + '.tmp')}, ${JSON.stringify(liveFile)});
 });
 process.stdin.on('end', () => {
   writeFileSync(out, Buffer.from('webm-data'));
@@ -1394,18 +1396,45 @@ process.stdin.on('end', () => {
     // Backpressure: stall stdin for >2 idle ticks (2.3s) and verify pending === 0 prevented multi-tick queueing.
     const stalledFile = path.join(dir, 'stalled-bytes.txt');
     const fakeStalled = path.join(dir, 'fake-stalled.mjs');
+    // The fake pauses only once the first frames went quiet, since pausing on the first chunk could leave the
+    // first frame stuck in the pipe, so tick 1 saw pending > 0 and queued nothing. The encoder spawns the fake
+    // as it starts its ticker, so the fake's uptime tracks the ticks: it resumes between ticks 2 and 3, and
+    // measures the flush on its own clock, before tick 3 queues the frames the gate deferred.
     await writeFile(fakeStalled, `#!/usr/bin/env node
-import { writeFileSync } from 'node:fs';
+import { renameSync, writeFileSync } from 'node:fs';
 let total = 0;
-let paused = false;
-process.stdin.on('data', (chunk) => {
-  total += chunk.length;
-  writeFileSync(${JSON.stringify(stalledFile)}, String(total));
-  if (!paused) {
-    paused = true;
-    process.stdin.pause();
-    setTimeout(() => process.stdin.resume(), 2_300);
+let stalled = false;
+let measured = false;
+let quiet;
+const report = (value) => {
+  measured = true;
+  writeFileSync(${JSON.stringify(stalledFile + '.tmp')}, String(value));
+  renameSync(${JSON.stringify(stalledFile + '.tmp')}, ${JSON.stringify(stalledFile)});
+};
+const settled = () => {
+  if (stalled) {
+    report(total);
+    return;
   }
+
+  // The stall must start before tick 1, or tick 1 flows unpaused and the flush measures tick 2 instead.
+  if (performance.now() > 900) {
+    report(-1);
+    return;
+  }
+
+  stalled = true;
+  process.stdin.pause();
+  setTimeout(() => process.stdin.resume(), 2_500 - performance.now());
+};
+process.stdin.on('data', (chunk) => {
+  if (measured) {
+    return;
+  }
+
+  total += chunk.length;
+  clearTimeout(quiet);
+  quiet = setTimeout(settled, 150);
 });
 `, { mode: 0o755 });
     ensureSpy.mockResolvedValue(fakeStalled);
@@ -1413,10 +1442,8 @@ process.stdin.on('data', (chunk) => {
     try {
       const stalledRecorder = new VideoRecorder(stalledDir, binaries);
       await stalledRecorder.arm(session);
-      await vi.waitFor(async () => expect(Number(await readFile(stalledFile, 'utf8').catch(() => '0'))).toBeGreaterThan(0));
       // Hold through 2+ ticks while stdin stays paused, then let resume flush ONLY what tick 1 queued before aborting.
-      await new Promise((resolve) => setTimeout(resolve, 2_500));
-      const flushedAfterResume = Number(await readFile(stalledFile, 'utf8'));
+      const flushedAfterResume = await vi.waitFor(async () => Number(await readFile(stalledFile, 'utf8')), { timeout: 10_000, interval: 100 });
       await stalledRecorder.abandon();
       // Tick 1 queued ~1s of frames (~25 frames), whereas without the pending === 0 gate ticks 2+ would have queued ~2x more.
       expect(flushedAfterResume).toBeGreaterThan(initialBytes * 5);
