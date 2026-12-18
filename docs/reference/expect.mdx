@@ -818,6 +818,9 @@ expect(created).toBeOK();
   type fails as `ASSERTION_FAILED`, negated too.
 - To wait for a 2xx status, poll the call:
   `await expect.poll(() => request.get('/api/jobs/7')).toBeOK()`.
+  The body of each response the poll reads stays open until the attempt ends.
+  For an endpoint that keeps its body open, cancel it in the callback before
+  returning the response: `await response.body?.cancel()`.
 
 #### Failure messages
 
