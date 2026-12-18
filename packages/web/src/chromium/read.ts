@@ -250,6 +250,7 @@ const PAGE_READ = `function (options, selectors, base64, enterFrames, textPatter
   const REF_KEY = Symbol.for('e2e.observation.ref');
   const registryKey = ${JSON.stringify(REGISTRY_KEY)};
   const nodeProto = Object.getPrototypeOf(Element.prototype);
+  const getNodeType = nodeProto ? Object.getOwnPropertyDescriptor(nodeProto, 'nodeType')?.get : undefined;
   const getNodeName = nodeProto ? Object.getOwnPropertyDescriptor(nodeProto, 'nodeName')?.get : undefined;
   const getOwnerDocument = nodeProto ? Object.getOwnPropertyDescriptor(nodeProto, 'ownerDocument')?.get : undefined;
   const getFirstChild = nodeProto ? Object.getOwnPropertyDescriptor(nodeProto, 'firstChild')?.get : undefined;
@@ -259,11 +260,12 @@ const PAGE_READ = `function (options, selectors, base64, enterFrames, textPatter
   const getShadowRoot = Object.getOwnPropertyDescriptor(Element.prototype, 'shadowRoot')?.get;
   const rawGetAttribute = Element.prototype.getAttribute;
   const getRootNodeFn = nodeProto ? Object.getOwnPropertyDescriptor(nodeProto, 'getRootNode')?.value : undefined;
+  const nodeTypeOf = (node) => (getNodeType ? getNodeType.call(node) : node.nodeType);
   const nodeNameOf = (node) => (getNodeName ? getNodeName.call(node) : node.nodeName);
   const ownerDocOf = (node) => (getOwnerDocument ? getOwnerDocument.call(node) : node.ownerDocument);
   const firstChildOf = (node) => (getFirstChild ? getFirstChild.call(node) : node.firstChild);
   const nextSiblingOf = (node) => (getNextSibling ? getNextSibling.call(node) : node.nextSibling);
-  const firstElChild = (el) => (el.nodeType === 1 && getFirstElementChild ? getFirstElementChild.call(el) : el.firstElementChild);
+  const firstElChild = (el) => (nodeTypeOf(el) === 1 && getFirstElementChild ? getFirstElementChild.call(el) : el.firstElementChild);
   const nextElSibling = (el) => (getNextElementSibling ? getNextElementSibling.call(el) : el.nextElementSibling);
   const openShadowOf = (el) => (getShadowRoot ? getShadowRoot.call(el) : el.shadowRoot);
   const getAttr = (el, attr) => rawGetAttribute.call(el, attr);
@@ -284,10 +286,10 @@ const PAGE_READ = `function (options, selectors, base64, enterFrames, textPatter
       full = root.value;
     } else {
       for (let child = firstChildOf(root); child !== null; child = nextSiblingOf(child)) {
-        if (child.nodeType === 3) full += child.nodeValue || '';
-        else if (child.nodeType === 1) full += domTextOf(child);
+        if (nodeTypeOf(child) === 3) full += child.nodeValue || '';
+        else if (nodeTypeOf(child) === 1) full += domTextOf(child);
       }
-      const open = root.nodeType === 1 ? openShadowOf(root) : null;
+      const open = nodeTypeOf(root) === 1 ? openShadowOf(root) : null;
       if (open) full += domTextOf(open);
     }
     domTexts.set(root, full);
@@ -422,7 +424,10 @@ const PAGE_READ = `function (options, selectors, base64, enterFrames, textPatter
       }
       const ariaLabel = getAttr(element, 'aria-label');
       if (ariaLabel !== null && ariaLabel.trim() !== '') return [ariaLabel];
-      const associated = element.labels;
+      const labelableTag = nodeNameOf(element);
+      const associated = (labelableTag === 'BUTTON' || labelableTag === 'INPUT' || labelableTag === 'METER' || labelableTag === 'OUTPUT' || labelableTag === 'PROGRESS' || labelableTag === 'SELECT' || labelableTag === 'TEXTAREA')
+        ? element.labels
+        : null;
       if (associated && associated.length > 0) {
         const out = [];
         for (const label of associated) out.push(domTextOf(label));

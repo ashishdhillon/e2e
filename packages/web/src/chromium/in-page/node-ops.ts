@@ -1250,11 +1250,9 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
   const rawGetBoundingClientRect = Element.prototype.getBoundingClientRect;
   const rawCheckVisibility = typeof Element.prototype.checkVisibility === 'function' ? Element.prototype.checkVisibility : undefined;
   const rawClosest = Element.prototype.closest;
-  const firstElChild = (node: QueryRoot | Element): Element | null => (node.nodeType === 1 && rawFirstElementChild !== undefined ? rawFirstElementChild.call(node as Element) : node.firstElementChild);
-  const nextElSibling = (el: Element): Element | null => (rawNextElementSibling !== undefined ? rawNextElementSibling.call(el) : el.nextElementSibling);
-  const prevElSibling = (el: Element): Element | null => (rawPreviousElementSibling !== undefined ? rawPreviousElementSibling.call(el) : el.previousElementSibling);
   // Walk to Node.prototype through Element.prototype so pages that delete `window.Node` still resolve the native getter.
   const nodeProto: unknown = Object.getPrototypeOf(Element.prototype);
+  const rawNodeType = nodeProto !== null && typeof nodeProto === 'object' ? Object.getOwnPropertyDescriptor(nodeProto, 'nodeType')?.get : undefined;
   const rawNodeName = nodeProto !== null && typeof nodeProto === 'object' ? Object.getOwnPropertyDescriptor(nodeProto, 'nodeName')?.get : undefined;
   const rawParentNode = nodeProto !== null && typeof nodeProto === 'object' ? Object.getOwnPropertyDescriptor(nodeProto, 'parentNode')?.get : undefined;
   const rawParentElement = nodeProto !== null && typeof nodeProto === 'object' ? Object.getOwnPropertyDescriptor(nodeProto, 'parentElement')?.get : undefined;
@@ -1267,6 +1265,10 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
     ? (Object.getOwnPropertyDescriptor(nodeProto, 'getRootNode')?.value as ((this: Node) => Node) | undefined)
     : undefined;
   const rawMatches = Element.prototype.matches;
+  const nodeTypeOf = (node: Node): number => (rawNodeType !== undefined ? (rawNodeType.call(node) as number) : node.nodeType);
+  const firstElChild = (node: QueryRoot | Element): Element | null => (nodeTypeOf(node) === 1 && rawFirstElementChild !== undefined ? rawFirstElementChild.call(node as Element) : node.firstElementChild);
+  const nextElSibling = (el: Element): Element | null => (rawNextElementSibling !== undefined ? rawNextElementSibling.call(el) : el.nextElementSibling);
+  const prevElSibling = (el: Element): Element | null => (rawPreviousElementSibling !== undefined ? rawPreviousElementSibling.call(el) : el.previousElementSibling);
   const tagOf = (el: Element): string => (rawTagName !== undefined ? rawTagName.call(el) : el.tagName);
   const nodeNameOf = (node: Node): string => (rawNodeName !== undefined ? rawNodeName.call(node) : node.nodeName);
   const parentNodeOf = (node: Node): ParentNode | null => (rawParentNode !== undefined ? rawParentNode.call(node) : node.parentNode);
@@ -1274,7 +1276,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
   const firstChildOf = (node: Node): ChildNode | null => (rawFirstChild !== undefined ? rawFirstChild.call(node) : node.firstChild);
   const nextSiblingOf = (node: Node): ChildNode | null => (rawNextSibling !== undefined ? rawNextSibling.call(node) : node.nextSibling);
   const rawChildNodesOf = (node: Node): NodeListOf<ChildNode> => (rawChildNodes !== undefined ? rawChildNodes.call(node) : node.childNodes);
-  const ownerDocOf = (node: Node): Document => (node.nodeType === 9 ? (node as Document) : ((rawOwnerDocument !== undefined ? (rawOwnerDocument.call(node) as Document | null) : node.ownerDocument) ?? document));
+  const ownerDocOf = (node: Node): Document => (nodeTypeOf(node) === 9 ? (node as Document) : ((rawOwnerDocument !== undefined ? (rawOwnerDocument.call(node) as Document | null) : node.ownerDocument) ?? document));
   const textContentOf = (node: Node): string => (rawTextContent !== undefined ? (rawTextContent.call(node) as string | null) : node.textContent) ?? '';
   const getAttr = (el: Element, attr: string): string | null => rawGetAttribute.call(el, attr);
   const hasAttr = (el: Element, attr: string): boolean => rawHasAttribute.call(el, attr);
@@ -1303,7 +1305,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       walkTree(parent);
       for (const shadow of shadows) visit(shadow);
     };
-    if (scope.nodeType === 1) {
+    if (nodeTypeOf(scope) === 1) {
       const shadow = shadowOf(scope as Element);
       visit(scope);
       if (shadow !== null) visit(shadow);
@@ -1411,7 +1413,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
         if (shadow !== null) visitDoc(shadow);
       }
     };
-    if (scope.nodeType === 1) {
+    if (nodeTypeOf(scope) === 1) {
       visitDoc(scope);
       const shadow = shadowOf(scope as Element);
       if (shadow !== null) visitDoc(shadow);
@@ -1538,15 +1540,15 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
   const parentOf = (element: Element): Element | null => {
     const parent = parentNodeOf(element);
     if (parent === null) return null;
-    if (parent.nodeType === 1) return parent as Element;
-    return parent.nodeType === 11 ? ((parent as Partial<ShadowRoot>).host ?? null) : null;
+    if (nodeTypeOf(parent) === 1) return parent as Element;
+    return nodeTypeOf(parent) === 11 ? ((parent as Partial<ShadowRoot>).host ?? null) : null;
   };
   const isVisible = (element: Element): boolean => {
     const style = getComputedStyle(element);
     if (style.display === 'contents') {
       for (const child of rawChildNodesOf(element)) {
-        if (child.nodeType === 1 && isVisible(child as Element)) return true;
-        if (child.nodeType !== 3 || style.visibility !== 'visible') continue;
+        if (nodeTypeOf(child) === 1 && isVisible(child as Element)) return true;
+        if (nodeTypeOf(child) !== 3 || style.visibility !== 'visible') continue;
         const range = ownerDocOf(element).createRange();
         range.selectNode(child);
         const box = range.getBoundingClientRect();
@@ -1569,7 +1571,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
     const cached = textCache.get(root);
     if (cached !== undefined) return cached;
     let full = '';
-    if (root.nodeType === 1) {
+    if (nodeTypeOf(root) === 1) {
       const el = root as Element;
       if (skipForText(el)) {
         textCache.set(root, full);
@@ -1582,10 +1584,10 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       }
     }
     for (let child = firstChildOf(root); child !== null; child = nextSiblingOf(child)) {
-      if (child.nodeType === 3) full += child.nodeValue ?? '';
-      else if (child.nodeType === 1) full += textOf(child);
+      if (nodeTypeOf(child) === 3) full += child.nodeValue ?? '';
+      else if (nodeTypeOf(child) === 1) full += textOf(child);
     }
-    const rootShadow = root.nodeType === 1 ? shadowOf(root as Element) : null;
+    const rootShadow = nodeTypeOf(root) === 1 ? shadowOf(root as Element) : null;
     if (rootShadow !== null) full += textOf(rootShadow);
     textCache.set(root, full);
     return full;
@@ -1606,7 +1608,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
     return out;
   };
   const immediateTextsOf = (node: Element | ShadowRoot): string[] => {
-    if (node.nodeType === 1) {
+    if (nodeTypeOf(node) === 1) {
       const el = node as Element;
       if (skipForText(el)) return [];
       if (el instanceof HTMLInputElement && (el.type === 'submit' || el.type === 'button' || el.type === 'reset')) {
@@ -1623,13 +1625,13 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
     };
     const walkImmediate = (parent: Node): void => {
       for (let child = firstChildOf(parent); child !== null; child = nextSiblingOf(child)) {
-        if (child.nodeType === 3) current += child.nodeValue ?? '';
-        else if (child.nodeType === 1) flush();
+        if (nodeTypeOf(child) === 3) current += child.nodeValue ?? '';
+        else if (nodeTypeOf(child) === 1) flush();
       }
       flush();
     };
     walkImmediate(node);
-    const nodeShadow = node.nodeType === 1 ? shadowOf(node as Element) : null;
+    const nodeShadow = nodeTypeOf(node) === 1 ? shadowOf(node as Element) : null;
     if (nodeShadow !== null) walkImmediate(nodeShadow);
     return runs;
   };
@@ -1644,7 +1646,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       const flags = (flagsRaw.startsWith('"') && flagsRaw.endsWith('"')) || (flagsRaw.startsWith("'") && flagsRaw.endsWith("'")) ? unquote(flagsRaw) : flagsRaw;
       const re = new RegExp(pat, flags);
       return (node) => {
-        if (node.nodeType === 1 && skipForText(node as Element)) return false;
+        if (nodeTypeOf(node) === 1 && skipForText(node as Element)) return false;
         re.lastIndex = 0;
         return re.test(textOf(node));
       };
@@ -1653,7 +1655,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       const last = trimmed.lastIndexOf('/');
       const re = new RegExp(trimmed.slice(1, last), trimmed.slice(last + 1));
       return (node) => {
-        if (node.nodeType === 1 && skipForText(node as Element)) return false;
+        if (nodeTypeOf(node) === 1 && skipForText(node as Element)) return false;
         re.lastIndex = 0;
         return re.test(textOf(node));
       };
@@ -1664,14 +1666,14 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
     if (exact) {
       const needle = normalizeText(value);
       return (node) => {
-        if (node.nodeType === 1 && skipForText(node as Element)) return false;
+        if (nodeTypeOf(node) === 1 && skipForText(node as Element)) return false;
         const immediate = immediateTextsOf(node);
         if (needle === '' && immediate.length === 0) return true;
         return immediate.some((run) => normalizeText(run) === needle);
       };
     }
     const needle = normalizeText(value).toLowerCase();
-    return (node) => !(node.nodeType === 1 && skipForText(node as Element)) && normalizeText(textOf(node)).toLowerCase().includes(needle);
+    return (node) => !(nodeTypeOf(node) === 1 && skipForText(node as Element)) && normalizeText(textOf(node)).toLowerCase().includes(needle);
   };
   /** Whether an immediate light child or open shadow root matches `test`, matching Playwright's text selector suppression. */
   const hasMatchingChild = (el: Element, test: (node: Element | ShadowRoot) => boolean): boolean => {
@@ -2090,11 +2092,11 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       return { compounds, combinators: raw.combinators, scoped: hasOuterScope(compounds), leadingSibling, terminalLight };
     });
     const scoped = items.some((item) => item.scoped);
-    const isElementScope = scope.nodeType === 1;
+    const isElementScope = nodeTypeOf(scope) === 1;
     const scopeRootNode = isElementScope ? rootNodeOf(scope as Element) : scope;
     const from = isElementScope ? (scope as Element) : ((scope as Partial<Document>).documentElement ?? null);
     // Playwright climbs from `:scope` through a shadow root's host, which a closed root does not give back: nothing matches there.
-    if (scoped && from !== null && rootNodeOf(from).nodeType === 11 && (rootNodeOf(from) as ShadowRoot).mode === 'closed') return [];
+    if (scoped && from !== null && nodeTypeOf(rootNodeOf(from)) === 11 && (rootNodeOf(from) as ShadowRoot).mode === 'closed') return [];
     const limit = isElementScope ? (scope as Element) : null;
     // Only multi-selector lists or standalone `:is()`/`:where()` (no native terminal selector) use composed document order, matching Playwright.
     const useDocOrder = !light && (items.length > 1 || items.some((item) => {
@@ -2151,7 +2153,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
     const exact = trimmed.length >= 2 && ((trimmed.startsWith('"') && trimmed.endsWith('"')) || (trimmed.startsWith("'") && trimmed.endsWith("'")));
     const test = makeTextTest(body, 'engine');
     const candidates: Element[] = [];
-    if (scope.nodeType === 1) candidates.push(scope as Element);
+    if (nodeTypeOf(scope) === 1) candidates.push(scope as Element);
     for (const el of light ? shallow(scope) : deep(scope)) candidates.push(el);
     return candidates.filter((element) => test(element) && (exact || !hasMatchingChild(element, test)));
   };
@@ -2588,8 +2590,8 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       const style = getComputedStyle(el);
       if (style.display === 'contents') {
         for (let child = firstChildOf(el); child !== null; child = nextSiblingOf(child)) {
-          if (child.nodeType === 1 && !isAriaHidden(child as Element)) return false;
-          if (child.nodeType === 3 && style.visibility === 'visible') {
+          if (nodeTypeOf(child) === 1 && !isAriaHidden(child as Element)) return false;
+          if (nodeTypeOf(child) === 3 && style.visibility === 'visible') {
             const range = ownerDocOf(el).createRange();
             range.selectNode(child);
             const box = range.getBoundingClientRect();
@@ -2688,8 +2690,8 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
           const shadowChildren = Array.from(rawChildNodesOf(nodeShadow));
           if (!hiddenAllowed) return shadowChildren;
           const unassignedLight = Array.from(rawChildNodesOf(node)).filter((child) => {
-            if (child.nodeType === 1) return (child as Element).assignedSlot === null;
-            if (child.nodeType === 3) return (child as Text).assignedSlot === null;
+            if (nodeTypeOf(child) === 1) return (child as Element).assignedSlot === null;
+            if (nodeTypeOf(child) === 3) return (child as Text).assignedSlot === null;
             return false;
           });
           return [...unassignedLight, ...shadowChildren];
@@ -2718,13 +2720,13 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
             if (named !== '') childLabel = named;
           }
           if (childLabel === null) {
-            const childAriaLabel = childEl.getAttribute('aria-label');
+            const childAriaLabel = getAttr(childEl, 'aria-label');
             if (childAriaLabel !== null && childAriaLabel.trim() !== '') childLabel = childAriaLabel;
           }
           if (childLabel === null) {
             const namingTag = childTag === 'fieldset' ? 'legend' : childTag === 'figure' ? 'figcaption' : childTag === 'table' ? 'caption' : null;
             if (namingTag !== null) {
-              for (let c = childEl.firstElementChild; c !== null; c = c.nextElementSibling) {
+              for (let c = firstElChild(childEl); c !== null; c = nextElSibling(c)) {
                 if (tagOf(c).toLowerCase() === namingTag) {
                   const caption = normalizeText(rawAccTextOf(c, visited, inReference, hiddenAllowed || isAriaHidden(c), false, false));
                   if (caption !== '') childLabel = caption;
@@ -2734,12 +2736,18 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
             }
           }
           if (childLabel === null && !(childTag === 'table' && addsContentToName(childRole))) {
-            const svgTitle = childRole === 'img' && childTag === 'svg'
-              ? Array.from(childEl.children).find((c) => tagOf(c).toLowerCase() === 'title')?.textContent ?? null
-              : null;
+            let svgTitle: string | null = null;
+            if (childRole === 'img' && childTag === 'svg') {
+              for (let c = firstElChild(childEl); c !== null; c = nextElSibling(c)) {
+                if (tagOf(c).toLowerCase() === 'title') {
+                  svgTitle = textContentOf(c);
+                  break;
+                }
+              }
+            }
             const candidates = childRole === 'img'
-              ? [childEl.getAttribute('alt'), svgTitle, childEl.getAttribute('title')]
-              : [childEl.getAttribute('title')];
+              ? [getAttr(childEl, 'alt'), svgTitle, getAttr(childEl, 'title')]
+              : [getAttr(childEl, 'title')];
             for (const candidate of candidates) {
               if (candidate !== null && candidate.trim() !== '') {
                 childLabel = candidate;
@@ -2765,10 +2773,10 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
         if (!inline) parts.push(' ');
       };
       for (const child of childNodesOf(el)) {
-        if (child.nodeType === 3) {
+        if (nodeTypeOf(child) === 3) {
           const v = child.nodeValue ?? '';
           if (v !== '') parts.push(v);
-        } else if (child.nodeType === 1) {
+        } else if (nodeTypeOf(child) === 1) {
           const childEl = child as Element;
           const childStyle = getComputedStyle(childEl);
           if (!hiddenAllowed) {
@@ -2823,7 +2831,14 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
         const btnTitle = getAttr(el, 'title');
         if (btnTitle !== null && btnTitle.trim() !== '') return normalizeText(btnTitle);
       }
-      const labels = (el as Element & { labels?: NodeListOf<HTMLLabelElement> | null }).labels;
+      const isLabelable = el instanceof HTMLButtonElement
+        || el instanceof HTMLInputElement
+        || el instanceof HTMLMeterElement
+        || el instanceof HTMLOutputElement
+        || el instanceof HTMLProgressElement
+        || el instanceof HTMLSelectElement
+        || el instanceof HTMLTextAreaElement;
+      const labels = isLabelable ? el.labels : null;
       if (labels && labels.length > 0) {
         const joined = Array.from(labels).map((label) => normalizeText(rawAccTextOf(label, new Set([el]), false, includeHidden || isAriaHidden(label), false))).filter(Boolean).join(' ');
         if (joined !== '') return joined;
@@ -3122,7 +3137,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
     const visible = /^visible=(true|false)$/.exec(part);
     if (visible !== null && index > 0) {
       const wanted = visible[1] === 'true';
-      scopes = scopes.filter((scope) => scope.nodeType === 1 && isVisible(scope as Element) === wanted);
+      scopes = scopes.filter((scope) => nodeTypeOf(scope) === 1 && isVisible(scope as Element) === wanted);
       continue;
     }
     const found = new Set<Element>();
@@ -3144,7 +3159,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
     }
     scopes = [...found];
   }
-  return scopes.filter((scope): scope is Element => scope.nodeType === 1);
+  return scopes.filter((scope): scope is Element => nodeTypeOf(scope) === 1);
 }
 
 /** Evaluates an XPath expression from `root` without piercing shadow roots, matching Playwright's XPath engine. */
