@@ -9,9 +9,9 @@ import { existsSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import type { Protocol } from 'devtools-protocol';
 import { Deadline, EngineError, OperationQueue, raceAbort, TestError, type EngineCall, type EngineEvent, type LogLocation } from '@e2e-dev/core/engine';
-import { holdNewWindows, startWindow } from './devtools.ts';
+import { emulateTouch, followOtherRenderers, holdNewWindows, startWindow, touchEmulationError } from './devtools.ts';
 import { answerWithin, Budget } from './budget.ts';
-import type { Connection, Session } from './cdp/connection.ts';
+import type { Connection } from './cdp/connection.ts';
 import { HeldInput } from './cdp/input.ts';
 import { consoleText, exceptionEvent, levelOf, locationOf } from './console-text.ts';
 import type { DialogRouter } from './dialogs.ts';
@@ -134,6 +134,9 @@ interface RunningApp {
   readonly pages: Map<string, PageTarget>;
   /** Only the launch waiting for its first parsed document listens. */
   wakeLaunch?: () => void;
+  /** Rejects during launch if a live window or frame fails required setup such as touchscreen emulation. */
+  readonly setupFailure: Promise<never>;
+  readonly failSetup: (error: Error) => void;
   readonly held: HeldInput;
 }
 
@@ -256,14 +259,14 @@ export class AppProcess {
     try {
       // Any window counts, not the first one opened: a splash screen may close, or never finish loading, before the app's real window is there.
       const open = (): PageTarget[] => this.windows.open().map((window) => window.page);
-      const window = (): Promise<PageTarget> => raceAbort(() => Promise.race([loaded(app, open, deadline, operation.signal), quitEarly]), operation.signal, 'waiting for the first window to load');
+      const window = (): Promise<PageTarget> => raceAbort(() => Promise.race([loaded(app, open, deadline, operation.signal), quitEarly, app.setupFailure]), operation.signal, 'waiting for the first window to load');
       let first = await window();
       opened = true;
       // Still inside the launch: an app that quits here, or a caller that stopped waiting, fails it. A window that loaded
       // as the wait for one ran out still gets the operation's time to connect its main process and place its downloads:
       // with none left, an app with an inspector would be taken for one with none, and save downloads where it likes.
       const left = (): number => Math.max(1, budget.waits.remaining());
-      const reported = await raceAbort(() => Promise.race([this.setUp(app, setup, left), quitEarly]), operation.signal, 'setting up the app');
+      const reported = await raceAbort(() => Promise.race([this.setUp(app, setup, left), quitEarly, app.setupFailure]), operation.signal, 'setting up the app');
       // A splash screen can close while the app is set up: the launch ends on a window that is there.
       while (first.isClosed()) first = await window();
       const { appPath } = setup.app;
@@ -321,7 +324,17 @@ export class AppProcess {
    */
   private start(setup: LaunchSetup): { readonly app: RunningApp; readonly launched: () => void } {
     const { appPath, launchArguments } = setup.app;
-    const args = [`--user-data-dir=${setup.userDataDir}`, ...(appPath === undefined ? [] : [path.resolve(setup.projectRoot, appPath)]), ...(launchArguments ?? []), ...(setup.extra?.args ?? [])];
+    const args = [
+      `--user-data-dir=${setup.userDataDir}`,
+      // The app makes its first window in its ready handler, maybe before the browser reads the engine's first command:
+      // that window may not be held, and its first document can start before it emulates a touchscreen. Every renderer
+      // reads this switch as it starts, so every document has touch events from its first script. The switch alone
+      // leaves `navigator.maxTouchPoints` at 0 and the pointer media queries on a mouse, which only emulation changes.
+      ...(this.options.touchscreen ? ['--touch-events=enabled'] : []),
+      ...(appPath === undefined ? [] : [path.resolve(setup.projectRoot, appPath)]),
+      ...(launchArguments ?? []),
+      ...(setup.extra?.args ?? []),
+    ];
     const process = new ElectronProcess({ executable: setup.executable, args, cwd: path.resolve(setup.projectRoot, setup.extra?.cwd ?? this.options.cwd ?? '.'), env: launchEnv(setup.env, [this.options.env, setup.extra?.env ?? {}]) });
     let withoutMain: () => void = () => undefined;
     const none = new Promise<undefined>((resolve) => {
@@ -337,7 +350,12 @@ export class AppProcess {
     // Node keeps a finished process alive for its inspector's client: let go, or the app never exits.
     process.onWaitingForInspector(() => void connected.then((client) => client?.close()));
     void process.exited.then(() => connected.then((client) => client?.close()));
-    const app: RunningApp = { process, main, withoutMain, pages: new Map(), held: new HeldInput() };
+    let failSetup: (error: Error) => void = () => undefined;
+    const setupFailure = new Promise<never>((_, reject) => {
+      failSetup = reject;
+    });
+    setupFailure.catch(() => undefined);
+    const app: RunningApp = { process, main, withoutMain, pages: new Map(), setupFailure, failSetup, held: new HeldInput() };
     const watched = this.watch(app, setup.events);
     return { app, launched: watched.launched };
   }
@@ -417,13 +435,13 @@ export class AppProcess {
         session.send('Runtime.runIfWaitingForDebugger').catch(() => undefined);
         return;
       }
-      const page = new PageTarget(info.targetId, session, info.url, info.openerId === undefined ? undefined : app.pages.get(info.openerId), app.held);
+      const page = new PageTarget(info.targetId, session, info.url, info.openerId === undefined ? undefined : app.pages.get(info.openerId), app.held, this.options.touchscreen);
       app.pages.set(info.targetId, page);
       let window: AppWindow | undefined;
       try {
         // A window that has loaded nothing has no renderer and never answers: it becomes a window once it does.
         session.on('Page.domContentEventFired', () => app.wakeLaunch?.());
-        await this.follow(page, report, app.process.browser);
+        await this.follow(page, report, app.process.browser, app.failSetup);
         if (current() && !page.isClosed()) {
           window = this.windows.add(page);
           app.wakeLaunch?.();
@@ -465,7 +483,7 @@ export class AppProcess {
    * answers its dialogs, and keeps its crashed and navigated states.
    * Resolves once the page answers, which a page with a renderer does.
    */
-  private async follow(page: PageTarget, report: AppReport, browser: Connection): Promise<void> {
+  private async follow(page: PageTarget, report: AppReport, browser: Connection, failSetup: (error: Error) => void): Promise<void> {
     const { session } = page;
     const { log } = report;
     let mainFrame: string | undefined;
@@ -527,7 +545,20 @@ export class AppProcess {
       page.navigatedWithinDocument();
       navigatedTo(url);
     });
-    followOtherRenderers(page, session, browser);
+    const { touchscreen } = this.options;
+    const recordTouchFailure = (scope: 'window' | 'frame', cause: unknown): void => {
+      if (closedWindow(cause) || page.isClosed()) return;
+      const error = touchEmulationError(scope, cause);
+      log(page, { type: 'system', level: 'error', text: error.message });
+      page.failTouchEmulation(error);
+      failSetup(error);
+    };
+    followOtherRenderers(page, session, browser, touchscreen, (cause) => recordTouchFailure('frame', cause));
+    // Sent before the window is let go, so the first document of a window the engine held already reads as one on a touchscreen.
+    // A live window or frame that rejects touchscreen emulation records the failure so launch and subsequent steps fail closed.
+    const touch = touchscreen
+      ? emulateTouch(session).catch((cause: unknown) => recordTouchFailure('window', cause))
+      : undefined;
     const enabled = startWindow(session);
     for (const start of [
       session.send('Page.getFrameTree').then(({ frameTree }) => {
@@ -539,7 +570,7 @@ export class AppProcess {
     ]) {
       start.catch(() => undefined);
     }
-    await enabled;
+    await Promise.all([enabled, touch]);
   }
 
   /** The running app's main process, or why a function cannot run there. */
@@ -957,22 +988,3 @@ const INHERITED_ENV: ReadonlySet<string> = new Set([
   // What Windows processes read to find the system and the user's profile.
   'SYSTEMROOT', 'SYSTEMDRIVE', 'WINDIR', 'COMSPEC', 'PATHEXT', 'USERPROFILE', 'USERNAME', 'HOMEDRIVE', 'HOMEPATH', 'APPDATA', 'LOCALAPPDATA', 'PROGRAMDATA', 'PROGRAMFILES', 'PROGRAMFILES(X86)',
 ]);
-
-
-/**
- * Counts the navigations of the page's frames that run in renderers of their
- * own (a frame of another site), which the page's session never reports: each
- * such frame is attached on a session of its own as it appears, and so are
- * the frames of other sites inside it.
- */
-function followOtherRenderers(page: PageTarget, parent: Session, browser: Connection): void {
-  parent.on('Target.attachedToTarget', ({ sessionId, targetInfo }) => {
-    if (targetInfo.type !== 'iframe') return;
-    const frame = browser.session(sessionId);
-    frame.on('Page.frameNavigated', () => page.navigatedInChildFrame());
-    frame.on('Page.navigatedWithinDocument', () => page.navigatedInChildFrame());
-    followOtherRenderers(page, frame, browser);
-    frame.send('Page.enable').catch(() => undefined);
-  });
-  parent.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true, filter: [{ type: 'iframe' }] }).catch(() => undefined);
-}

@@ -9,19 +9,21 @@ const ANSWERS: Readonly<Record<string, object>> = {
   'DOMSnapshot.captureSnapshot': { documents: [{ nodes: {}, layout: { nodeIndex: [] } }], strings: [] },
   'Page.getFrameTree': { frameTree: { frame: { id: 'F' } } },
   'Page.createIsolatedWorld': { executionContextId: 1 },
+  'Page.getLayoutMetrics': { cssContentSize: { width: 400, height: 800 }, cssVisualViewport: { pageX: 0, pageY: 0, zoom: 1 } },
   'Runtime.evaluate': { result: { value: { count: 0, boxes: '', placed: true } } },
   'Page.captureScreenshot': { data: '' },
 };
 
 /** A window whose protocol session answers at once, and runs `onCapture` on its page as the screenshot is taken. */
-function windowWith(onCapture: (page: PageTarget) => void) {
+function windowWith(onCapture: (page: PageTarget) => void, { emulatesTouch = false, methods }: { readonly emulatesTouch?: boolean; readonly methods?: string[] } = {}) {
   const page = new PageTarget('1', answeringSession((method) => {
+    methods?.push(method);
     if (method === 'Page.captureScreenshot') {
       onCapture(page);
     }
 
     return ANSWERS[method] ?? {};
-  }), 'file:///1.html');
+  }), 'file:///1.html', undefined, undefined, emulatesTouch);
 
   return { page, serial: 1 };
 }
@@ -43,5 +45,22 @@ describe('screenshotBytes', () => {
       code: 'POLICY_DENIED',
       message: 'the window loaded another document while the screenshot was taken, so the screenshot is withheld',
     });
+  });
+
+  it('re-applies touch emulation after a full-page screenshot when touchscreen emulation is enabled', async () => {
+    const fullPageMethods: string[] = [];
+    const touchWindow = windowWith(() => undefined, { emulatesTouch: true, methods: fullPageMethods });
+    await screenshotBytes(new DevTools(), touchWindow, () => undefined, { fullPage: true });
+    expect(fullPageMethods.lastIndexOf('Emulation.setTouchEmulationEnabled')).toBeGreaterThan(fullPageMethods.indexOf('Page.captureScreenshot'));
+
+    const viewportMethods: string[] = [];
+    const viewportWindow = windowWith(() => undefined, { emulatesTouch: true, methods: viewportMethods });
+    await screenshotBytes(new DevTools(), viewportWindow, () => undefined);
+    expect(viewportMethods).not.toContain('Emulation.setTouchEmulationEnabled');
+
+    const mouseMethods: string[] = [];
+    const mouseWindow = windowWith(() => undefined, { emulatesTouch: false, methods: mouseMethods });
+    await screenshotBytes(new DevTools(), mouseWindow, () => undefined, { fullPage: true });
+    expect(mouseMethods).not.toContain('Emulation.setTouchEmulationEnabled');
   });
 });

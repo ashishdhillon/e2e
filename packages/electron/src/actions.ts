@@ -2,7 +2,9 @@
  * Actions: one function per kind, each waiting for its node as the kind
  * needs, then sending trusted input through the operation's budget. A node
  * action finds the point to act at and makes the gesture a point action
- * makes there.
+ * makes there. Under `electron({ touchscreen: true })` the taps are a
+ * finger's, while a tap the test asked to click (`pointer: 'mouse'`) and a
+ * secondary tap stay the mouse's.
  */
 
 import { statSync, type Stats } from 'node:fs';
@@ -21,10 +23,10 @@ import {
   type ViewportPoint,
 } from '@e2e-dev/core/engine';
 import { actionablePoint, contentBox, waitReady, whole, type WaitTarget } from './actionability.ts';
-import type { Budget } from './budget.ts';
+import { answerWithin, type Budget } from './budget.ts';
 import { hasKey, type MouseButton } from './cdp/input.ts';
 import type { DevTools } from './devtools.ts';
-import { GONE, lostFocus, notActionable, unsupported } from './errors.ts';
+import { GONE, invalidState, lostFocus, notActionable, unsupported } from './errors.ts';
 import { nextFrame, viewportSize } from './in-page/node-ops.ts';
 import type { AppWindow, Windows } from './windows.ts';
 
@@ -42,6 +44,9 @@ const SWIPE_TO_MS = 300;
 /** The time between two moves of a paced drag: one frame at 60 Hz. */
 const FRAME_MS = 16;
 
+/** Node's longest timer delay; a longer one overflows and fires immediately. */
+const MAX_TIMER_MS = 2 ** 31 - 1;
+
 /** What every action reads beside its window. */
 export interface ActionContext {
   readonly devtools: DevTools;
@@ -49,6 +54,8 @@ export interface ActionContext {
   readonly projectRoot: string;
   /** The window the operation names (`EngineCall.screenId`), which a ref the action carries is bound in. */
   readonly screen: string | undefined;
+  /** Whether taps are a finger's: `electron({ touchscreen: true })`. */
+  readonly touchscreen: boolean;
 }
 
 /** One action on one node: the node it waits on, and the budget its input goes through. */
@@ -58,6 +65,9 @@ interface Step extends WaitTarget {
 }
 
 type ActionOf<K extends LocatorAction['kind']> = Extract<LocatorAction, { readonly kind: K }>;
+
+/** Puts one finger down at a point, runs `held` while it is down with a `going` guard, and lifts it. */
+type Touch = (at: ViewportPoint, held?: (going: () => void) => Promise<void>) => Promise<void>;
 
 interface Size {
   readonly width: number;
@@ -110,11 +120,12 @@ export function performOnNode(context: ActionContext, window: AppWindow, backend
 /** A pointer action at a viewport point of the shown window. */
 export async function performAtPoint(context: ActionContext, window: AppWindow, point: ViewportPoint, action: PointerAction, budget: Budget): Promise<void> {
   const at = whole(point);
+  const touch = context.touchscreen;
   switch (action.kind) {
     case 'tap':
-      return click(budget, window, at, {});
+      return touch && action.pointer !== 'mouse' ? touchTap(budget, window, () => Promise.resolve(at), 1, []) : click(budget, window, at, {});
     case 'doubleTap':
-      return click(budget, window, at, { clickCount: 2 });
+      return touch ? touchTap(budget, window, () => Promise.resolve(at), 2, []) : click(budget, window, at, { clickCount: 2 });
     case 'secondaryTap':
       return click(budget, window, at, { button: 'right' });
     case 'hover':
@@ -141,7 +152,7 @@ export async function typeText(context: ActionContext, window: AppWindow, text: 
   const { keyboard } = window.page;
   if (!(await context.devtools.focusedTakesText(window.page))) throw notActionable('nothing that takes text has keyboard focus; tap the field first');
   if (replace) {
-    await withModifiers(budget, window, ['ControlOrMeta'], () => keyboard.press('A'));
+    await withModifiers(budget, window, ['ControlOrMeta'], () => budget.send(() => keyboard.press('A')));
     await budget.send(() => keyboard.press('Delete'));
   }
   await typeKeys(window, text, 0, budget);
@@ -160,18 +171,19 @@ export async function typeKeys(window: AppWindow, text: string, delayMs: number,
 /** Presses a key in the shown window, wherever focus is. */
 export async function pressKey(window: AppWindow, key: string, budget: Budget): Promise<void> {
   const chord = keyChord(key);
-  await withModifiers(budget, window, chord.modifiers, () => window.page.keyboard.press(chord.key));
+  await withModifiers(budget, window, chord.modifiers, () => budget.send(() => window.page.keyboard.press(chord.key)));
 }
 
 // --- node actions ---
 
 async function tap(step: Step, action: ActionOf<'tap' | 'doubleTap' | 'secondaryTap' | 'multiTap'>): Promise<void> {
-  const point = await actionablePoint(step, true);
-  await click(step.budget, step.window, point, {
-    clickCount: action.kind === 'doubleTap' ? 2 : action.kind === 'multiTap' ? action.count : 1,
-    button: action.kind === 'secondaryTap' ? 'right' : 'left',
-    modifiers: action.modifiers ?? [],
-  });
+  const count = action.kind === 'doubleTap' ? 2 : action.kind === 'multiTap' ? action.count : 1;
+  const modifiers = action.modifiers ?? [];
+  if (step.context.touchscreen && action.kind !== 'secondaryTap' && action.pointer !== 'mouse') {
+    await touchTap(step.budget, step.window, () => actionablePoint(step, true), count, modifiers);
+    return;
+  }
+  await click(step.budget, step.window, await actionablePoint(step, true), { clickCount: count, button: action.kind === 'secondaryTap' ? 'right' : 'left', modifiers });
 }
 
 async function focus(step: Step): Promise<void> {
@@ -326,7 +338,7 @@ async function press(step: Step, action: ActionOf<'press'>): Promise<void> {
   await waitReady(step, 'checkConnected');
   // The key goes to what holds focus after the node is focused, as on the web: a node that cannot take focus (a plain div) leaves it where it was.
   await step.budget.send(() => step.devtools.callOn(step.window.page, step.backendNodeId, 'focus'));
-  await withModifiers(step.budget, step.window, chord.modifiers, () => step.window.page.keyboard.press(chord.key));
+  await withModifiers(step.budget, step.window, chord.modifiers, () => step.budget.send(() => step.window.page.keyboard.press(chord.key)));
 }
 
 async function selectOption(step: Step, action: ActionOf<'selectOption'>): Promise<void> {
@@ -464,7 +476,7 @@ async function swipeNode(step: Step, action: ActionOf<'swipe'>): Promise<void> {
 
 async function click(budget: Budget, window: AppWindow, at: ViewportPoint, options: { readonly clickCount?: number; readonly button?: MouseButton; readonly modifiers?: readonly string[] }): Promise<void> {
   const { clickCount = 1, button = 'left', modifiers = [] } = options;
-  await withModifiers(budget, window, modifiers, () => window.page.mouse.click(at.x, at.y, button, clickCount));
+  await withModifiers(budget, window, modifiers, () => budget.send(() => window.page.mouse.click(at.x, at.y, button, clickCount)));
 }
 
 async function hover(budget: Budget, window: AppWindow, at: ViewportPoint): Promise<void> {
@@ -531,6 +543,104 @@ async function swipe(budget: Budget, window: AppWindow, at: ViewportPoint, box: 
   await sendWheel(budget, window, deltaX, deltaY);
 }
 
+// --- touch taps at a point, for `electron({ touchscreen: true })` ---
+
+/**
+ * Runs one touch gesture with `modifiers` held from before it reads where to
+ * touch until its finger lifts, so a page that changes as a modifier goes
+ * down is read as the touch finds it. The gesture puts its finger down with
+ * `touch`, which counts the finger as down once its touchStart is sent, since
+ * a send that failed may still have reached the window: any failure from then
+ * on, the call's cancellation, and `RELEASE_MARGIN_MS` before its deadline
+ * (or a quarter of the time left when the touch starts if less) cancel the
+ * touch so the app never reads the failed gesture as a tap. Nothing the finger
+ * does after the cancel goes out, and the finger lifts once so a late reply
+ * cannot cancel a later gesture. A window that closed before took no input.
+ * Then it waits for the window's next frame until `RELEASE_MARGIN_MS` before
+ * the operation's end.
+ */
+async function touchGesture(budget: Budget, window: AppWindow, modifiers: readonly string[], gesture: (touch: Touch) => Promise<void>): Promise<void> {
+  const { page } = window;
+  if (page.touchEmulationError !== undefined) throw page.touchEmulationError;
+  if (page.isClosed()) throw invalidState('the window closed before the finger went down');
+  const { signal } = budget.call;
+  const cut = (): EngineError => new EngineError('OPERATION_TIMEOUT', 'the touch was cancelled before it ended: the step timed out', { retryable: false });
+  // Input the window takes: a modifier's keydown, which goes down before the finger, or the finger itself.
+  let touched = false;
+  const touch: Touch = async (at, held) => {
+    if (page.isClosed()) {
+      if (touched) throw new EngineError('ACTION_MAY_HAVE_COMMITTED', 'the window closed after the gesture had sent input, before its next touch', { retryable: false });
+      throw invalidState('the window closed before the finger went down');
+    }
+    let down = false;
+    let stopped = false;
+    let lifting: Promise<void> | undefined;
+    const lift = (cancel: boolean): Promise<void> => {
+      if (lifting === undefined && down) {
+        // A lift the browser refused can leave the touch active, and the next gesture would start inside it.
+        lifting = cancel
+          ? page.touchscreen.cancel()
+          : page.touchscreen.end().catch(async (cause: unknown) => {
+              await page.touchscreen.cancel().catch(() => undefined);
+              throw cause;
+            });
+      }
+      return lifting ?? Promise.resolve();
+    };
+    const stop = (): void => {
+      stopped = true;
+      void lift(true).catch(() => undefined);
+    };
+    // Fails what the finger does next once the touch was cancelled.
+    const going = (): void => {
+      if (stopped) throw cut();
+    };
+    signal.addEventListener('abort', stop, { once: true });
+    // A call with little time left keeps a share of it for the touch, so a tap that takes a moment is not cancelled at once.
+    const left = budget.deadline.remaining();
+    const delay = Math.max(0, left - Math.min(RELEASE_MARGIN_MS, left / 4));
+    const timer = Number.isFinite(delay) && delay <= MAX_TIMER_MS ? setTimeout(stop, delay) : undefined;
+    timer?.unref();
+    try {
+      await budget.send(() => {
+        down = true;
+        touched = true;
+        return page.touchscreen.start(at.x, at.y);
+      });
+      going();
+      await held?.(going);
+      budget.check();
+      going();
+      await lift(false);
+    } catch (cause) {
+      await lift(true).catch(() => undefined);
+      throw cause;
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+      signal.removeEventListener('abort', stop);
+    }
+  };
+  // Unless a modifier goes down, nothing is sent before the point is read, so a node that goes stale meanwhile is still one to retry.
+  await withModifiers(budget, window, modifiers, () => gesture(touch), () => {
+    touched = true;
+  });
+
+  // FIXME: Chromium on Linux can answer the lift of a touch no listener can cancel before the page runs its touchend
+  // handlers, so a step that returned then would let the next read see the page as it was before the lift. The page
+  // handles the input it was sent before its next frame runs. The gesture is done either way, so a window that closed,
+  // left its document, or drew no frame in time, such as one a dialog its handler opened holds, ends the wait and not the
+  // step. The wait ends before the operation does, since the operation fails at its end.
+  await answerWithin(page.evaluate(nextFrame), budget.deadline.remaining() - RELEASE_MARGIN_MS);
+}
+
+/** `count` taps of one finger at the point `point` answers once `modifiers` are held. */
+async function touchTap(budget: Budget, window: AppWindow, point: () => Promise<ViewportPoint>, count: number, modifiers: readonly string[]): Promise<void> {
+  await touchGesture(budget, window, modifiers, async (touch) => {
+    const at = await point();
+    for (let sent = 0; sent < count; sent += 1) await touch(at);
+  });
+}
+
 /**
  * A wheel turn where the pointer is, then a frame. Chromium answers the send
  * once the compositor took the event, and the page gets it with its next
@@ -544,12 +654,14 @@ export async function sendWheel(budget: Budget, window: AppWindow, deltaX: numbe
 }
 
 /**
- * Sends `input` with `modifiers` held. Each press passes the budget's check
+ * Runs `input` with `modifiers` held. Each press passes the budget's check
  * on its own: a modifier the app was slow to take is not followed by the key
- * once the caller stopped waiting. Every modifier that went down comes up,
- * whatever happens.
+ * once the caller stopped waiting. `input` sends through the budget itself,
+ * so a gesture that reads its point first counts as sent only once it sends.
+ * Every modifier that went down comes up, whatever happens. `pressed` is told
+ * as each modifier's keydown goes out.
  */
-export async function withModifiers(budget: Budget, window: AppWindow, modifiers: readonly string[], input: () => Promise<void>): Promise<void> {
+export async function withModifiers(budget: Budget, window: AppWindow, modifiers: readonly string[], input: () => Promise<void>, pressed?: () => void): Promise<void> {
   const { keyboard } = window.page;
   const held: string[] = [];
   const pinned: string[] = [];
@@ -563,10 +675,12 @@ export async function withModifiers(budget: Budget, window: AppWindow, modifiers
       }
       await budget.send(() => {
         held.push(modifier);
+        pressed?.();
         return keyboard.down(modifier, { local: true });
       });
     }
-    await budget.send(input);
+    budget.check();
+    await input();
   } finally {
     for (const modifier of pinned) keyboard.unpinModifier(modifier);
     for (const modifier of held.toReversed()) await keyboard.up(modifier, { local: true });

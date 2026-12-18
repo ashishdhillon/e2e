@@ -1,5 +1,5 @@
 /**
- * Trusted input over `Input.*`: a keyboard and a mouse for one page, sharing
+ * Trusted input over `Input.*`: a keyboard, a mouse, and a touchscreen for one page, sharing
  * what `screen.keyboard.down` and `screen.mouse.down` hold across the
  * app's windows while keeping a gesture's own chords and presses on its page.
  */
@@ -394,5 +394,42 @@ export class Mouse {
       deltaX,
       deltaY,
     });
+  }
+}
+
+/**
+ * The page's touchscreen, one finger, in viewport CSS pixels. Each event
+ * carries the modifiers the keyboard holds, as the mouse's do. A finger that
+ * is down is lifted with `end`, or `cancel` when the gesture fails, so the
+ * app never reads the failed gesture as a tap.
+ */
+export class Touchscreen {
+  constructor(
+    private readonly target: InputTarget,
+    private readonly keyboard: Keyboard,
+  ) {}
+
+  /** Puts the finger down at a point. */
+  async start(x: number, y: number): Promise<void> {
+    await this.send('touchStart', [{ x, y }]);
+  }
+
+  /** Moves the finger that is down to a point. */
+  async move(x: number, y: number): Promise<void> {
+    await this.send('touchMove', [{ x, y }]);
+  }
+
+  /** Lifts the finger. */
+  async end(): Promise<void> {
+    await this.send('touchEnd', []);
+  }
+
+  /** Cancels the touch, as the system does when it takes a gesture over. */
+  async cancel(): Promise<void> {
+    await this.send('touchCancel', []);
+  }
+
+  private async send(type: 'touchStart' | 'touchMove' | 'touchEnd' | 'touchCancel', touchPoints: { readonly x: number; readonly y: number }[]): Promise<void> {
+    await this.target.session.send('Input.dispatchTouchEvent', { type, touchPoints, modifiers: modifiersMask(this.keyboard.modifiers()) });
   }
 }

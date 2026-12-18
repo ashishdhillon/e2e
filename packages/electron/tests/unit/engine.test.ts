@@ -154,8 +154,16 @@ describe('electron()', () => {
 
 describe('resolveOptions', () => {
   it('applies the defaults', () => {
-    expect(resolveOptions(undefined)).toEqual({ env: {}, testIdAttribute: 'data-testid', settleMs: 100 });
+    expect(resolveOptions(undefined)).toEqual({ env: {}, testIdAttribute: 'data-testid', settleMs: 100, touchscreen: false });
     expect(resolveOptions({ settle: false }).settleMs).toBe(0);
+  });
+
+  it('takes touchscreen as true or false, and refuses any other value at config load', () => {
+    expect(resolveOptions({ touchscreen: true }).touchscreen).toBe(true);
+    expect(resolveOptions({ touchscreen: false }).touchscreen).toBe(false);
+    expect(resolveOptions({ touchscreen: undefined }).touchscreen).toBe(false);
+    expect(() => resolveOptions({ touchscreen: 'yes' } as never)).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG', message: expect.stringMatching(/electron\(\{ touchscreen \}\) must be true or false/) }));
+    expect(() => electron({ touchscreen: 1 } as never)).toThrow(/touchscreen/);
   });
 
   it('refuses unknown keys and values of the wrong shape at config load', () => {

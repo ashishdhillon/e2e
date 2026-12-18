@@ -7,6 +7,13 @@ import { electron, test, type ElectronContextMembers, type ElectronScreen } from
 // `string` one would widen every target's `platform` to `string`.
 void (electron().platform satisfies 'electron' | undefined);
 
+// `touchscreen` accepts boolean or undefined, matching the rest of `ElectronOptions`.
+void electron({ touchscreen: true });
+void electron({ touchscreen: false });
+void electron({ touchscreen: undefined });
+// @ts-expect-error touchscreen must be a boolean
+void electron({ touchscreen: 'yes' });
+
 test('a window the app opens on its own is a screen, waited for by title or URL', async ({ context }) => {
   const updates = await context.waitForScreen({ title: 'Updates', url: /updates\.html$/ });
   void (updates satisfies ElectronScreen);

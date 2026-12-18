@@ -4,9 +4,10 @@
  * isolated world, and the DOM snapshot.
  */
 
+import { EngineError } from '@e2e-dev/core/engine';
 import { decodeJsonTransfer, encodeJsonTransfer, READER_INIT_SCRIPTS, readSemanticsFunction, REGISTRY_KEY, type JsonTransfer, type RawObservedNode, type SemanticMode } from '@e2e-dev/dom';
-import type { Session } from './cdp/connection.ts';
-import { stale } from './errors.ts';
+import type { Connection, Session } from './cdp/connection.ts';
+import { closedWindow, stale } from './errors.ts';
 import { activeUnder, nodeOp, queryAll, type NodeOps } from './in-page/node-ops.ts';
 import { thrown, WORLD_NAME, type PageTarget } from './page.ts';
 import { DomSnapshot } from './snapshot.ts';
@@ -100,6 +101,53 @@ export function startWindow(session: Session): Promise<void> {
   for (const source of READER_INIT_SCRIPTS) session.send('Page.addScriptToEvaluateOnNewDocument', { source, runImmediately: true }).catch(() => undefined);
   session.send('Runtime.runIfWaitingForDebugger').catch(() => undefined);
   return enabled;
+}
+
+/**
+ * Makes a page or frame read as one on a touchscreen (`navigator.maxTouchPoints`,
+ * touch event handlers). Mouse input stays mouse input: no touch is made from
+ * a click.
+ */
+export async function emulateTouch(session: Session): Promise<void> {
+  await session.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 });
+}
+
+/** Failure surfaced when a live window or cross-origin frame rejects touchscreen emulation. */
+export function touchEmulationError(scope: 'window' | 'frame', cause: unknown): EngineError {
+  const target = scope === 'window' ? 'this window' : 'a cross-origin frame';
+  const detail = cause instanceof Error ? cause.message : String(cause);
+  return new EngineError('ENGINE_FAILURE', `touchscreen emulation failed on ${target}: ${detail}`, { retryable: false, cause });
+}
+
+/**
+ * Counts the navigations of the page's frames that run in renderers of their
+ * own (a frame of another site), which the page's session never reports: each
+ * such frame is attached on a session of its own as it appears, and so are
+ * the frames of other sites inside it. With `touchscreen`, each new frame is
+ * held before its first document runs a script until it emulates a
+ * touchscreen, as its page does, and let go even when that fails. A failure
+ * other than the frame going away, to emulate or to follow the frames inside
+ * it, goes to `touchFailed`.
+ */
+export function followOtherRenderers(page: PageTarget, parent: Session, browser: Connection, touchscreen: boolean, touchFailed: (cause: unknown) => void): void {
+  parent.on('Target.attachedToTarget', ({ sessionId, targetInfo }) => {
+    if (targetInfo.type !== 'iframe') return;
+    const frame = browser.session(sessionId);
+    frame.on('Page.frameNavigated', () => page.navigatedInChildFrame());
+    frame.on('Page.navigatedWithinDocument', () => page.navigatedInChildFrame());
+    followOtherRenderers(page, frame, browser, touchscreen, touchFailed);
+    frame.send('Page.enable').catch(() => undefined);
+    if (touchscreen) {
+      emulateTouch(frame)
+        .catch((cause: unknown) => {
+          if (!closedWindow(cause)) touchFailed(cause);
+        })
+        .finally(() => frame.send('Runtime.runIfWaitingForDebugger').catch(() => undefined));
+    }
+  });
+  parent.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: touchscreen, flatten: true, filter: [{ type: 'iframe' }] }).catch((cause: unknown) => {
+    if (touchscreen && !closedWindow(cause)) touchFailed(cause);
+  });
 }
 
 let objectGroups = 0;

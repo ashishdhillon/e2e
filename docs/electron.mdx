@@ -244,6 +244,10 @@ await screen.mouse.move(0, 0);
   press, on macOS: see [Use the menu bar](#use-the-menu-bar).
 - `type` never takes a secret. Fill one with `locator.fill()`.
 
+To test touch handlers, enable
+[`electron({ touchscreen: true })`](/reference/electron#touchscreen). See the
+reference for which actions send touch input and which stay on the mouse.
+
 ## Use the menu bar
 
 On macOS, `app.menu` reads and clicks the app's menu bar with the menus

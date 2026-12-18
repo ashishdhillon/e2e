@@ -63,6 +63,7 @@ electron({ executablePath: 'dist/mac/MyApp.app/Contents/MacOS/MyApp', env: { APP
 | [`cwd`](#cwd) | `string` | the project root |
 | [`testIdAttribute`](#testidattribute) | `string` | `'data-testid'` |
 | [`settle`](#settle) | `number \| false` | `100` |
+| [`touchscreen`](#touchscreen) | `boolean` | `false` |
 
 Every optional value also accepts `undefined`, so an unset `process.env`
 value needs no conditional spread. Parse a set one for `settle` first: a
@@ -76,6 +77,7 @@ string there is `INVALID_CONFIG`.
 | `INVALID_CONFIG` | `cwd` is not a non-empty string, or, when the worker starts, names a path that is not a directory. |
 | `INVALID_CONFIG` | `testIdAttribute` is not an attribute name such as `data-testid`. |
 | `INVALID_CONFIG` | `settle` is not a non-negative whole number of milliseconds or `false`. |
+| `INVALID_CONFIG` | `touchscreen` is not `true` or `false`. |
 
 #### `executablePath`
 
@@ -161,6 +163,42 @@ electron({ settle: 250 }); // default: 100
 How long the engine waits, in milliseconds, after an action the agent took
 before the agent observes again. `false` skips the wait. A test's own steps
 never wait: `expect` polls their outcome.
+
+#### `touchscreen`
+
+```ts
+readonly touchscreen?: boolean | undefined;
+```
+
+```ts
+electron({ touchscreen: true }); // default: false
+```
+
+Emulates a touchscreen in every window and every frame the app opens, so you
+can test touch handlers. Every document has touch events from its first script,
+including the first window, so `'ontouchstart' in window` is `true`. On
+Electron 45 and newer, `navigator.maxTouchPoints` reads `1`. A script that runs
+before the engine attaches can read `0` in any window already open, such as the
+app's first window or any other window it opens at startup. Once the engine
+attaches, those windows read `1`, and every window the app opens after that
+reads `1` from its first script. Older Electron releases read `0`.
+
+- `tap()`, `doubleTap()`, `tap({ count })`, `tap({ position })`,
+  `screen.tapAt()`, `screen.doubleTapAt()`, and agent taps send touch input.
+- `click()`, `dblclick()`, `hover()`, `secondaryTap()`,
+  [`screen.mouse`](#mouse), and the other pointer actions, such as `check()`,
+  `longPress()`, `dragTo()`, and `swipe()`, stay mouse input, so one test can
+  use both.
+- Pages match `(pointer: coarse)` and `(hover: none)`. A menu shown only under
+  `@media (hover: hover)` stays hidden, even though `hover()` still moves the
+  mouse.
+- Touch events include any modifier keys held with `screen.keyboard.down()`,
+  plus a tap's own `modifiers`. Keys you hold with `screen.keyboard.down()`
+  stay down after the tap.
+
+| Throws | When |
+| --- | --- |
+| `ACTION_FAILED` | A touch tap cut short by the action's `timeout`, which cancels the active touch before failing, or a touch interrupted by the app quitting or a dropped connection, which isn't repeated. |
 
 #### The app under test
 

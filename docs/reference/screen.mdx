@@ -622,6 +622,9 @@ await screen.tapAt({ x: '50%', y: '50%' });
   the layout. For a point inside a node, `tap({ position })` reads the node's
   box for you.
 
+With [touchscreen emulation](#tap) on in the Electron engine, this sends a
+touch tap.
+
 | Throws | When |
 | --- | --- |
 | `INVALID_ARGUMENT` | A negative or non-finite coordinate, or a string that is not a percentage from `'0%'` through `'100%'`. |
@@ -1072,7 +1075,10 @@ await row.click({ modifiers: ['Shift'] });
 await screen.getByText('Shipping address').tap({ count: 3 });
 ```
 
-`click` is an alias of `tap`. The options are [`TapOptions`](#types):
+With touchscreen emulation on in Electron via
+[`electron({ touchscreen: true })`](/reference/electron#touchscreen), `tap`
+sends touch input and `click` sends a mouse click. Otherwise `click` is an
+alias of `tap`. The options are [`TapOptions`](#types):
 
 - `count`: how many taps in a row, a positive safe integer, default 1. In a
   browser the clicks arrive as one multi-click, so a triple click selects a
