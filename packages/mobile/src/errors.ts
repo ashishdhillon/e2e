@@ -143,6 +143,8 @@ export const ORIGIN_UNKNOWN_BOUNDS =
  *   occlusion scan found over the target (`coveredBy` names it), or the soft
  *   keyboard over the target's touch point. The test has to move the cover
  *   or the target first, and agent-device's hint says how.
+ * - `target_not_hittable`, `target_receiver_unconfirmed`: the iOS hit test
+ *   ruled out the target or could not verify what would receive the tap.
  * - `window-origin-unknown` (0.21.37): the capture the ref came from could not
  *   place its window on the screen, so its bounds may be offset from screen
  *   coordinates by the window's position (a placed iPad window). agent-device's
@@ -152,6 +154,8 @@ export const ORIGIN_UNKNOWN_BOUNDS =
  */
 const NOT_ACTIONABLE_REASONS: ReadonlyMap<string, string | undefined> = new Map([
   ['target_covered', undefined],
+  ['target_not_hittable', undefined],
+  ['target_receiver_unconfirmed', undefined],
   ['tap_keyboard_occludes_target', undefined],
   [
     'window-origin-unknown',

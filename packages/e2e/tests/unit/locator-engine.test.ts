@@ -394,6 +394,17 @@ describe('LocatorEngine perform contract', () => {
     ]);
   });
 
+  it('reports why a positioned tap is blocked after scrolling without sending the tap', async () => {
+    const hidden = { ...NODE, states: { hidden: true }, hiddenReason: 'Dismiss the keyboard first.' };
+    const { engine, performed } = makeEngine({ nodes: [() => hidden, () => hidden] });
+    await expect(engine.performWithin(EXPRESSION, { x: 1, y: 2 }, { kind: 'tap' })).rejects.toMatchObject({
+      code: 'ACTION_FAILED',
+      cause: { code: 'NOT_ACTIONABLE', retryable: false },
+      message: expect.stringContaining('Dismiss the keyboard first.'),
+    });
+    expect(performed).toEqual([{ kind: 'scrollIntoView' }]);
+  });
+
   it('polls a positioned tap until its node is visible with a box', async () => {
     const boxed: SemanticNode = { ...NODE, rect: { x: 10, y: 20, width: 100, height: 40 } };
     const hidden: SemanticNode = { ...boxed, states: { hidden: true } };

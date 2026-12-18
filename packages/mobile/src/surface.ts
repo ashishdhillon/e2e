@@ -83,6 +83,7 @@ import { bootRequest, untilAborted } from './warm.ts';
 import { recordLease, travelledLease, type DeviceLease, type RecordingDeviceProvider } from './provider.ts';
 import {
   cancelled,
+  contains,
   installedIdentity,
   invalidState,
   notActionable,
@@ -207,6 +208,7 @@ function aboveKeyboard(rect: Rect, raw: RawSnapshot, viewport: ViewportSize | un
  */
 type ProjectedScreen = ProjectedSnapshot & {
   readonly keyboardVisible: boolean;
+  readonly keyboardSettling: boolean;
   readonly originUnknown: boolean;
   readonly screen: ViewportSize | undefined;
   readonly screenReported: boolean;
@@ -250,15 +252,26 @@ function isTruncated(raw: RawSnapshot): boolean {
   return raw.truncated === true || raw.snapshotQuality?.state === 'sparse';
 }
 
+const KEYBOARD_COVER = 'The soft keyboard covers the tap point. Dismiss it with screen.keyboard.dismiss() or scroll the target above it';
+
+/** Check where the press lands even when the node stays visible through a child. */
+function tapBlock(entry: ProjectedNode): string | undefined {
+  if (entry.keyboardCovered) return KEYBOARD_COVER;
+  return entry.node.states?.hidden === true ? 'The target is hidden. Scroll it into view before tapping.' : undefined;
+}
+
 /** Action data only: located references never retain a projected snapshot through parent links. */
 interface NodeBinding {
   readonly id: string;
   readonly ref: string;
   readonly node: SemanticNode;
   readonly controlRef: string;
+  readonly tapBlock: string | undefined;
+  readonly controlTapBlock: string | undefined;
   /** The capture `ref` and `controlRef` came from, pinned on every action so agent-device refuses them once a newer capture supersedes it. */
   readonly refsGeneration: number | undefined;
   readonly keyboardVisible: boolean;
+  readonly keyboardSettling: boolean;
   /** Whether the capture `node.rect` came from could not place its window on the screen. */
   readonly originUnknown: boolean;
   /** The screen that capture is measured against (see `learnScreen`), which `viewportFor` checks on iOS. */
@@ -1701,9 +1714,11 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       keyboard: keyboardBand(raw.nodes ?? [], raw.keyboard, raw.viewport),
     });
     const { screen, reported } = this.learnScreen(projection.viewport, raw.viewport !== undefined);
+    const shown = keyboardShownIn(raw, isTruncated(raw));
     const projected = {
       ...projection,
-      keyboardVisible: keyboardShowing(raw),
+      keyboardVisible: shown === true,
+      keyboardSettling: typeof shown !== 'boolean' && shown.settling === true,
       originUnknown: raw.warnings?.includes(ORIGIN_WARNING) === true,
       screen,
       screenReported: reported,
@@ -1814,7 +1829,10 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       if (this.located.size <= MAX_LOCATED_REFS) break;
       this.located.delete(oldest);
     }
-    return matches.map((entry) => withEmptyState(entry.node));
+    return matches.map((entry) => {
+      const node = withEmptyState(entry.node);
+      return entry.keyboardCovered && node.states?.hidden === true ? { ...node, hiddenReason: KEYBOARD_COVER } : node;
+    });
   }
 
   /**
@@ -1917,6 +1935,9 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       ref: entry.ref,
       node,
       controlRef: control.ref,
+      tapBlock: tapBlock(entry),
+      controlTapBlock: tapBlock(control),
+      keyboardSettling: snapshot.keyboardSettling,
       keyboardVisible: snapshot.keyboardVisible,
       originUnknown: snapshot.originUnknown,
       captureViewport: snapshot.screen,
@@ -2075,6 +2096,11 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   /** Resolves the binding against a fresh device snapshot, including the checks before mutation. */
   private async refreshBinding(entry: NodeBinding, operation: EngineCall, budget: InputBudget, input: boolean): Promise<NodeBinding> {
     const raw = await this.snapshotOrEmpty(operation, false, budget);
+    return this.rebind(entry, raw, input);
+  }
+
+  /** Pin the target to the capture that established its new position and keyboard state. */
+  private rebind(entry: NodeBinding, raw: RawSnapshot, input: boolean): NodeBinding {
     const projected = this.project(raw);
     const found = this.refind(entry, projected.index);
     if (input && (isTruncated(raw) || found === undefined ||
@@ -2174,6 +2200,13 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       if (deterministic) {
         target = await this.steadied(target, operation, input, filling);
         if (filling && !target.takesText) throw refuseFill(target);
+      }
+      const toggle = action.kind === 'check' || action.kind === 'uncheck';
+      const focuses = action.kind === 'press' && typesIntoNode(target) && target.node.states?.focused !== true;
+      if (action.kind === 'tap' || action.kind === 'doubleTap' || action.kind === 'multiTap' || action.kind === 'longPress' || action.kind === 'focus' || toggle || focuses) {
+        if (target.keyboardSettling) target = this.rebind(target, await this.tapSnapshot(operation, input), false);
+        const blocked = action.kind === 'tap' || toggle ? target.controlTapBlock : target.tapBlock;
+        if (blocked !== undefined) throw notActionable(blocked);
       }
       switch (action.kind) {
         case 'tap':
@@ -2441,6 +2474,15 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     return input.send(() => sendSoftKey(client, sent));
   }
 
+  /** Never dispatch a press on a rejected keyboard tree while its keys are still moving off screen. */
+  private async tapSnapshot(operation: EngineCall, input: InputBudget): Promise<RawSnapshot> {
+    const { raw, shown } = await this.keyboardReading(operation.signal, input);
+    if (typeof shown !== 'boolean' && shown.settling) {
+      throw notActionable('The soft keyboard is still moving. Wait for it to settle or call screen.keyboard.dismiss() before tapping.');
+    }
+    return raw;
+  }
+
   /**
    * One pointer action at a screen point in logical pixels, the space every
    * node's bounds are in, with no element resolved behind it. `settle` waits
@@ -2451,8 +2493,13 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     const settle = operation.origin === 'test' ? {} : this.settleOptions;
     const before = this.latestScreen;
     const label = `${action.kind} at point`;
+    if (this.options.platform === 'ios' && (action.kind === 'tap' || action.kind === 'doubleTap' || action.kind === 'longPress')) {
+      const raw = await this.tapSnapshot(operation, input);
+      const band = keyboardBand(raw.nodes ?? [], raw.keyboard, raw.viewport);
+      if (band !== undefined && contains(band, point)) throw notActionable(KEYBOARD_COVER);
+    }
     await this.command(label, (client) => pointerInteraction(client, point, action, settle, gestureStabilization(operation), input).catch(async (cause: unknown) => {
-      if (action.kind !== 'swipeTo') throw cause;
+      if (action.kind !== 'swipeTo') throw staleOr(cause, label, this.where);
       throw await refusedSwipePath(cause, label, { timed: action.durationMs !== undefined, origin: operation.origin }, () => this.viewport(operation, input));
     }), operation.signal);
     if (action.kind === 'swipeTo') this.noteGesture(operation);

@@ -2,6 +2,7 @@
 
 import {
   diagnosticCall,
+  EngineError,
   type TargetSession,
   type LocatorAction,
   type LocatorExpression,
@@ -675,8 +676,8 @@ export class LocatorEngine {
    * match (`SemanticNode.origin`, else its box's top-left corner): the node
    * is scrolled into view when the engine can, then its box is read and the
    * pointer dispatched at the point, with no node behind the gesture. The node has to be visible with a box within
-   * the deadline; one that never is fails as LOCATOR_NOT_FOUND, as `waitFor`
-   * does.
+   * the deadline. A hidden match that needs intervention fails immediately
+   * with the engine's reason. Other missing boxes time out as LOCATOR_NOT_FOUND.
    */
   async performWithin(
     expression: LocatorExpression,
@@ -699,6 +700,9 @@ export class LocatorEngine {
         // A box read at the deadline could never be tapped: skip the read so the wait ends as LOCATOR_NOT_FOUND.
         if (deadline.expired()) return false;
         const { node } = await this.tryRead(expression, reads);
+        if (node?.states?.hidden === true && node.hiddenReason !== undefined) {
+          throw translateLocatorError(new EngineError('NOT_ACTIONABLE', node.hiddenReason, { retryable: false }), expression);
+        }
         if (!isNodeVisible(node) || node.rect === undefined) return false;
         origin = node.origin ?? node.rect;
         return true;

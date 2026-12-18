@@ -676,4 +676,30 @@ describe('nodes under the soft keyboard', () => {
     ];
     expect(keyboardBand(keys, undefined, undefined)).toEqual({ x: 4, y: 590, width: 395, height: 284 });
   });
+
+  it('extends measured and derived key rows across the dock but leaves floating and undocked keyboards alone', () => {
+    const viewport = { width: 1024, height: 1366 };
+    const keys = { x: 0, y: 992, width: 1024, height: 316 };
+    const floating = { ...keys, x: 500, width: 320 };
+    const undocked = { ...keys, y: 600 };
+    for (const kind of ['visible', 'derived'] as const) {
+      const band = (frame: typeof keys) => keyboardBand([], { kind, derivation: 'docked-tree', frame }, viewport);
+      expect(band(keys)).toEqual({ ...keys, height: 374 });
+      expect(band(floating)).toEqual(floating);
+      expect(band(undocked)).toEqual(undocked);
+    }
+  });
+
+  it('bounds a rejected tree by the keyboard elements still drawn on screen', () => {
+    const viewport = { width: 402, height: 874 };
+    const fact = { kind: 'tree-rejected', derivation: 'docked-tree' } as const;
+    const frame = { x: 72, y: 340, width: 250, height: 244 };
+    const nodes = [{ type: 'Keyboard', rect: frame }, { type: 'Key', rect: { ...frame, y: 900 } }];
+    expect(keyboardBand(nodes, fact, viewport)).toEqual(frame);
+    expect(keyboardBand(nodes.slice(1), fact, viewport)).toBeUndefined();
+    expect(keyboardBand(nodes, { ...fact, visible: false }, viewport)).toBeUndefined();
+    for (const role of ['_UIRemoteKeyboardPlaceholderView', 'UIKeyboardDockItemButton']) {
+      expect(keyboardBand([{ type: 'Other', role, rect: frame }], fact, viewport)).toEqual(frame);
+    }
+  });
 });

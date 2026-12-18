@@ -248,6 +248,8 @@ export interface SemanticNode {
       >
     >
   >;
+  /** Why a hidden locator match cannot receive a pointer action until the caller intervenes. */
+  readonly hiddenReason?: string;
   /** Level of a heading node (`1` through `6` for a heading tag), or the one a list item, row, or tree item states; absent elsewhere. */
   readonly level?: number;
   /** Platform attributes, what `getAttribute` reads. */

@@ -616,7 +616,8 @@ await screen.tapAt({ x: '50%', y: '50%' });
   same unit as [`boundingBox()`](#boundingbox), or a percentage of the
   viewport from `'0%'` through `'100%'`, rounded to a whole unit (`'100%'`
   is the last one). They may mix: `{ x: '50%', y: 120 }`.
-- Nothing is resolved or waited for; the page decides what the tap lands on.
+- The tap targets the point directly. On iOS, the engine checks whether the
+  [soft keyboard](/reference/mobile#visibility) covers it first.
 - Uses `config.actionTimeout`.
 - Prefer a locator when the tree lists the control, since a point moves with
   the layout. For a point inside a node, `tap({ position })` reads the node's
@@ -626,6 +627,7 @@ await screen.tapAt({ x: '50%', y: '50%' });
 | --- | --- |
 | `INVALID_ARGUMENT` | A negative or non-finite coordinate, or a string that is not a percentage from `'0%'` through `'100%'`. |
 | `UNSUPPORTED_CAPABILITY` | The engine does not list `tap` in its pointer actions. |
+| `ACTION_FAILED` | The iOS keyboard covers the point. |
 
 <Note>
 Only `screen` has `tapAt` and `doubleTapAt`. A locator and a frame don't:
@@ -654,6 +656,7 @@ await screen.doubleTapAt({ x: 120, y: 240 }, { timeout: 1_000 });
 | --- | --- |
 | `INVALID_ARGUMENT` | A negative or non-finite coordinate, a string that is not a percentage from `'0%'` through `'100%'`, or an unknown option. |
 | `UNSUPPORTED_CAPABILITY` | The engine does not list `doubleTap` in its pointer actions. |
+| `ACTION_FAILED` | The iOS keyboard covers the point. |
 
 <Note>
 `doubleTapAt` is not scoped: on a locator it still double-taps a viewport point.
@@ -1086,8 +1089,8 @@ await screen.getByText('Shipping address').tap({ count: 3 });
 - `position`: an offset from the node's top-left corner, inside its border,
   in the same unit as [`boundingBox()`](#boundingbox). Without it the platform picks the point, usually the node's
   center. The engine scrolls the node into view when it lists
-  `scrollIntoView`. The platform's other actionability checks (enabled, not
-  covered) do not run.
+  `scrollIntoView`. The tap skips the node's other actionability checks.
+  On iOS, the engine still checks whether the keyboard covers the point.
 
 | Throws | When |
 | --- | --- |
@@ -1095,7 +1098,7 @@ await screen.getByText('Shipping address').tap({ count: 3 });
 | `UNSUPPORTED_CAPABILITY` | `modifiers` on an engine whose `actions` do not declare `modifiers`, the mobile engine among them; thrown before it acts. |
 | `UNSUPPORTED_CAPABILITY` | A `count` of 3 or more on an engine without the `multiTap` action, or above the engine's limit (200 on the mobile engine); thrown before it acts. |
 | `UNSUPPORTED_CAPABILITY` | `position` on an engine without the `tap` pointer action. |
-| `ACTION_FAILED` | `position` on a node the browser engine cannot bring into view; its scroll waits for visibility. Other engines fail as they report it. |
+| `ACTION_FAILED` | The iOS keyboard covers the tap point, or the browser engine cannot bring the node into view for `position`. |
 | `LOCATOR_NOT_FOUND` | `position` on a node that resolves but never shows a visible box within the timeout. |
 
 #### `doubleTap`

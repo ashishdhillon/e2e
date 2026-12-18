@@ -15,7 +15,7 @@ screen
         other "Horizontal scroll bar, 1 page" value="0%" [hidden]
         other "Vertical scroll bar, 1 page" value="0%"
         other "Horizontal scroll bar, 1 page" value="0%" [hidden]
-    other [hidden] #inputView
+    other #inputView
     keyboard
       other #UIKeyboardLayoutStar Preview
         key "Padding-Left"

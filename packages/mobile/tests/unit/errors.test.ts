@@ -89,11 +89,15 @@ describe('error translation', () => {
     });
   });
 
-  // As agent-device 0.21.36 sends it when something else is drawn where the touch would land.
-  it('fails a tap agent-device refused as covered with NOT_ACTIONABLE and its hint', () => {
-    const text = '@e12 is covered by another visible element and cannot be tapped safely';
-    const hint = 'Covered by Toolbar "Back Next". Dismiss or close that element, scroll the target clear of it, or inspect with snapshot/screenshot before retrying.';
-    const reason = 'target_covered';
+  it.each([
+    ['target_not_hittable', '@e12 cannot receive a tap', 'Scroll the target into view.'],
+    ['target_receiver_unconfirmed', 'Could not confirm the receiver of a tap on @e12', 'Take a fresh snapshot and retry.'],
+    [
+      'target_covered',
+      '@e12 is covered by another visible element and cannot be tapped safely',
+      'Covered by Toolbar "Back Next". Dismiss or close that element, scroll the target clear of it, or inspect with snapshot/screenshot before retrying.',
+    ],
+  ] as const)('fails a tap agent-device refused as %s with NOT_ACTIONABLE and its hint', (reason, text, hint) => {
     const refused = new AppError('COMMAND_FAILED', text, { reason, hint, dispatched: 'no' });
     const failure = staleOr(refused, 'perform tap');
     expect(failure).toMatchObject({ code: 'NOT_ACTIONABLE', retryable: false, cause: refused });

@@ -205,6 +205,7 @@ const NODE_FIELDS: { readonly [Field in NodeField]-?: FieldRedaction<Field> } = 
   testId: (testId, _node, redaction) => redactText(testId, redaction),
   inputPurpose: keep,
   states: keep,
+  hiddenReason: (reason, _node, redaction) => redactText(reason, redaction),
   level: keep,
   attributes: (attributes, _node, redaction) =>
     Object.fromEntries(Object.entries(attributes).map(([key, value]) => [redactText(key, redaction), redactText(value, redaction)])),
