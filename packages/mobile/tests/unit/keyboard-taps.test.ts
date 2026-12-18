@@ -102,20 +102,48 @@ describe('keyboard tap safety', () => {
     expect(h.fake.methods()).not.toContain('interactions.press');
   });
 
-  it('uses the new ref once a moving keyboard settles and never repeats a press', async () => {
+  it('leaves resolution to Core when only a lookalike remains after the keyboard settles', async () => {
+    const h = harness();
+    await openHandle(h);
+    const first = { ref: '@e2', index: 1, parentIndex: 0, type: 'button', label: 'Delete', rect: { x: 10, y: 100, width: 80, height: 40 } };
+    const second = { ...first, ref: '@e3', index: 2, rect: { ...first.rect, y: 200 } };
+    h.fake.respond('capture.snapshot', () => ({ ...moving, nodes: [SETTINGS_NODES[0], first, second] }));
+    const selected = await observed(h, 'Delete');
+    let reads = 0;
+    h.fake.respond('capture.snapshot', () => ++reads === 1 ? moving : {
+      ...SETTINGS_SNAPSHOT, keyboard: { kind: 'absent' }, nodes: [SETTINGS_NODES[0], second],
+    });
+    await expect(h.handle.perform!(selected.ref, { kind: 'tap' }, operation())).rejects.toMatchObject({ code: 'NODE_STALE', retryable: true });
+    expect(reads).toBe(2);
+    expect(h.fake.methods()).not.toContain('interactions.press');
+  });
+
+  it('sends Enter without a tap when the field gains focus while the keyboard settles', async () => {
     const h = harness();
     await openHandle(h);
     h.fake.respond('capture.snapshot', () => moving);
-    const about = await observed(h, 'About');
-    let reads = 0;
-    h.fake.respond('capture.snapshot', () => ++reads === 1 ? moving : {
-      ...SETTINGS_SNAPSHOT, keyboard: { kind: 'absent' },
-      nodes: SETTINGS_NODES.map((node) => node.ref === '@e4' ? { ...node, ref: '@e40' } : node),
-    });
-    await h.handle.perform!(about.ref, { kind: 'tap' }, operation());
-    expect(reads).toBe(2);
-    expect(h.fake.lastArgs('interactions.press')).toMatchObject({ ref: '@e40' });
-    expect(h.fake.methods().filter((method) => method === 'interactions.press')).toHaveLength(1);
+    const search = await observed(h, 'Search');
+    const nodes = SETTINGS_NODES.map(node => node.label === 'Search'
+      ? { ...node, focused: true, rect: { x: 10, y: 600, width: 300, height: 40 } } : node);
+    h.fake.respond('capture.snapshot', () => ({ ...SETTINGS_SNAPSHOT, nodes, keyboard }));
+    const enter = { kind: 'press', key: 'Enter' } as const;
+    await expect(h.handle.perform!(search.ref, enter, operation())).rejects.toMatchObject({ code: 'NODE_STALE', retryable: true });
+    expect(h.fake.methods()).not.toContain('command.keyboard');
+    const focused = await observed(h, 'Search');
+    await h.handle.perform!(focused.ref, enter, operation());
+    expect(h.fake.lastArgs('command.keyboard')).toEqual({ action: 'enter' });
+    expect(h.fake.methods()).not.toContain('interactions.press');
+  });
+
+  it('skips a covered toggle that reached the requested state during a transition', async () => {
+    const h = harness({ transition: 500 });
+    await openHandle(h);
+    const toggle = await observed(h, 'Airplane Mode');
+    const nodes = SETTINGS_NODES.map(node => node.label === 'Airplane Mode'
+      ? { ...node, value: '1', rect: { x: 10, y: 600, width: 300, height: 40 } } : node);
+    h.fake.respond('capture.snapshot', () => ({ ...SETTINGS_SNAPSHOT, nodes, keyboard }));
+    await h.handle.perform!(toggle.ref, { kind: 'check' }, testCall());
+    expect(h.fake.methods()).not.toContain('interactions.press');
   });
 
   it('sends nothing when the keyboard does not settle or the platform hides the node', async () => {
