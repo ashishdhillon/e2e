@@ -1610,12 +1610,22 @@ so does the focused field.
   target clear of it.
 - On iOS, a tap on an app control fails with `ACTION_FAILED` if the tap
   point falls on the keyboard, including the Globe and Dictate buttons.
-  `screen.tapAt()` and `locator.tap({ position })` also fail if the keyboard
-  is moving, iOS can't locate a visible keyboard, or the screen capture is
-  sparse. Waiting for a new capture could leave a different control under
-  the point. Let the screen settle and check the coordinates before retrying.
   Call `await screen.keyboard.dismiss()` or scroll the target above the
   keyboard. To tap a keyboard key, locate the key itself.
+
+On iOS, `screen.tapAt()`, `screen.doubleTapAt()`, and `locator.tap({ position })`
+need a fresh accessibility snapshot to check the keyboard, even for exact
+coordinates. The engine takes one snapshot before sending the tap. Waiting
+for another could leave a different control under the point.
+
+- The tap fails with `ACTION_FAILED` if the keyboard covers the point, was
+  moving when the point was read or checked, or has unknown bounds. A sparse
+  snapshot also stops the tap. Let the screen settle, then read the coordinates
+  again or repeat the locator action.
+- `ENGINE_FAILURE` means the iOS runner couldn't produce a usable snapshot,
+  for example because the viewport was invalid. No tap is sent. Check the
+  target again before retrying. If the error persists, coordinate taps stay
+  unavailable until the runner can capture the screen.
 
 ## Scrolling
 

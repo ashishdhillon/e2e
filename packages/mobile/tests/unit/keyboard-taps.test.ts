@@ -126,6 +126,8 @@ describe('keyboard tap safety', () => {
     await openHandle(h);
     if (phase === 'locate') h.fake.respond('capture.snapshot', () => moving);
     const [about] = await h.handle.locate!(testIdQuery('ABOUT'), testCall());
+    // The original point is still unsafe after the 500 ms capture reuse window.
+    if (phase === 'locate') vi.advanceTimersByTime(1_000);
     const nodes = SETTINGS_NODES.map(node => node.label === 'About'
       ? { ...node, rect: { x: 0, y: 300, width: 390, height: 44 } } : node);
     let reads = 0;
