@@ -20,7 +20,9 @@ const OPENER = `<title>Opener</title><button onclick="window.open('popup.html')"
 // refuses its own click and closes it. RevertLater and RestoreLater add a window change listener in their click handler that
 // sets them back and closes it. SendOwnChange sends itself a change in its click handler, then refuses the click and closes
 // it. ClickAgain undoes its first change and clicks itself again, and that click's handler adds a window change listener that
-// sets it back and closes it. SaveAndLeave removes itself as its
+// sets it back and closes it. ClickOnHover and AriaClickOnHover click themselves from script on hover and reset before
+// the trusted click closes the window, and AcceptBehind's label cancels the click and clicks its box from script before
+// resetting and closing it. SaveAndLeave removes itself as its
 // app saves it, with its window still open. Quit asks the app to quit, and keeps its window busy so the input is still on its way when the
 // app closes the window.
 const POPUP = `<title>Popup</title>
@@ -41,7 +43,10 @@ const POPUP = `<title>Popup</title>
 <div role="checkbox" aria-checked="false" aria-label="SaveThenClose" tabindex="0" onclick="setTimeout(() => { this.setAttribute('aria-checked', 'true'); window.close(); }, 300)">Save</div>
 <input type="checkbox" aria-label="UndoThenClose" onchange="this.checked = false; setTimeout(() => window.close(), 300)">
 <input type="checkbox" aria-label="UndoAndClose" onchange="this.checked = false; window.close()">
-<input type="checkbox" aria-label="SaveLaterThenClose" onchange="if (this.dataset.saved) return window.close(); this.checked = false; this.dataset.saved = 'yes'; setTimeout(() => this.click(), 300)">
+<div role="checkbox" aria-checked="false" aria-label="SaveLaterThenClose" tabindex="0" onclick="this.setAttribute('aria-checked', 'true'); queueMicrotask(() => { this.setAttribute('aria-checked', 'false'); setTimeout(() => { this.setAttribute('aria-checked', 'true'); window.close(); }, 300); })">SaveLater</div>
+<input type="checkbox" aria-label="ClickOnHover" onmouseover="if (this.dataset.hovered) return; this.dataset.hovered = 'yes'; this.click(); this.checked = false" onclick="if (event.isTrusted) { event.preventDefault(); window.close(); }">
+<input id="behind" type="checkbox"><label for="behind" onclick="event.preventDefault(); behind.click(); behind.checked = false; window.close()">AcceptBehind</label>
+<div role="checkbox" aria-checked="false" aria-label="AriaClickOnHover" tabindex="0" onmouseover="if (this.dataset.hovered) return; this.dataset.hovered = 'yes'; this.click()" onmousedown="this.setAttribute('aria-checked', 'false')" onclick="if (event.isTrusted) { window.close(); } else { this.setAttribute('aria-checked', 'true'); }">AriaHover</div>
 <div role="checkbox" aria-checked="false" aria-label="SaveAndLeave" tabindex="0" onclick="this.setAttribute('aria-checked', 'true'); this.remove()">Leave</div>
 <input type="checkbox" aria-label="CloseInClickHandler" onclick="window.close()">
 <input type="checkbox" aria-label="CloseInInputHandler" oninput="window.close()">
@@ -179,12 +184,18 @@ describe('a window closed by its own input on Electron', () => {
     }
   });
 
-  it('fails a check whose click handler sends its own change and cancels the click, or whose change sets off a second click that adds a window change listener setting it back, as its window closes', async () => {
+  it('fails a check whose click handler sends its own change and cancels the click, whose change sets off a second click that adds a window change listener setting it back, or whose hover or label clicks it from script before closing, as its window closes', async () => {
     await using session = await launch(host);
     await session.app.open();
-    for (const name of ['SendOwnChange', 'ClickAgain']) {
+    for (const [name, check] of [
+      ['SendOwnChange', (popup: Popup) => popup.getByRole('checkbox', 'SendOwnChange').check()],
+      ['ClickAgain', (popup: Popup) => popup.getByRole('checkbox', 'ClickAgain').check()],
+      ['ClickOnHover', (popup: Popup) => popup.getByRole('checkbox', 'ClickOnHover').check()],
+      ['AcceptBehind', (popup: Popup) => popup.getByText('AcceptBehind').check()],
+      ['AriaClickOnHover', (popup: Popup) => popup.getByRole('checkbox', 'AriaClickOnHover').check()],
+    ] as const) {
       const popup = await session.waitForScreen(() => session.screen.getByRole('button', 'Open').click());
-      await expect(popup.getByRole('checkbox', name).check(), name).rejects.toMatchObject({ code: 'ACTION_FAILED' });
+      await expect(check(popup), name).rejects.toMatchObject({ code: 'ACTION_FAILED' });
       await expect.poll(async () => (await session.screens()).length).toBe(1);
     }
   });

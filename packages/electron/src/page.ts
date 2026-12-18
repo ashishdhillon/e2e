@@ -75,6 +75,7 @@ export class PageTarget implements InputTarget {
   private closed = false;
   private staysOpen: (() => Promise<boolean>) | undefined;
   private isolated: Promise<number> | undefined;
+  private readonly bindings = new Map<string, Promise<void>>();
   private readonly scripts = new Map<string, { contextId: number | undefined; handle: Promise<string> }>();
   private documents = 0;
   private withinDocument = 0;
@@ -229,6 +230,7 @@ export class PageTarget implements InputTarget {
    */
   crashed(): void {
     this.documentChanged();
+    this.bindings.clear();
     this.gestures = Promise.resolve();
     this.keyboard.reset();
     this.mouse.reset();
@@ -317,6 +319,24 @@ export class PageTarget implements InputTarget {
       });
     }
     return this.isolated;
+  }
+
+  /** The execution context of the current document's isolated world if it has already been created. */
+  currentWorld(): Promise<number> | undefined {
+    return this.isolated;
+  }
+
+  /** Registers a DevTools runtime binding in the engine's isolated world once per session. */
+  ensureBinding(name: string): Promise<void> {
+    let pending = this.bindings.get(name);
+    if (pending === undefined) {
+      pending = this.session.send('Runtime.addBinding', { name, executionContextName: WORLD_NAME }).then(() => undefined);
+      this.bindings.set(name, pending);
+      pending.catch(() => {
+        if (this.bindings.get(name) === pending) this.bindings.delete(name);
+      });
+    }
+    return pending;
   }
 
   /**

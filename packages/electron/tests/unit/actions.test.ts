@@ -104,47 +104,64 @@ describe('fill', () => {
 /**
  * Checks node 1, then unchecks it, the way the engine does, on a window whose
  * box flips on each click and takes every action: the bindings added to the
- * page, and the binding each check's watch reports through.
+ * page, the watch calls, and the tear-down evaluations sent on stop.
  */
-async function checkAndUncheck(): Promise<{ readonly added: readonly string[]; readonly watched: readonly string[] }> {
+async function checkAndUncheck(): Promise<{
+  readonly added: readonly string[];
+  readonly watched: readonly { readonly binding: string; readonly id: string }[];
+  readonly evaluations: readonly string[];
+}> {
   const added: string[] = [];
-  const watched: string[] = [];
+  const watched: { readonly binding: string; readonly id: string }[] = [];
+  const evaluations: string[] = [];
   let checked = false;
-  const devtools = {
-    followLabel: async (_page: unknown, id: number) => id,
-    callOn: async (_page: unknown, _id: number, op: string, ...args: unknown[]) => {
-      if (op === 'readChecked') return checked;
-      if (op === 'watchChecked') watched.push(String(args[0]));
-      if (op === 'checkEnabled' || op === 'hitTest') return { ok: true };
-      return undefined;
-    },
-  } as unknown as DevTools;
-  const session = {
-    on: () => () => undefined,
-    send: async (method: string, params: { readonly name?: string } = {}) => {
-      if (method === 'Runtime.addBinding') added.push(params.name ?? '');
-      if (method === 'DOM.getContentQuads') return { quads: [[0, 0, 10, 0, 10, 10, 0, 10]] };
-      if (method === 'Page.getLayoutMetrics') return { cssVisualViewport: { clientWidth: 100, clientHeight: 100 } };
-      return {};
-    },
-  };
-  const mouse = {
-    click: async () => {
-      checked = !checked;
-    },
-  };
-  const window = { page: { session, mouse, keyboard: {}, isClosed: () => false } } as unknown as AppWindow;
+  const session = answeringSession((method, params = {}) => {
+    if (method === 'Runtime.addBinding') added.push(String(params.name ?? ''));
+    if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'main' } } };
+    if (method === 'Page.createIsolatedWorld') return { executionContextId: 42 };
+    if (method === 'DOM.getContentQuads') return { quads: [[0, 0, 10, 0, 10, 10, 0, 10]] };
+    if (method === 'Page.getLayoutMetrics') return { cssVisualViewport: { clientWidth: 100, clientHeight: 100 } };
+    if (method === 'Input.dispatchMouseEvent' && params.type === 'mouseReleased') checked = !checked;
+    if (method === 'Runtime.evaluate') {
+      const expression = String(params.expression ?? '');
+      evaluations.push(expression);
+      return { result: { objectId: 'fn-1' } };
+    }
+    return { result: { value: undefined } };
+  });
+  const devtools = new (class extends DevTools {
+    override async followLabel(_page: PageTarget, id: number): Promise<number> {
+      return id;
+    }
+
+    override async callOn<K extends keyof NodeOps>(page: PageTarget, _id: number, op: K, ...args: Parameters<NodeOps[K]>): Promise<ReturnType<NodeOps[K]>> {
+      if (op === 'readChecked') return checked as ReturnType<NodeOps[K]>;
+      if (op === 'watchChecked') {
+        await page.world();
+        watched.push({ binding: String(args[0]), id: String(args[1]) });
+      }
+      if (op === 'checkEnabled' || op === 'hitTest') return { ok: true } as ReturnType<NodeOps[K]>;
+      return undefined as ReturnType<NodeOps[K]>;
+    }
+  })();
+  const window = { page: new PageTarget('1', session, 'file:///1.html'), serial: 1 };
   for (const kind of ['check', 'uncheck'] as const) {
-    const budget = new Budget({ timeoutMs: 1000, signal: new AbortController().signal } as unknown as ConstructorParameters<typeof Budget>[0], kind);
-    await performOnNode({ devtools } as unknown as ActionContext, window, 1, { kind }, budget);
+    const budget = new Budget({ timeoutMs: 1000, signal: new AbortController().signal, origin: 'test' }, kind);
+    await performOnNode({ devtools, windows: new Windows(), projectRoot: '/', screen: undefined }, window, 1, { kind }, budget);
   }
-  return { added, watched };
+  // Flush the microtask queued by `unwatchChecked` after `page.currentWorld()`.
+  await Promise.resolve();
+  return { added, watched, evaluations };
 }
 
 describe('check and uncheck', () => {
-  it('report through one page binding, however many boxes they watch', async () => {
-    const { added, watched } = await checkAndUncheck();
+  it('register one page binding per session and tear down each in-page watch on stop', async () => {
+    const { added, watched, evaluations } = await checkAndUncheck();
     expect(watched).toHaveLength(2);
-    expect(new Set([...added, ...watched]).size).toBe(1);
+    expect(added).toHaveLength(1);
+    expect(new Set([...added, ...watched.map((entry) => entry.binding)]).size).toBe(1);
+    for (const { id } of watched) {
+      expect(evaluations.some((expression) => expression.includes('e2e.checkedWatches') && expression.includes(JSON.stringify(id)))).toBe(true);
+    }
   });
 });

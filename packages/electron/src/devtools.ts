@@ -145,6 +145,22 @@ export class DevTools {
     });
   }
 
+  /** Tears down an in-page checked-state watch by id when its document is still open, best-effort. */
+  unwatchChecked(page: PageTarget, id: string, generation: number): void {
+    if (page.isClosed() || page.generation !== generation) return;
+    const world = page.currentWorld();
+    if (world === undefined) return;
+    void world
+      .then((contextId) => {
+        if (page.isClosed() || page.generation !== generation) return;
+        return page.session.send('Runtime.evaluate', {
+          expression: `globalThis[Symbol.for('e2e.checkedWatches')]?.get(${JSON.stringify(id)})?.()`,
+          contextId,
+        });
+      })
+      .catch(() => undefined);
+  }
+
   /**
    * The backend id of the element a field action on the node works on: the
    * node's own, or, for the text of a label, the control the label names

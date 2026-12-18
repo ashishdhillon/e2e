@@ -26,7 +26,7 @@ import { hasKey, type MouseButton } from './cdp/input.ts';
 import type { DevTools } from './devtools.ts';
 import { closedWindow, GONE, invalidState, lostFocus, notActionable, unsupported } from './errors.ts';
 import { nextFrame, viewportSize } from './in-page/node-ops.ts';
-import { WORLD_NAME, type PageTarget } from './page.ts';
+import type { PageTarget } from './page.ts';
 import type { AppWindow, Windows } from './windows.ts';
 
 /** How long a long press holds by default. */
@@ -286,16 +286,25 @@ let watches = 0;
  * state went out: a report that arrives later still counts.
  */
 async function watchChecked(control: Step, want: boolean): Promise<{ readonly seen: () => number; readonly reported: () => boolean; readonly undo: (seen: number) => void; readonly stop: () => void }> {
-  const { session } = control.window.page;
+  const { page } = control.window;
+  const { session } = page;
+  const generation = page.generation;
   const id = String(++watches);
   let reports = 0;
   let dropped = 0;
-  const stop = session.on('Runtime.bindingCalled', (event) => {
+  let stopped = false;
+  const off = session.on('Runtime.bindingCalled', (event) => {
     if (event.name === CHECKED_BINDING && event.payload === id) reports += 1;
   });
+  const stop = (): void => {
+    if (stopped) return;
+    stopped = true;
+    off();
+    control.devtools.unwatchChecked(page, id, generation);
+  };
   try {
-    await session.send('Runtime.addBinding', { name: CHECKED_BINDING, executionContextName: WORLD_NAME });
-    await control.devtools.callOn(control.window.page, control.backendNodeId, 'watchChecked', CHECKED_BINDING, id, want, control.deadline.remaining());
+    await page.ensureBinding(CHECKED_BINDING);
+    await control.devtools.callOn(page, control.backendNodeId, 'watchChecked', CHECKED_BINDING, id, want, control.deadline.remaining());
   } catch (cause) {
     stop();
     throw cause;

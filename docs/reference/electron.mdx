@@ -826,16 +826,18 @@ await settings.reload();
   succeeds as long as the app stays open.
 - `check()` or `uncheck()` on a native checkbox, or `check()` on a native
   radio, succeeds when it closes its own window and the control ends in the
-  wanted state after the app's `change` handlers run. A custom control like
-  `role="checkbox"` succeeds when it sets `aria-checked` to the wanted state
-  before closing. They fail with `ACTION_FAILED` if the click is cancelled, a
-  `change` handler sets the control back, or a `change` handler stops the
-  event from propagating and closes the window even if the control ends in the
-  wanted state. Reverting the control and closing the window can still pass if
-  the revert runs in a later task, or in a `change` listener added while that
-  `change` event is running, such as from `onchange` or an ancestor's `change`
-  handler. A `change` listener added earlier, including from a `click` handler,
-  is caught and fails with `ACTION_FAILED`.
+  wanted state after the app's `change` handlers run. Unlike on the web engine,
+  where custom ARIA controls closing their tab fail with `ACTION_FAILED`, a
+  custom control with `role="checkbox"`, `role="switch"`, or `role="radio"`
+  succeeds on Electron when it sets `aria-checked` to the wanted state after
+  the click and before closing. They fail with `ACTION_FAILED` if the click is
+  cancelled, a `change` handler sets the control back, or a `change` handler
+  stops the event from propagating and closes the window even if the control
+  ends in the wanted state. Reverting the control and closing the window can
+  still pass if the revert runs in a later task, or in a `change` listener
+  added while that `change` event is running, such as from `onchange` or an
+  ancestor's `change` handler. A `change` listener added earlier, including
+  from a `click` handler, is caught and fails with `ACTION_FAILED`.
 - If the window closes before an action finishes while the app is quitting,
   or in a packaged app built with the `EnableNodeCliInspectArguments` fuse
   off, the action fails with `ACTION_FAILED`.
