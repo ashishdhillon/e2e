@@ -167,7 +167,7 @@ describe('context.clock', () => {
       await open(engine, handle);
       const op = operation(5_000);
       const snapshot = await handle.observe({}, op);
-      await handle.perform(snapshot.root.ref, { kind: 'swipe', direction: 'down' }, op);
+      await handle.perform(snapshot.root.ref, { kind: 'swipe', direction: 'down', distance: 0.5, durationMs: 400 }, op);
       expect(await (await testPage(handle)).evaluate(() => window.scrollY)).toBeGreaterThan(0);
       const [footer] = await handle.locate(selectorNode('#footer'), op);
       // The engine's own reads queue nothing in the page's clock: a pending timer would change its requestIdleCallback.

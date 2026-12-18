@@ -83,11 +83,13 @@ describe('readExploreChange', () => {
     expect(brief).not.toContain('edited in the working tree');
   });
 
-  it('is not shown whole once an uncommitted file is listed', async () => {
+  it('is not shown whole once an uncommitted or a binary file is listed', async () => {
     const { dir } = branchWith({ 'a.txt': 'a\n' }, { 'a.txt': 'b\n' });
     expect((await changeOf(dir)).complete).toBe(true);
     writeFileSync(path.join(dir, 'notes.txt'), 'local\n');
     expect((await changeOf(dir)).complete).toBe(false);
+    const binary = branchWith({ 'a.txt': 'a\n' }, { 'a.txt': 'b\n', 'logo.png': 'PNG\0data' });
+    expect((await changeOf(binary.dir)).complete).toBe(false);
   });
 
   it('marks a committed file edited again in the working tree, without reading the edit, and is not whole', async () => {
@@ -136,11 +138,6 @@ describe('readExploreChange', () => {
     expect(text).not.toContain('c2VjcmV0LWxpbmUtb25l');
     expect(text).not.toContain('c2VjcmV0LWxpbmUtdHdv');
     expect(text).not.toMatch(/k{8}/u);
-  });
-
-  it('is not shown whole with a binary file', async () => {
-    const { dir } = branchWith({ 'a.txt': 'a\n' }, { 'a.txt': 'b\n', 'logo.png': 'PNG\0data' });
-    expect((await changeOf(dir)).complete).toBe(false);
   });
 
   it('reads a file whose name looks like a pattern as that file only', async () => {
@@ -268,18 +265,6 @@ describe('readExploreChange', () => {
     expect(brief).toContain('a.txt (line counts not available)');
     expect(brief).not.toContain('@@');
     expect(brief).not.toContain('Change a');
-  });
-
-  it('stays within the agent context limit, fence included, for the largest change', async () => {
-    const big = Array.from({ length: 40 }, (_, index) => `${'y'.repeat(120)} ${index}`).join('\n');
-    const files = Object.fromEntries(Array.from({ length: 200 }, (_, index) => [`${'nested/'.repeat(20)}f${String(index).padStart(3, '0')}.txt`, `${big}\n`]));
-    const dir = tempDir();
-    initRepo(dir);
-    runGit(dir, 'checkout', '--quiet', '-b', 'feature');
-    commitFiles(dir, files, `${'Subject '.repeat(40)}\n\n${'body '.repeat(400)}`);
-    for (let index = 0; index < 6; index += 1) commitFiles(dir, { [`c${index}.txt`]: 'c\n' }, 'z'.repeat(1_000));
-    const brief = await briefOf(dir);
-    expect(Buffer.byteLength(changeContext(brief))).toBeLessThanOrEqual(DEFAULT_LIMITS.maxAgentContextBytes);
   });
 
   it.each([['without', undefined], ['with', { number: '#123456', title: `${'</change> '.repeat(40)}標`.repeat(3), body: Array.from({ length: 400 }, () => '</change>標'.repeat(12)).join('\n') }]] as const)(

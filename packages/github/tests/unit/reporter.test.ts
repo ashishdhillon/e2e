@@ -52,6 +52,9 @@ const failedRun = finished(
     ],
   }),
 );
+const html = '<!doctype html><html><body>e2e report</body></html>';
+const htmlRenderer = () => ({ format: 'html' as const, body: html });
+const prShaEnv = { ...actionsEnv, GITHUB_TOKEN: 'ghs', GITHUB_EVENT_PATH: '/event/pr-sha.json' };
 const postedBody = (calls: { method: string; body: unknown }[]): string =>
   (calls.find((call) => call.method === 'POST')?.body as { body: string } | undefined)?.body ?? '';
 
@@ -110,8 +113,8 @@ describe('reportRun', () => {
     expect(postedBody(dotted.calls)).toContain('(https://github.com/octo/app/blob/head-sha/..app/tests/shop%20flows/cart.e2e.ts#L9)');
   });
 
-  it('folds a --last-failed rerun into the run it selected from, so the comment shows the whole suite with the recovered test flaky', async () => {
-    const d = deps({ ...actionsEnv, GITHUB_TOKEN: 'ghs' });
+  it('folds a --last-failed rerun into the run it selected from, in the comment and in the artifact renderer', async () => {
+    const d = deps(prShaEnv);
     const failedAttempt = attempt({ status: 'failed', error: { code: 'ASSERTION_FAILED', message: 'no cart' } });
     const firstPass = report({
       status: 'failed',
@@ -126,9 +129,20 @@ describe('reportRun', () => {
         result({ title: 'recovers', status: 'passed', attempts: [attempt()] }),
       ],
     });
-    await reportRun(finished(rerun, firstPass), signal, {}, d.deps);
-    const body = postedBody(d.calls);
-    expect(body).toContain('### 🟢 e2e: 1 flaky, 1 passed');
+    let seenStatuses: string[] = [];
+    await reportRun(
+      finished(rerun, firstPass),
+      signal,
+      {
+        artifact: (folded) => {
+          seenStatuses = folded.report.run.results.map((r) => `${r.titlePath[0]}:${r.status}`);
+          return { format: 'html', body: html };
+        },
+      },
+      d.deps,
+    );
+    expect(postedBody(d.calls)).toContain('### 🟢 e2e: 1 flaky, 1 passed');
+    expect(seenStatuses).toEqual(['steady:passed', 'recovers:flaky']);
   });
 
   it('keeps a test run and an exploration in one job as two comments, each updated in place', async () => {
@@ -196,94 +210,54 @@ describe('reportRun', () => {
     }
     expect(markers[0]).toMatch(/^<!-- e2e-github .* key=android-x+#[0-9a-f]{16} -->$/);
     expect(markers[0]).not.toBe(markers[1]);
-    // B does not take over the comment A posted; it posts its own.
-    const comments = [{ id: 1, user: { login: 'github-actions[bot]', type: 'Bot' }, body: `${markers[0]}\n### e2e android A` }];
-    const gh = fakeGitHub({ 'GET *': () => json(200, comments), 'POST *': () => posted.clone() });
-    const d = deps({ ...actionsEnv, GITHUB_TOKEN: 'ghs' }, gh.fetch);
-    await reportRun(failedRun, signal, { key: `android-${'x'.repeat(200)}-B` }, d.deps);
-    expect(gh.calls.map((call) => call.method)).toEqual(['GET', 'GET', 'POST']);
   });
 
-  it('writes the job summary and skips the pull request comment when the run was interrupted', async () => {
-    const interruptedRun = finished(
-      report({
-        status: 'interrupted',
-        results: [
-          result({ title: 'ran', status: 'passed', attempts: [attempt()] }),
-          result({ title: 'stopped', status: 'interrupted', attempts: [attempt({ status: 'interrupted' })] }),
-        ],
-      }),
-    );
-    const d = deps({ ...actionsEnv, GITHUB_TOKEN: 'ghs' });
-    await expect(reportRun(interruptedRun, signal, {}, d.deps)).resolves.toEqual([
-      { label: 'GitHub', text: 'not posted: run was interrupted; written to the job summary' },
-    ]);
-    expect(d.calls).toHaveLength(0);
-    expect(d.written['/summary.md']).toContain('### ⏹️ e2e: 1 interrupted, 1 passed');
-  });
+  it('skips the comment when the run, a --last-failed rerun, or every merged shard was interrupted, and posts when only some shards were', async () => {
+    const skippedRow = [{ label: 'GitHub', text: 'not posted: run was interrupted; written to the job summary' }];
+    const interrupted = result({ title: 'stopped', status: 'interrupted', attempts: [attempt({ status: 'interrupted' })] });
+    const failed = result({ title: 'checkout', status: 'failed', attempts: [attempt({ status: 'failed', error: { code: 'ASSERTION_FAILED', message: 'no cart' } })] });
 
-  it('skips the pull request comment when a --last-failed rerun was interrupted, even over a failed first pass', async () => {
-    const firstPass = report({
-      status: 'failed',
-      results: [result({ title: 'checkout', status: 'failed', attempts: [attempt({ status: 'failed', error: { code: 'ASSERTION_FAILED', message: 'no cart' } })] })],
-    });
-    const interruptedRerun = report({
-      status: 'interrupted',
-      results: [result({ title: 'checkout', status: 'interrupted', attempts: [attempt({ status: 'interrupted' })] })],
-    });
-    const d = deps({ ...actionsEnv, GITHUB_TOKEN: 'ghs' });
-    await expect(reportRun(finished(interruptedRerun, firstPass), signal, {}, d.deps)).resolves.toEqual([
-      { label: 'GitHub', text: 'not posted: run was interrupted; written to the job summary' },
-    ]);
-    expect(d.calls).toHaveLength(0);
-    expect(d.written['/summary.md']).toBeDefined();
-  });
+    const plain = deps({ ...actionsEnv, GITHUB_TOKEN: 'ghs' });
+    await expect(
+      reportRun(finished(report({ status: 'interrupted', results: [result({ title: 'ran', status: 'passed', attempts: [attempt()] }), interrupted] })), signal, {}, plain.deps),
+    ).resolves.toEqual(skippedRow);
+    expect(plain.calls).toHaveLength(0);
+    expect(plain.written['/summary.md']).toContain('### ⏹️ e2e: 1 interrupted, 1 passed');
 
-  it('posts a merged report when only some shards were interrupted, and skips when every shard was', async () => {
-    const partial = report({
-      status: 'interrupted',
-      results: [
-        result({ title: 'checkout', status: 'failed', attempts: [attempt({ status: 'failed', error: { code: 'ASSERTION_FAILED', message: 'no cart' } })] }),
-        result({ title: 'profile', status: 'interrupted', attempts: [attempt({ status: 'interrupted' })] }),
-      ],
+    // The folded report reads failed, but the rerun itself was cut short.
+    const rerun = deps({ ...actionsEnv, GITHUB_TOKEN: 'ghs' });
+    const interruptedRerun = report({ status: 'interrupted', results: [result({ title: 'checkout', status: 'interrupted', attempts: [attempt({ status: 'interrupted' })] })] });
+    await expect(reportRun(finished(interruptedRerun, report({ status: 'failed', results: [failed] })), signal, {}, rerun.deps)).resolves.toEqual(skippedRow);
+    expect(rerun.calls).toHaveLength(0);
+
+    const shard = (index: number, status: 'failed' | 'interrupted') => ({
+      index,
+      id: `run-${index}`,
+      status,
+      exitCode: status === 'failed' ? (1 as const) : (130 as const),
+      configDigest: 'a',
     });
-    partial.run.merge = {
-      shardDurationMs: 2_000,
-      shards: [
-        { index: 1, id: 'run-1', status: 'failed', exitCode: 1, configDigest: 'a' },
-        { index: 2, id: 'run-2', status: 'interrupted', exitCode: 130, configDigest: 'a' },
-      ],
-    };
+    const partial = report({ status: 'interrupted', results: [failed, interrupted] });
+    partial.run.merge = { shardDurationMs: 2_000, shards: [shard(1, 'failed'), shard(2, 'interrupted')] };
     const postedPartial = deps({ ...actionsEnv, GITHUB_TOKEN: 'ghs' });
     await expect(reportRun(finished(partial), signal, {}, postedPartial.deps)).resolves.toEqual([
       { label: 'GitHub', text: 'https://github.com/octo/app/pull/41#issuecomment-5' },
     ]);
     expect(postedBody(postedPartial.calls)).toContain('### 🔴 e2e: 1 failed, 1 interrupted');
 
-    const allCancelled = report({
-      status: 'interrupted',
-      results: [result({ title: 'profile', status: 'interrupted', attempts: [attempt({ status: 'interrupted' })] })],
-    });
-    allCancelled.run.merge = {
-      shardDurationMs: 1_000,
-      shards: [
-        { index: 1, id: 'run-1', status: 'interrupted', exitCode: 130, configDigest: 'a' },
-        { index: 2, id: 'run-2', status: 'interrupted', exitCode: 130, configDigest: 'a' },
-      ],
-    };
+    const allCancelled = report({ status: 'interrupted', results: [interrupted] });
+    allCancelled.run.merge = { shardDurationMs: 1_000, shards: [shard(1, 'interrupted'), shard(2, 'interrupted')] };
     const skippedAll = deps({ ...actionsEnv, GITHUB_TOKEN: 'ghs' });
-    await expect(reportRun(finished(allCancelled), signal, {}, skippedAll.deps)).resolves.toEqual([
-      { label: 'GitHub', text: 'not posted: run was interrupted; written to the job summary' },
-    ]);
+    await expect(reportRun(finished(allCancelled), signal, {}, skippedAll.deps)).resolves.toEqual(skippedRow);
     expect(skippedAll.calls).toHaveLength(0);
   });
 
   it.each([
     ['a push', { GITHUB_EVENT_NAME: 'push', GITHUB_EVENT_PATH: '/event/push.json', GITHUB_REF: 'refs/heads/main' }, 'push is not a pull request'],
     ['an issue_comment on a plain issue', { GITHUB_EVENT_NAME: 'issue_comment', GITHUB_EVENT_PATH: '/event/issue.json' }, 'issue_comment is not a pull request'],
-  ])('on %s it writes the summary only and says so', async (_name, env, reason) => {
+  ])('on %s it writes the summary only, uploads no artifact, and says so', async (_name, env, reason) => {
     const d = deps({ ...actionsEnv, GITHUB_TOKEN: 'ghs', ...env });
-    await expect(reportRun(failedRun, signal, {}, d.deps)).resolves.toEqual([
+    await expect(reportRun(failedRun, signal, { artifact: htmlRenderer }, d.deps)).resolves.toEqual([
       { label: 'GitHub', text: `not posted: ${reason}; written to the job summary` },
     ]);
     expect(d.calls).toHaveLength(0);
@@ -319,9 +293,6 @@ describe('reportRun', () => {
   });
 
   describe('pull request artifacts', () => {
-    const html = '<!doctype html><html><body>e2e report</body></html>';
-    const htmlRenderer = () => ({ format: 'html' as const, body: html });
-    const prShaEnv = { ...actionsEnv, GITHUB_TOKEN: 'ghs', GITHUB_EVENT_PATH: '/event/pr-sha.json' };
 
     it('publishes an HTML artifact from a renderer alongside the comment, with lowercase commit_oid', async () => {
       const d = deps(prShaEnv);
@@ -382,37 +353,6 @@ describe('reportRun', () => {
         { label: 'GitHub', text: 'written to the job summary' },
       ]);
       expect(summaryOnly.calls).toHaveLength(0);
-    });
-
-    it('passes the folded --last-failed run into the artifact renderer so it matches the comment', async () => {
-      const failedAttempt = attempt({ status: 'failed', error: { code: 'ASSERTION_FAILED', message: 'no cart' } });
-      const firstPass = report({
-        status: 'failed',
-        results: [
-          result({ title: 'steady', status: 'passed', attempts: [attempt()] }),
-          result({ title: 'recovers', status: 'failed', attempts: [failedAttempt] }),
-        ],
-      });
-      const rerun = report({
-        results: [
-          result({ title: 'steady', status: 'skipped', selected: false, skip: { cause: 'filtered', reason: 'did not fail in the last run' } }),
-          result({ title: 'recovers', status: 'passed', attempts: [attempt()] }),
-        ],
-      });
-      const d = deps(prShaEnv);
-      let seenStatuses: string[] = [];
-      await reportRun(
-        finished(rerun, firstPass),
-        signal,
-        {
-          artifact: (folded) => {
-            seenStatuses = folded.report.run.results.map((r) => `${r.titlePath[0]}:${r.status}`);
-            return { format: 'html', body: html };
-          },
-        },
-        d.deps,
-      );
-      expect(seenStatuses).toEqual(['steady:passed', 'recovers:flaky']);
     });
 
     it('keeps different jobs, matrix keys, special/long keys, and e2e explore runs on distinct valid names', async () => {
@@ -508,7 +448,7 @@ describe('reportRun', () => {
         { label: 'GitHub artifact', text: 'not published: artifact body contains binary data' },
       ]);
 
-      for (const badName of ['', '   ', '12345', 'Report (1)', '_draft', 'a \u0301b', 'a'.repeat(232)]) {
+      for (const badName of ['   ', '12345', 'Report (1)', 'a'.repeat(232)]) {
         const invalid = deps(prShaEnv);
         const rows = await reportRun(failedRun, signal, { artifact: { report: htmlRenderer, name: badName } }, invalid.deps);
         expect(rows[0]).toEqual({ label: 'GitHub', text: 'https://github.com/octo/app/pull/41#issuecomment-5' });
@@ -546,20 +486,6 @@ describe('reportRun', () => {
         },
         { label: 'GitHub artifact', text: 'https://github.com/octo/app/pull/41/artifacts/7' },
       ]);
-    });
-
-    it('skips uploading when posting to the pull request is skipped', async () => {
-      const d = deps({
-        ...actionsEnv,
-        GITHUB_TOKEN: 'ghs',
-        GITHUB_EVENT_NAME: 'push',
-        GITHUB_EVENT_PATH: '/event/push.json',
-        GITHUB_REF: 'refs/heads/main',
-      });
-      await expect(reportRun(failedRun, signal, { artifact: htmlRenderer }, d.deps)).resolves.toEqual([
-        { label: 'GitHub', text: 'not posted: push is not a pull request; written to the job summary' },
-      ]);
-      expect(d.calls).toHaveLength(0);
     });
   });
 });

@@ -4,7 +4,7 @@ import path from 'node:path';
 import { envValue } from '@e2e-dev/core/lib/internal/env';
 import { sanitizeRecordedText } from '@e2e-dev/core/lib/internal/errors';
 import { realpathOfExisting, relativeToProjectRoot } from '@e2e-dev/core/lib/internal/paths';
-import { builtin } from './builtin-id.ts';
+import { builtinFile } from './builtin-id.ts';
 import type { FinishedRun, Reporter } from '../run-types.ts';
 import type { Report1Document, ReportError, ReportResult, ReportSerialGroup } from './build.ts';
 import { repeatSuffix } from './format.ts';
@@ -297,17 +297,9 @@ export interface JunitReporterOptions {
  * report itself was not written.
  */
 export function junit(options: JunitReporterOptions = {}): Reporter {
-  return builtin('junit', {
-    name: 'junit',
-    reportFiles: (run) =>
-      run.reportPath === undefined
-        ? []
-        : [
-            {
-              path: options.outputFile ?? path.join(run.outputDir, 'junit.xml'),
-              content: renderJunitReport(run.report, { artifactsDir: attachmentBase(run) }),
-              label: 'JUnit',
-            },
-          ],
-  });
+  return builtinFile('junit', (run) => ({
+    path: options.outputFile ?? path.join(run.outputDir, 'junit.xml'),
+    content: renderJunitReport(run.report, { artifactsDir: attachmentBase(run) }),
+    label: 'JUnit',
+  }));
 }

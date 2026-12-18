@@ -67,7 +67,6 @@ export type {
   LocatorAction,
   LocatorActionKind,
   LocatorExpression,
-  Momentum,
   NodeRef,
   ObservationPixels,
   ParsedKey,
@@ -79,6 +78,7 @@ export type {
   SelectOption,
   SemanticNode,
   SemanticQuery,
+  SwipeAction,
   TextPattern,
   ViewportIntersection,
   ViewportPoint,
@@ -92,6 +92,7 @@ export {
   OBSERVED_NAME_LIMIT,
   OBSERVED_TEXT_LIMIT,
   POINTER_ACTION_KINDS,
+  SCROLL_STEP,
   isTimeoutReason,
   parseKey,
 } from './contract.ts';

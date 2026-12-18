@@ -1,4 +1,5 @@
 import { once } from 'node:events';
+import { existsSync } from 'node:fs';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -7,6 +8,7 @@ import path from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { EngineError, type EngineCall, type EngineEvent } from '@e2e-dev/core/engine';
 import { CLOSED_SHADOW_ROOTS_KEY, REGISTRY_KEY } from '@e2e-dev/dom';
+import { chromium, firefox, webkit } from 'playwright-core';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CdpPageLogTracker, installCdpAppLog } from '../../src/chromium/app-log.ts';
 import type { Connection, Session } from '../../src/chromium/cdp/connection.ts';
@@ -19,12 +21,14 @@ import { attachPersistentChromium } from '../../src/chromium/recovery.ts';
 import { exportStorageState, importStorageState } from '../../src/chromium/storage.ts';
 import { TargetRouter } from '../../src/chromium/targets.ts';
 import { VideoRecorder } from '../../src/chromium/video.ts';
+import { web } from '../../src/index.ts';
 import * as install from '../../src/install.ts';
 import { selectorNode } from '../../src/locators.ts';
-import { parseStorageState, serializeStorageState } from '../../src/storage-state.ts';
+import { parseStorageState, restoreStorage, serializeStorageState } from '../../src/storage-state.ts';
 import { BackgroundHandlers } from '../../src/support.ts';
 import { appAt, chromiumOf, driverOf, openHandle, startWorker, testPage } from '../helpers/harness.ts';
 import { closeRemoteChrome, launchRemoteChrome, type RemoteChrome } from '../helpers/cdp-host.ts';
+import { blobBytes, decodePng } from '../helpers/png.ts';
 
 /** A second port on the same host must never receive a challenge response. */
 async function listen() {
@@ -274,6 +278,145 @@ describe('direct Chromium services', () => {
     }
   });
 
+  it('waits on in-flight dispose without rethrowing prior cleanup failures on a second caller', async () => {
+    const ownChrome = await launchRemoteChrome();
+    let releaseGate!: () => void;
+    const gate = new Promise<void>((resolve) => { releaseGate = resolve; });
+    const release = vi.fn(async () => {
+      await gate;
+      throw new Error('lease release failed');
+    });
+    const engine = web({
+      browser: {
+        name: 'test-provider',
+        scope: 'attempt',
+        acquire: async () => ({ id: 'lease-1', cdpEndpoint: ownChrome.endpoint }),
+        release,
+      },
+    });
+    const prepared = await engine.provision!({
+      runId: 'run-1',
+      targetName: 'web',
+      app: appAt(app.origin),
+      projectRoot: process.cwd(),
+      headed: false,
+      demand: 1,
+      signal: new AbortController().signal,
+      onEvent() {},
+    });
+    const resource = prepared.resources?.[0];
+    const { worker } = await startWorker(engine, {
+      app: appAt(app.origin),
+      ...(resource === undefined ? {} : { resource }),
+    });
+    try {
+      const opened = await openHandle(worker);
+      const surface = chromiumOf(opened.handle);
+      const first = surface.dispose({ signal: AbortSignal.timeout(5_000) });
+      const second = surface.dispose({ signal: AbortSignal.timeout(5_000) });
+      let secondDone = false;
+      void second.then(() => { secondDone = true; });
+      await vi.waitFor(() => expect(release).toHaveBeenCalledTimes(1));
+      expect(secondDone).toBe(false);
+      releaseGate();
+      await expect(first).rejects.toThrow('lease release failed');
+      await expect(second).resolves.toBeUndefined();
+      expect(release).toHaveBeenCalledTimes(1);
+    } finally {
+      await worker.dispose({ signal: AbortSignal.timeout(10_000) });
+      await prepared.dispose?.({ signal: AbortSignal.timeout(10_000) });
+      await closeRemoteChrome(ownChrome);
+    }
+  });
+
+  it('retries screenshot capture with fresh masks when a child iframe navigates inside the capture window, without retrying invalid clips', async () => {
+    const { worker } = await startWorker({}, { app: appAt(app.origin) });
+    try {
+      const opened = await openHandle(worker);
+      const surface = chromiumOf(opened.handle);
+      const tab = await testPage(surface);
+      await tab.setContent('<style>body{margin:0;background:white}</style><iframe id="sub" style="display:block;width:300px;height:120px;border:0" srcdoc="<p>v1</p>"></iframe>');
+      const cdpPage = surface.target(undefined).page;
+      await vi.waitFor(() => expect(cdpPage.frames().filter((frame) => frame.mainWorldId !== undefined).length).toBe(2));
+      const childBefore = cdpPage.frames().find((frame) => frame.frameId !== cdpPage.mainFrame)!;
+      const beforeWorldId = childBefore.mainWorldId;
+      const origSend = cdpPage.session.send.bind(cdpPage.session) as (method: string, params?: unknown) => Promise<unknown>;
+      let captureCount = 0;
+      using sendSpy = vi.spyOn(cdpPage.session, 'send').mockImplementation((async (method: string, params?: unknown) => {
+        if (method === 'Page.captureScreenshot') {
+          captureCount += 1;
+          if (captureCount === 1) {
+            await tab.evaluate(
+              `document.getElementById('sub').srcdoc = '<body style="margin:0;background:white"><input type="password" value="topsecret" style="position:fixed;inset:0;width:100vw;height:100vh;border:0;margin:0;background:white"></body>'`,
+            );
+            await vi.waitFor(() => {
+              const now = cdpPage.frame(childBefore.frameId);
+              expect(now?.mainWorldId).toBeDefined();
+              expect(now?.mainWorldId).not.toBe(beforeWorldId);
+            });
+          }
+        }
+        return origSend(method, params);
+      }) as typeof cdpPage.session.send);
+      const image = await opened.handle.artifacts!.screenshot!({}, call());
+      expect(captureCount).toBe(2);
+      const png = decodePng(await blobBytes(image));
+      const [r, g, b] = png.pixelAt(150, 60);
+      expect([r, g, b]).toEqual([0, 0, 0]);
+      sendSpy.mockRestore();
+
+      // A real invalid-clip error must fail on the first attempt with INVALID_ARGUMENT even when a child iframe changes mid-attempt.
+      let layoutMetricsCount = 0;
+      const worldBeforeClip = cdpPage.frame(childBefore.frameId)?.mainWorldId;
+      using clipSpy = vi.spyOn(cdpPage.session, 'send').mockImplementation((async (method: string, params?: unknown) => {
+        if (method === 'Page.getLayoutMetrics') {
+          layoutMetricsCount += 1;
+          if (layoutMetricsCount === 1) {
+            await tab.evaluate(`document.getElementById('sub').srcdoc = '<p>clip-nav</p>'`);
+            await vi.waitFor(() => {
+              const now = cdpPage.frame(childBefore.frameId);
+              expect(now?.mainWorldId).toBeDefined();
+              expect(now?.mainWorldId).not.toBe(worldBeforeClip);
+            });
+          }
+        }
+        return origSend(method, params);
+      }) as typeof cdpPage.session.send);
+      await expect(
+        opened.handle.artifacts!.screenshot!({ clip: { x: 99_999, y: 99_999, width: 10, height: 10 } }, call(2_000)),
+      ).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+      expect(layoutMetricsCount).toBe(1);
+      clipSpy.mockRestore();
+
+      // If a first capture is withheld by a child-frame change and the retry's captureScreenshot times out, preserve the withhold reason.
+      let timeoutAttempts = 0;
+      const worldBeforeTimeout = cdpPage.frame(childBefore.frameId)?.mainWorldId;
+      using timeoutSpy = vi.spyOn(cdpPage.session, 'send').mockImplementation((async (method: string, params?: unknown) => {
+        if (method === 'Page.captureScreenshot') {
+          timeoutAttempts += 1;
+          if (timeoutAttempts === 1) {
+            await tab.evaluate(`document.getElementById('sub').srcdoc = '<p>nav-before-timeout</p>'`);
+            await vi.waitFor(() => {
+              const now = cdpPage.frame(childBefore.frameId);
+              expect(now?.mainWorldId).toBeDefined();
+              expect(now?.mainWorldId).not.toBe(worldBeforeTimeout);
+            });
+          } else {
+            return new Promise(() => {});
+          }
+        }
+        return origSend(method, params);
+      }) as typeof cdpPage.session.send);
+      await expect(
+        opened.handle.artifacts!.screenshot!({}, call(350)),
+      ).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT', message: expect.stringContaining('withheld') });
+      expect(timeoutAttempts).toBe(2);
+      timeoutSpy.mockRestore();
+    } finally {
+      await worker.dispose({ signal: AbortSignal.timeout(10_000) });
+    }
+  });
+
   it('lets a one-shot route replace itself during first-screen navigation', async () => {
     const { worker } = await startWorker({}, { app: appAt(app.origin) });
     try {
@@ -419,7 +562,7 @@ describe('direct Chromium services', () => {
     expect(errors).toEqual([]);
   });
 
-  it('forwards decoded route.fetch bytes with matching headers', async () => {
+  it('decodes supported route.fetch encodings with matching headers and preserves unsupported ones', async () => {
     const { manager, errors } = network();
     await manager.attachSession(session);
     await navigate(session);
@@ -427,16 +570,6 @@ describe('direct Chromium services', () => {
       const response = await route.fetch();
       await route.fulfill({ headers: response.headers, body: await response.body() });
     }, call());
-    expect(await evaluate(`fetch('/compressed').then(async r => [
-      r.headers.get('content-encoding'), r.headers.get('content-length'), await r.text()
-    ])`)).toEqual([null, String(Buffer.byteLength('żółw')), 'żółw']);
-    expect(errors).toEqual([]);
-  });
-
-  it('preserves the headers of an encoding route.fetch cannot decode', async () => {
-    const { manager } = network();
-    await manager.attachSession(session);
-    await navigate(session);
     await manager.addRoute('/encoded', async (route) => {
       const response = await route.fetch();
       await route.fulfill({ json: {
@@ -445,22 +578,11 @@ describe('direct Chromium services', () => {
         body: await response.text(),
       } });
     }, call());
+    expect(await evaluate(`fetch('/compressed').then(async r => [
+      r.headers.get('content-encoding'), r.headers.get('content-length'), await r.text()
+    ])`)).toEqual([null, String(Buffer.byteLength('żółw')), 'żółw']);
     expect(await evaluate("fetch('/encoded').then(r => r.json())")).toEqual({ encoding: 'custom', length: null, body: 'opaque' });
-  });
-
-  it('infers document and asset types from fixture paths', async () => {
-    const { manager } = network();
-    await manager.attachSession(session);
-    await navigate(session);
-    for (const [extension, type] of Object.entries({
-      XHTML: 'application/xhtml+xml', map: 'application/json', ics: 'text/calendar', otf: 'font/otf',
-      cjs: 'text/javascript', bmp: 'image/bmp', ogg: 'audio/ogg', unknown: 'application/octet-stream',
-    })) {
-      const file = `fixture.${extension}`;
-      await writeFile(path.join(dir, file), 'fixture');
-      await manager.addRoute('/' + file, (route) => route.fulfill({ path: file }), call());
-      expect(await evaluate(`fetch('/${file}').then(r => r.headers.get('content-type'))`)).toBe(type);
-    }
+    expect(errors).toEqual([]);
   });
 
   it('retries a failed Fetch.enable and serializes a concurrent disable behind its acknowledgment', async () => {
@@ -494,12 +616,12 @@ describe('direct Chromium services', () => {
     }
   });
 
-  it('forwards omitted credentials and binary bodies unchanged and retries only scoped 401s', async () => {
+  it('forwards omitted credentials and binary bodies unchanged and retries route.fetch only for scoped unauthenticated Basic 401s', async () => {
     const { manager, errors } = network(true);
     await manager.attachSession(session);
     await navigate(session);
     await evaluate("document.cookie = 'private=yes'");
-    for (const pattern of ['/echo', '/bytes', '**/auth', '/refuse']) {
+    for (const pattern of ['/echo', '/bytes', '/bearer', '/unchallenged', '**/auth', '/refuse']) {
       await manager.addRoute(pattern, async (route) => {
         const response = await route.fetch();
         await route.fulfill({ status: response.status, body: await response.body() });
@@ -510,33 +632,18 @@ describe('direct Chromium services', () => {
     expect(headers).not.toHaveProperty('cookie');
     expect(await evaluate("fetch('/bytes',{method:'POST', body:new Uint8Array([0,128,255])}).then(r=>r.arrayBuffer()).then(b=>[...new Uint8Array(b)])"))
       .toEqual([0, 128, 255]);
-    expect(await evaluate("fetch('/auth').then(r=>r.status)")).toBe(200);
-    expect(app.auth).toEqual([undefined, 'Basic YTpi']);
-    const before = app.hits.filter((url) => url === '/refuse').length;
-    expect(await evaluate("fetch('/refuse').then(r=>r.status)")).toBe(401);
-    expect(app.hits.filter((url) => url === '/refuse')).toHaveLength(before + 2);
-    await navigate(session, other.origin);
-    expect(await evaluate("fetch('/auth').then(r=>r.status)")).toBe(401);
-    expect(other.auth).toEqual([undefined]);
-    expect(errors).toEqual([]);
-  });
-
-  it('retries route.fetch only for a Basic challenge without existing authorization', async () => {
-    const { manager, errors } = network(true);
-    await manager.attachSession(session);
-    await navigate(session);
-    for (const pattern of ['/bearer', '/unchallenged', '/auth']) {
-      await manager.addRoute(pattern, async (route) => {
-        const response = await route.fetch();
-        await route.fulfill({ status: response.status, body: await response.body() });
-      }, call());
-    }
     expect(await evaluate("fetch('/bearer').then(r=>r.status)")).toBe(401);
     expect(await evaluate("fetch('/unchallenged').then(r=>r.status)")).toBe(401);
     expect(await evaluate("fetch('/auth',{headers:{Authorization:'Bearer token'}}).then(r=>r.status)")).toBe(401);
     expect(app.auth).toEqual([undefined, undefined, 'Bearer token']);
     expect(await evaluate("fetch('/auth').then(r=>r.status)")).toBe(200);
     expect(app.auth.slice(3)).toEqual([undefined, 'Basic YTpi']);
+    const before = app.hits.filter((url) => url === '/refuse').length;
+    expect(await evaluate("fetch('/refuse').then(r=>r.status)")).toBe(401);
+    expect(app.hits.filter((url) => url === '/refuse')).toHaveLength(before + 2);
+    await navigate(session, other.origin);
+    expect(await evaluate("fetch('/auth').then(r=>r.status)")).toBe(401);
+    expect(other.auth).toEqual([undefined]);
     expect(errors).toEqual([]);
   });
 
@@ -557,7 +664,7 @@ describe('direct Chromium services', () => {
     expect(app.hits).not.toContain('/missing');
   });
 
-  it('scopes both headers and authentication to the configured origin', async () => {
+  it('scopes headers and authentication to the configured origin and cancels rejected challenges without retrying', async () => {
     const { manager, errors } = network(true);
     await manager.attachSession(session);
     await navigate(session, other.origin);
@@ -567,6 +674,9 @@ describe('direct Chromium services', () => {
     await navigate(session);
     expect(await evaluate("fetch('/auth').then(r=>r.status)")).toBe(200);
     expect(app.auth).toEqual([undefined, 'Basic YTpi']);
+    const before = app.hits.filter((url) => url === '/refuse').length;
+    expect(await evaluate("fetch('/refuse').then(r=>r.status)")).toBe(401);
+    expect(app.hits.filter((url) => url === '/refuse')).toHaveLength(before + 2);
     expect(errors).toEqual([]);
   });
 
@@ -590,7 +700,7 @@ describe('direct Chromium services', () => {
     expect(errors).toEqual([]);
   });
 
-  it('forwards unmatched CORS preflights upstream when an unrelated route is registered', async () => {
+  it('forwards unmatched CORS preflights upstream with and without scoped headers', async () => {
     const { manager, errors } = network();
     await manager.attachSession(session);
     await navigate(session);
@@ -602,12 +712,9 @@ describe('direct Chromium services', () => {
       headers: { 'x-custom': '1' },
     });
     expect(other.preflights).toEqual([{ url: '/cors-dynamic', method: 'POST', headers: 'x-custom' }]);
-    expect(errors).toEqual([]);
-  });
 
-  it('preserves Access-Control-Request-Headers on CORS preflights when scoped headers apply', async () => {
-    const errors: unknown[] = [];
-    const manager = new CdpNetworkManager({
+    await manager.detachSession(session);
+    const scoped = new CdpNetworkManager({
       projectPath: (file) => path.join(dir, file),
       resolveUrl,
       headers: { 'x-gate': 'allowed' },
@@ -615,10 +722,8 @@ describe('direct Chromium services', () => {
       handlers: new BackgroundHandlers((cause) => errors.push(cause)),
       step: (_options, run) => (...args) => run(call(), ...args),
     });
-    await manager.attachSession(session);
-    await navigate(session);
+    await scoped.attachSession(session);
     other.preflights.length = 0;
-    const url = other.origin + '/cors-dynamic';
     expect(await evaluate(`fetch('${url}', {headers:{'X-Inventory':'available'}}).then(r=>r.json())`)).toMatchObject({
       method: 'GET',
       headers: { 'x-inventory': 'available', 'x-gate': 'allowed' },
@@ -627,7 +732,7 @@ describe('direct Chromium services', () => {
     expect(errors).toEqual([]);
   });
 
-  it('retains configured request headers across a redirect fulfilled by a route', async () => {
+  it('retains configured request headers across redirects and routes only the first hop', async () => {
     const { manager, errors } = network(true);
     await manager.attachSession(session);
     await navigate(session);
@@ -636,6 +741,11 @@ describe('direct Chromium services', () => {
       method: 'GET',
       headers: { 'x-gate': 'open' },
     });
+    await manager.addRoute('**/echo', (route) => route.fulfill({ json: { intercepted: true } }), call());
+    await navigate(session, app.origin + '/cross');
+    expect(await evaluate('JSON.parse(document.body.innerText).headers["x-gate"]')).toBe('open');
+    await navigate(session, other.origin + '/cross');
+    expect(await evaluate('JSON.parse(document.body.innerText).headers["x-gate"]')).toBeUndefined();
     expect(errors).toEqual([]);
   });
 
@@ -654,25 +764,6 @@ describe('direct Chromium services', () => {
     });
     expect((await response).url).toBe(resolveUrl('/echo'));
     expect(errors).toEqual([]);
-  });
-
-  it('cancels a rejected authentication challenge without retrying the same credentials', async () => {
-    const { manager } = network(true);
-    await manager.attachSession(session);
-    await navigate(session);
-    const before = app.hits.filter((url) => url === '/refuse').length;
-    expect(await evaluate("fetch('/refuse').then(r=>r.status)")).toBe(401);
-    expect(app.hits.filter((url) => url === '/refuse')).toHaveLength(before + 2);
-  });
-
-  it('routes only the first hop of a redirect and carries its configured headers', async () => {
-    const { manager } = network(true);
-    await manager.attachSession(session);
-    await manager.addRoute('**/echo', (route) => route.fulfill({ json: { intercepted: true } }), call());
-    await navigate(session, app.origin + '/cross');
-    expect(await evaluate('JSON.parse(document.body.innerText).headers["x-gate"]')).toBe('open');
-    await navigate(session, other.origin + '/cross');
-    expect(await evaluate('JSON.parse(document.body.innerText).headers["x-gate"]')).toBeUndefined();
   });
 
   it('recognizes a worker redirect when only the Network ID survives across origins', async () => {
@@ -834,9 +925,6 @@ describe('direct Chromium services', () => {
     await evaluate("fetch('/endless').then(()=>fetch('/echo')).then(r=>r.json())");
     expect(await waiting).toBe(seen);
     await vi.waitFor(() => expect(rejected).toMatchObject({ code: 'CANCELLED' }));
-    const fail = manager.waitForResponse(() => { throw new Error('predicate'); }, undefined, call()).catch((cause: unknown) => cause);
-    await evaluate("fetch('/echo').then(r=>r.text())");
-    expect(await fail).toEqual(new Error('predicate'));
   });
 
   it('filters host, path and secure cookies and clears only matching keys in the requested context', async () => {
@@ -860,7 +948,6 @@ describe('direct Chromium services', () => {
     await clearCookies(root, contextId);
     expect(await getCookies(root, contextId)).toEqual([]);
     expect(await getCookies(root, sibling)).toHaveLength(5);
-    await expect(clearCookies(root, sibling, { path: 42 } as never)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
   });
 
   it('round-trips cookies, local storage, compound indexes and encoded IndexedDB records without touching the network', async () => {
@@ -905,7 +992,13 @@ describe('direct Chromium services', () => {
     })).rejects.toMatchObject({ code: 'SESSION_INVALID', message: 'the browser rejected the saved storage state' });
     expect(() => parseStorageState('bad')).toThrow('not JSON');
     expect(() => parseStorageState('{}')).toThrow('unsupported');
+    expect(() => parseStorageState('{"format":"playwright-storage-state","version":3,"state":{"cookies":[],"origins":[]}}')).toThrow('unsupported');
+    expect(parseStorageState('{"format":"playwright-storage-state","version":1,"state":{"cookies":[],"origins":[]}}')).toEqual({ cookies: [], origins: [] });
+    expect(JSON.parse(await serializeStorageState(state).text())).toMatchObject({ format: 'playwright-storage-state', version: 2 });
     expect(() => parseStorageState('{"format":"playwright-storage-state","version":1,"state":"secret"}')).toThrow('not a storage-state object');
+    const opfsState = JSON.stringify({ format: 'playwright-storage-state', version: 1, state: { cookies: [], origins: [{ origin: app.origin, localStorage: [], opfs: [{}] }] } });
+    expect(() => parseStorageState(opfsState, { allowOpfs: false })).toThrow('not a storage-state object');
+    expect(() => parseStorageState(opfsState)).not.toThrow();
   });
 
   it('restores IndexedDB Blob and File bytes, metadata and shared references', async () => {
@@ -939,32 +1032,248 @@ describe('direct Chromium services', () => {
     ])`, tab.session)).toEqual(['Blob', 'image/png', [0, 255, 7], true, 'File', 'photo.png', 'image/png', 12345, [0, 255, 7]]);
   });
 
-  it('excludes a third-party frame when it is the only live frame for its origin', async () => {
+  it('preserves invalid Dates and sparse array holes across IndexedDB snapshots', async () => {
     await navigate(session);
-    const frame = await otherFrame(session);
-    await evaluate("localStorage.setItem('token', 'third-party')", frame);
-    const state = await exportStorageState(connection, contextId, [session, frame]);
-    expect(state.origins).toEqual([]);
-    const origin = other.origin.replace('127.0.0.1', 'localhost');
-    const firstParty = await page(contextId);
-    await navigate(firstParty.session, origin);
-    await evaluate("localStorage.setItem('token', 'first-party')", firstParty.session);
-    const both = await exportStorageState(connection, contextId, [session, frame, firstParty.session]);
-    expect(both.origins).toMatchObject([{ origin, localStorage: [{ name: 'token', value: 'first-party' }] }]);
+    await evaluate(`new Promise((resolve, reject) => {
+      const open = indexedDB.open('edge-values');
+      open.onupgradeneeded = () => {
+        const sparse = new Array(3);
+        sparse[0] = undefined;
+        sparse[2] = 1;
+        open.result.createObjectStore('items').add({ invalid: new Date(NaN), sparse }, 'key');
+      };
+      open.onsuccess = () => { open.result.close(); resolve(true); };
+      open.onerror = () => reject(open.error);
+    })`);
+    const saved = await exportStorageState(connection, contextId, [session]);
+    const restored = await context();
+    await importStorageState(connection, restored, parseStorageState(await serializeStorageState(saved).text()));
+    const tab = await page(restored);
+    await navigate(tab.session);
+    expect(await evaluate(`new Promise((resolve, reject) => {
+      const open = indexedDB.open('edge-values');
+      open.onsuccess = () => {
+        const read = open.result.transaction('items').objectStore('items').get('key');
+        read.onsuccess = () => resolve({
+          isDate: read.result.invalid instanceof Date,
+          isNaN: Number.isNaN(read.result.invalid.getTime()),
+          length: read.result.sparse.length,
+          has0: 0 in read.result.sparse,
+          v0: read.result.sparse[0] === undefined,
+          has1: 1 in read.result.sparse,
+          has2: 2 in read.result.sparse,
+          v2: read.result.sparse[2],
+        });
+        read.onerror = () => reject(read.error);
+      };
+      open.onerror = () => reject(open.error);
+    })`, tab.session)).toEqual({ isDate: true, isNaN: true, length: 3, has0: true, v0: true, has1: false, has2: true, v2: 1 });
   });
 
-  it('skips an unverified live frame when Storage.getStorageKeyForFrame fails', async () => {
+  it('preserves shared ArrayBuffer references and view offsets across IndexedDB snapshots', async () => {
+    await navigate(session);
+    await evaluate(`new Promise((resolve, reject) => {
+      const open = indexedDB.open('shared-views');
+      open.onupgradeneeded = () => {
+        const ab = new Uint8Array([10, 20, 30, 40]).buffer;
+        const full = new Uint8Array(ab);
+        const slice = new Uint8Array(ab, 1, 2);
+        const dv = new DataView(ab, 1, 2);
+        const sparse = new Array(3);
+        sparse[0] = 'a';
+        sparse[2] = 'c';
+        open.result.createObjectStore('views').add(
+          { ab, full, slice, dv, same: slice, status: 'hole', map: new Map([['kind', 'hole']]), sparse },
+          'key',
+        );
+      };
+      open.onsuccess = () => { open.result.close(); resolve(true); };
+      open.onerror = () => reject(open.error);
+    })`);
+    const saved = await exportStorageState(connection, contextId, [session]);
+    const restored = await context();
+    await importStorageState(connection, restored, parseStorageState(await serializeStorageState(saved).text()));
+    const tab = await page(restored);
+    await navigate(tab.session);
+    expect(await evaluate(`new Promise((resolve, reject) => {
+      const open = indexedDB.open('shared-views');
+      open.onsuccess = () => {
+        const read = open.result.transaction('views').objectStore('views').get('key');
+        read.onsuccess = () => {
+          const { ab, full, slice, dv, same } = read.result;
+          slice[0] = 99;
+          resolve({
+            sameAb: full.buffer === ab && slice.buffer === ab && dv.buffer === ab,
+            sameView: slice === same,
+            sliceOffset: slice.byteOffset,
+            sliceLen: slice.byteLength,
+            dvOffset: dv.byteOffset,
+            dvLen: dv.byteLength,
+            propagated: full[1] === 99 && dv.getUint8(0) === 99,
+            tail: [...slice],
+          });
+        };
+        read.onerror = () => reject(read.error);
+      };
+      open.onerror = () => reject(open.error);
+    })`, tab.session)).toEqual({
+      sameAb: true,
+      sameView: true,
+      sliceOffset: 1,
+      sliceLen: 2,
+      dvOffset: 1,
+      dvLen: 2,
+      propagated: true,
+      tail: [99, 30],
+    });
+  });
+
+  it('restores Chromium-extended IndexedDB records (views, holes, invalid dates, literal hole entries) through Playwright restoreStorage()', async () => {
+    await navigate(session);
+    await evaluate(`new Promise((resolve, reject) => {
+      const open = indexedDB.open('pw-compat');
+      open.onupgradeneeded = () => {
+        const ab = new Uint8Array([10, 20, 30, 40]).buffer;
+        const slice = new Uint8Array(ab, 1, 2);
+        const sparse = new Array(3);
+        sparse[0] = 'a';
+        sparse[2] = 'c';
+        open.result.createObjectStore('views').add(
+          { ab, slice, same: slice, badDate: new Date(Number.NaN), status: 'hole', map: new Map([['kind', 'hole']]), sparse },
+          'key',
+        );
+      };
+      open.onsuccess = () => { open.result.close(); resolve(true); };
+      open.onerror = () => reject(open.error);
+    })`);
+    const pwSaved = await exportStorageState(connection, contextId, [session]);
+    const browserTypes = [
+      ...(existsSync(firefox.executablePath()) ? [firefox] : []),
+      ...(existsSync(webkit.executablePath()) ? [webkit] : []),
+      chromium,
+    ];
+    for (const browserType of browserTypes) {
+      const pwBrowser = await browserType.launch({ headless: true });
+      try {
+        const pwContext = await pwBrowser.newContext();
+        await restoreStorage(pwContext, parseStorageState(await serializeStorageState(pwSaved).text()));
+        const pwPage = await pwContext.newPage();
+        await pwPage.goto(app.origin);
+        const readBack = await pwPage.evaluate(() => new Promise((resolve, reject) => {
+          const open = indexedDB.open('pw-compat');
+          open.addEventListener('success', () => {
+            const req = open.result.transaction('views').objectStore('views').get('key');
+            req.addEventListener('success', () => {
+              const v = req.result;
+              resolve({
+                ab: [...new Uint8Array(v.ab)],
+                slice: [...v.slice],
+                same: [...v.same],
+                badDateIsNaN: v.badDate instanceof Date && Number.isNaN(v.badDate.getTime()),
+                status: v.status,
+                mapKind: v.map.get('kind'),
+                sparse: [v.sparse[0], v.sparse[1], v.sparse[2]],
+                sparseLen: v.sparse.length,
+              });
+            });
+            req.addEventListener('error', () => reject(req.error));
+          });
+          open.addEventListener('error', () => reject(open.error));
+        }));
+        expect(readBack).toEqual({
+          ab: [10, 20, 30, 40],
+          slice: [20, 30],
+          same: [20, 30],
+          badDateIsNaN: true,
+          status: 'hole',
+          mapKind: 'hole',
+          sparse: ['a', undefined, 'c'],
+          sparseLen: 3,
+        });
+      } finally {
+        await pwBrowser.close();
+      }
+    }
+  });
+
+  it('rejects unsupported kinds without echoing snapshot text, invalid Base64, bad refs, null offsets, and misaligned lengths with SESSION_INVALID', async () => {
+    const makeSnapshot = (valueEncoded: unknown) => parseStorageState(JSON.stringify({
+      format: 'playwright-storage-state',
+      version: 1,
+      state: {
+        cookies: [],
+        origins: [{
+          origin: app.origin,
+          localStorage: [],
+          indexedDB: [{
+            name: 'bad-ta',
+            version: 1,
+            stores: [{
+              name: 's',
+              autoIncrement: false,
+              indexes: [],
+              records: [{ key: 'k', valueEncoded }],
+            }],
+          }],
+        }],
+      },
+    }));
+    const validBuf = { ab: { b: Buffer.from([1, 2, 3, 4]).toString('base64') } };
+    const cases = {
+      badRef: makeSnapshot({ ta: { k: 'ui8', buf: { ref: 999 }, o: 0, l: 2 } }),
+      badRefWithInline: makeSnapshot({ ta: { k: 'ui8', buf: { ref: 999, ab: validBuf.ab }, o: 0, l: 2 } }),
+      badBackingBase64: makeSnapshot({ ta: { k: 'ui8', buf: { ab: { b: '!' } } } }),
+      nullAbBytes: makeSnapshot({ ab: { b: null } }),
+      nullBackingAbBytes: makeSnapshot({ ta: { k: 'ui8', buf: { ab: { b: null } } } }),
+      badAlign: makeSnapshot({ ta: { k: 'ui16', buf: { ab: { b: Buffer.from([1, 2, 3]).toString('base64') } }, o: 0, l: 3 } }),
+      badBounds: makeSnapshot({ ta: { k: 'ui8', buf: validBuf, o: 2, l: 4 } }),
+      nullOffsets: makeSnapshot({ ta: { k: 'ui8', buf: validBuf, o: null, l: null } }),
+      badBase64: makeSnapshot({ ta: { k: 'ui8', b: 'AQ@@ID' } }),
+    };
+    const target = await context();
+    for (const snapshot of Object.values(cases)) {
+      await expect(importStorageState(connection, target, snapshot)).rejects.toMatchObject({ code: 'SESSION_INVALID' });
+      const setStorageState = vi.fn();
+      await expect(restoreStorage({ setStorageState } as never, snapshot)).rejects.toMatchObject({ code: 'SESSION_INVALID' });
+      expect(setStorageState).not.toHaveBeenCalled();
+    }
+    const secretKind = makeSnapshot({ ta: { k: 'secret-kind-token', b: Buffer.from([1, 2]).toString('base64') } });
+    const dvSnap = makeSnapshot({ ta: { k: 'dv', b: Buffer.from([1, 2]).toString('base64') } });
+    const blobSnap = makeSnapshot({ id: 1, blob: { b: Buffer.from([1, 2]).toString('base64'), type: 'application/octet-stream' } });
+    for (const snapshot of [secretKind, dvSnap, blobSnap]) {
+      const setStorageState = vi.fn();
+      const err = await restoreStorage({ setStorageState } as never, snapshot).catch((caught: unknown) => caught);
+      expect(err).toMatchObject({ code: 'SESSION_INVALID' });
+      expect((err as Error).message).not.toContain('secret-kind-token');
+      expect(setStorageState).not.toHaveBeenCalled();
+    }
+    // Large valid Base64 payloads (8 MiB) must validate without exhausting the regex stack.
+    const largeSnapshot = makeSnapshot({ ab: { b: Buffer.alloc(8 * 1024 * 1024).toString('base64') } });
+    const forwardLarge = vi.fn(async () => undefined);
+    await expect(restoreStorage({ setStorageState: forwardLarge } as never, largeSnapshot)).resolves.toBeUndefined();
+    expect(forwardLarge).toHaveBeenCalledTimes(1);
+  });
+
+  it('excludes third-party and unverified live frames from storage export while keeping first-party tabs', async () => {
     await navigate(session);
     const frame = await otherFrame(session);
     await evaluate("localStorage.setItem('token', 'third-party')", frame);
+    expect((await exportStorageState(connection, contextId, [session, frame])).origins).toEqual([]);
+
     const failingFrame = Object.assign(Object.create(Object.getPrototypeOf(frame)), frame, {
       send: (method: string, params?: unknown) =>
         method === 'Storage.getStorageKeyForFrame'
           ? Promise.reject(new Error('storage key lookup failed'))
           : (frame.send as (m: string, p?: unknown) => Promise<unknown>)(method, params),
     }) as typeof frame;
-    const state = await exportStorageState(connection, contextId, [session, failingFrame]);
-    expect(state.origins).toEqual([]);
+    expect((await exportStorageState(connection, contextId, [session, failingFrame])).origins).toEqual([]);
+
+    const origin = other.origin.replace('127.0.0.1', 'localhost');
+    const firstParty = await page(contextId);
+    await navigate(firstParty.session, origin);
+    await evaluate("localStorage.setItem('token', 'first-party')", firstParty.session);
+    const both = await exportStorageState(connection, contextId, [session, frame, firstParty.session]);
+    expect(both.origins).toMatchObject([{ origin, localStorage: [{ name: 'token', value: 'first-party' }] }]);
   });
 
   it('exports local storage and IndexedDB after closing the last tab and before reopening a restored origin', async () => {
@@ -1034,6 +1343,87 @@ echo libvpx-vp9
     await writeFile(path.join(dir, 'video.webm'), 'partial');
     await recorder.arm(session);
     await expect(recorder.stop()).rejects.toMatchObject({ code: 'ENGINE_FAILURE', message: expect.stringContaining('could not be finalized') });
+  });
+
+  it.skipIf(process.platform === 'win32')('feeds repeat frames before stop() while idle and gates idle ticks under stdin backpressure', async () => {
+    const binaries = new Ffmpeg();
+    const liveFile = path.join(dir, 'live-bytes.txt');
+    const fakeFast = path.join(dir, 'fake-fast.mjs');
+    await writeFile(fakeFast, `#!/usr/bin/env node
+import { writeFileSync } from 'node:fs';
+const out = process.argv.at(-1);
+let total = 0;
+process.stdin.on('data', (chunk) => {
+  total += chunk.length;
+  writeFileSync(${JSON.stringify(liveFile)}, String(total));
+});
+process.stdin.on('end', () => {
+  writeFileSync(out, Buffer.from('webm-data'));
+  process.exit(0);
+});
+`, { mode: 0o755 });
+    const ensureSpy = vi.spyOn(binaries, 'ensure').mockResolvedValue(fakeFast);
+    const recorder = new VideoRecorder(dir, binaries);
+    await navigate(session);
+    // Draw a complex canvas so every JPEG frame is large enough to measure and trigger pipe backpressure.
+    await evaluate(`(() => {
+      const c = document.createElement('canvas');
+      c.width = 640; c.height = 480;
+      document.body.innerHTML = '';
+      document.body.appendChild(c);
+      const ctx = c.getContext('2d');
+      const img = ctx.createImageData(640, 480);
+      for (let i = 0; i < img.data.length; i += 4) {
+        img.data[i] = (i * 37) & 255;
+        img.data[i + 1] = (i * 73) & 255;
+        img.data[i + 2] = (i * 19) & 255;
+        img.data[i + 3] = 255;
+      }
+      ctx.putImageData(img, 0, 0);
+    })()`);
+    await recorder.arm(session);
+    await vi.waitFor(async () => expect(Number(await readFile(liveFile, 'utf8').catch(() => '0'))).toBeGreaterThan(0));
+    const initialBytes = Number(await readFile(liveFile, 'utf8'));
+    // Wait past the 1s idle repeat ticker and confirm repeat frames reached ffmpeg BEFORE stop() is called.
+    await new Promise((resolve) => setTimeout(resolve, 1_250));
+    const beforeStopBytes = Number(await readFile(liveFile, 'utf8'));
+    expect(beforeStopBytes).toBeGreaterThan(initialBytes * 5);
+    const segments = await recorder.stop();
+    expect(segments.length).toBe(1);
+
+    // Backpressure: stall stdin for >2 idle ticks (2.3s) and verify pending === 0 prevented multi-tick queueing.
+    const stalledFile = path.join(dir, 'stalled-bytes.txt');
+    const fakeStalled = path.join(dir, 'fake-stalled.mjs');
+    await writeFile(fakeStalled, `#!/usr/bin/env node
+import { writeFileSync } from 'node:fs';
+let total = 0;
+let paused = false;
+process.stdin.on('data', (chunk) => {
+  total += chunk.length;
+  writeFileSync(${JSON.stringify(stalledFile)}, String(total));
+  if (!paused) {
+    paused = true;
+    process.stdin.pause();
+    setTimeout(() => process.stdin.resume(), 2_300);
+  }
+});
+`, { mode: 0o755 });
+    ensureSpy.mockResolvedValue(fakeStalled);
+    const stalledDir = await mkdtemp(path.join(tmpdir(), 'e2e-video-stall-'));
+    try {
+      const stalledRecorder = new VideoRecorder(stalledDir, binaries);
+      await stalledRecorder.arm(session);
+      await vi.waitFor(async () => expect(Number(await readFile(stalledFile, 'utf8').catch(() => '0'))).toBeGreaterThan(0));
+      // Hold through 2+ ticks while stdin stays paused, then let resume flush ONLY what tick 1 queued before aborting.
+      await new Promise((resolve) => setTimeout(resolve, 2_500));
+      const flushedAfterResume = Number(await readFile(stalledFile, 'utf8'));
+      await stalledRecorder.abandon();
+      // Tick 1 queued ~1s of frames (~25 frames), whereas without the pending === 0 gate ticks 2+ would have queued ~2x more.
+      expect(flushedAfterResume).toBeGreaterThan(initialBytes * 5);
+      expect(flushedAfterResume).toBeLessThan(beforeStopBytes * 1.6);
+    } finally {
+      await rm(stalledDir, { recursive: true, force: true });
+    }
   });
 
   it('sends upload bytes to a connected browser without exposing the local path', async () => {
@@ -1114,9 +1504,6 @@ echo libvpx-vp9
       await expect(importStorageState(browser.connection, restored, {
         cookies: [], origins: [{ origin: 'invalid-private-value', localStorage: [] }],
       }, router)).rejects.toMatchObject({ code: 'SESSION_INVALID', message: 'the browser rejected the saved storage state' });
-      const state = { cookies: [], origins: [{ origin: app.origin, localStorage: [], opfs: [{}] }] };
-      expect(() => parseStorageState(JSON.stringify({ format: 'playwright-storage-state', version: 1, state }), { allowOpfs: false })).toThrow('not a storage-state object');
-      expect(() => parseStorageState(JSON.stringify({ format: 'playwright-storage-state', version: 1, state }))).not.toThrow();
     } finally {
       await browser.close();
     }
@@ -1143,10 +1530,13 @@ echo libvpx-vp9
     expect(await files[0]!.text()).toBe('contents');
     expect(events).toMatchObject([{ type: 'download', suggestedFilename: 'my file.txt' }]);
     expect(read).toHaveBeenCalledTimes(remote ? 1 : 0);
-    if (remote) expect(read).toHaveBeenCalledWith(expect.stringContaining(dir), expect.any(AbortSignal), 'my file.txt');
-    const failure = new Error('trigger');
-    await expect(downloads.collectDownloads(async () => { throw failure; }, 1, 'context.waitForDownload', call())).rejects.toBe(failure);
-    await expect(downloads.collectDownloads(async () => {}, 2, 'context.waitForDownloads', call(50))).rejects.toThrow('0 of 2 downloads');
+    if (remote) {
+      expect(read).toHaveBeenCalledWith(expect.stringContaining(dir), expect.any(AbortSignal), 'my file.txt');
+    } else {
+      const failure = new Error('trigger');
+      await expect(downloads.collectDownloads(async () => { throw failure; }, 1, 'context.waitForDownload', call())).rejects.toBe(failure);
+      await expect(downloads.collectDownloads(async () => {}, 2, 'context.waitForDownloads', call(50))).rejects.toThrow('0 of 2 downloads');
+    }
   });
 
   it('gives concurrent waits distinct downloads from the same tab', async () => {

@@ -16,13 +16,13 @@ interface Encoded {
   ref?: number;
   v?: string;
   bi?: string;
-  d?: string;
+  d?: string | null;
   u?: string;
   e?: { n: string; m: string; s: string };
   r?: { p: string; f: string };
   ab?: { b: string };
   blob?: { b: string; type: string; file?: { name: string; lastModified: number } };
-  ta?: { k: string; b: string };
+  ta?: { k: string; b?: string; buf?: unknown; o?: number; l?: number };
   a?: unknown[];
   o?: { k: string; v: unknown }[];
   s?: unknown[];
@@ -32,11 +32,12 @@ interface Encoded {
 /** Runs entirely in an isolated world. CDP's own by-value JSON would lose typed arrays and dates. */
 async function originStorage(origin: string, seed?: Origin): Promise<Origin | undefined> {
   if (location.origin !== origin) throw new Error('storage origin changed');
-  const arrays = new Map<string, new (buffer: ArrayBuffer) => ArrayBufferView>([
+  type ViewCtor = (new (buffer: ArrayBuffer, byteOffset?: number, length?: number) => ArrayBufferView) & { readonly BYTES_PER_ELEMENT?: number };
+  const arrays = new Map<string, ViewCtor>([
     ['i8', Int8Array], ['ui8', Uint8Array], ['ui8c', Uint8ClampedArray], ['i16', Int16Array], ['ui16', Uint16Array],
     ['i32', Int32Array], ['ui32', Uint32Array], ['f32', Float32Array], ['f64', Float64Array], ['bi64', BigInt64Array], ['bui64', BigUint64Array],
     ['dv', DataView],
-    ...(typeof Float16Array === 'function' ? [['f16', Float16Array] as [string, new (buffer: ArrayBuffer) => ArrayBufferView]] : []),
+    ...(typeof Float16Array === 'function' ? [['f16', Float16Array] as [string, ViewCtor]] : []),
   ]);
   const base64 = (bytes: Uint8Array): string => {
     let text = '';
@@ -46,6 +47,31 @@ async function originStorage(origin: string, seed?: Origin): Promise<Origin | un
   const buffer = (encoded: string) => Uint8Array.from(atob(encoded), (char) => char.charCodeAt(0)).buffer;
   const readBlobs: (() => Promise<void>)[] = [];
   const pack = (name: 'key' | 'value', data: unknown) => {
+    const bufferUses = new Map<ArrayBufferLike, number>();
+    const walked = new Set<object>();
+    const countBuffers = (item: unknown): void => {
+      if (typeof item !== 'object' || item === null) return;
+      if (item instanceof ArrayBuffer) {
+        bufferUses.set(item, (bufferUses.get(item) ?? 0) + 1);
+        return;
+      }
+      if (ArrayBuffer.isView(item)) {
+        bufferUses.set(item.buffer, (bufferUses.get(item.buffer) ?? 0) + 1);
+        return;
+      }
+      if (walked.has(item)) return;
+      walked.add(item);
+      if (Array.isArray(item)) {
+        for (let i = 0; i < item.length; i += 1) if (i in item) countBuffers(item[i]);
+      } else if (item instanceof Map) {
+        for (const [k, v] of item) { countBuffers(k); countBuffers(v); }
+      } else if (item instanceof Set) {
+        for (const v of item) countBuffers(v);
+      } else if (Object.getPrototypeOf(item) === Object.prototype) {
+        for (const v of Object.values(item)) countBuffers(v);
+      }
+    };
+    countBuffers(data);
     const refs = new Map<object, number>();
     let plain = true;
     const encode = (item: unknown): unknown => {
@@ -58,9 +84,27 @@ async function originStorage(origin: string, seed?: Origin): Promise<Origin | un
         if (item instanceof Date) return { d: item.toJSON() };
         if (item instanceof RegExp) return { r: { p: item.source, f: item.flags } };
         if (item instanceof Error) return { e: { n: item.name, m: item.message, s: item.stack ?? '' } };
-        if (item instanceof ArrayBuffer) return { ab: { b: base64(new Uint8Array(item)) } };
+        if (item instanceof ArrayBuffer) {
+          const ref = refs.get(item);
+          if (ref !== undefined) return { ref };
+          const b = base64(new Uint8Array(item));
+          if ((bufferUses.get(item) ?? 0) <= 1) return { ab: { b } };
+          const id = refs.size + 1;
+          refs.set(item, id);
+          return { id, ab: { b } };
+        }
         for (const [k, ArrayType] of arrays) {
-          if (item instanceof ArrayType) return { ta: { k, b: base64(new Uint8Array(item.buffer, item.byteOffset, item.byteLength)) } };
+          if (item instanceof ArrayType) {
+            const ref = refs.get(item);
+            if (ref !== undefined) return { ref };
+            const shared = (bufferUses.get(item.buffer) ?? 0) > 1;
+            if (!shared && item.byteOffset === 0 && item.byteLength === item.buffer.byteLength) {
+              return { ta: { k, b: base64(new Uint8Array(item.buffer, item.byteOffset, item.byteLength)) } };
+            }
+            const id = refs.size + 1;
+            refs.set(item, id);
+            return { id, ta: { k, buf: encode(item.buffer), o: item.byteOffset, l: item.byteLength } };
+          }
         }
         const ref = refs.get(item);
         if (ref !== undefined) {
@@ -81,8 +125,12 @@ async function originStorage(origin: string, seed?: Origin): Promise<Origin | un
         if (Array.isArray(item)) {
           const out: unknown[] = [];
           for (let i = 0; i < item.length; i += 1) {
-            if (!(i in item)) plain = false;
-            out.push(encode(item[i]));
+            if (!(i in item)) {
+              plain = false;
+              out.push({ v: 'hole' });
+            } else {
+              out.push(encode(item[i]));
+            }
           }
           return { id, a: out };
         }
@@ -115,15 +163,43 @@ async function originStorage(origin: string, seed?: Origin): Promise<Origin | un
       if (tag.v === 'undefined') return undefined;
       if (tag.v !== undefined) return Number(tag.v);
       if (tag.bi !== undefined) return BigInt(tag.bi);
-      if (tag.d !== undefined) return new Date(tag.d);
+      if (tag.d !== undefined) return new Date(tag.d === null ? Number.NaN : tag.d);
       if (tag.u !== undefined) return new URL(tag.u);
       if (tag.r) return new RegExp(tag.r.p, tag.r.f);
       if (tag.e) return Object.assign(new Error(tag.e.m), { name: tag.e.n, stack: tag.e.s });
-      if (tag.ab) return buffer(tag.ab.b);
+      if (tag.ab) {
+        if (typeof tag.ab.b !== 'string') throw new Error('invalid array buffer bytes');
+        const ab = buffer(tag.ab.b);
+        if (tag.id !== undefined) refs.set(tag.id, ab);
+        return ab;
+      }
       if (tag.ta) {
         const ArrayType = arrays.get(tag.ta.k);
         if (!ArrayType) throw new Error('invalid typed array');
-        return new ArrayType(buffer(tag.ta.b));
+        const bpe = ArrayType.BYTES_PER_ELEMENT ?? 1;
+        let view: ArrayBufferView;
+        if (tag.ta.buf !== undefined) {
+          const ab = decode(tag.ta.buf);
+          if (!(ab instanceof ArrayBuffer)) throw new Error('invalid typed array buffer');
+          const offset = tag.ta.o === undefined ? 0 : tag.ta.o;
+          const byteLength = tag.ta.l === undefined ? ab.byteLength - (typeof offset === 'number' ? offset : 0) : tag.ta.l;
+          if (
+            typeof offset !== 'number' || typeof byteLength !== 'number'
+            || !Number.isInteger(offset) || !Number.isInteger(byteLength)
+            || offset < 0 || byteLength < 0 || offset + byteLength > ab.byteLength
+            || offset % bpe !== 0 || byteLength % bpe !== 0
+          ) {
+            throw new Error('invalid typed array bounds');
+          }
+          view = new ArrayType(ab, offset, ArrayType.BYTES_PER_ELEMENT === undefined ? byteLength : byteLength / bpe);
+        } else {
+          if (typeof tag.ta.b !== 'string') throw new Error('invalid typed array bytes');
+          const ab = buffer(tag.ta.b);
+          if (ab.byteLength % bpe !== 0) throw new Error('invalid typed array alignment');
+          view = new ArrayType(ab);
+        }
+        if (tag.id !== undefined) refs.set(tag.id, view);
+        return view;
       }
       const id = tag.id ?? 0;
       if (tag.blob) {
@@ -135,8 +211,13 @@ async function originStorage(origin: string, seed?: Origin): Promise<Origin | un
       }
       if (tag.a) {
         const array: unknown[] = [];
+        array.length = tag.a.length;
         refs.set(id, array);
-        for (const value of tag.a) array.push(decode(value));
+        for (let i = 0; i < tag.a.length; i += 1) {
+          const entry = tag.a[i];
+          if (typeof entry === 'object' && entry !== null && (entry as Encoded).v === 'hole') continue;
+          array[i] = decode(entry);
+        }
         return array;
       }
       if (tag.s) {

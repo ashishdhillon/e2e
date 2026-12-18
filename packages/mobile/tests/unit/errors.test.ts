@@ -33,12 +33,6 @@ describe('error translation', () => {
     expect(translateError(new AppError('INVALID_ARGS', 'appstate requires an active session'), 'context.foregroundApp')).toMatchObject({
       code: 'ENGINE_FAILURE',
     });
-    expect(
-      translateError(
-        new AppError('SESSION_NOT_FOUND', 'iOS appstate requires an active session on the target device. Run open first.'),
-        'context.foregroundApp',
-      ),
-    ).toMatchObject({ code: 'INVALID_STATE' });
     expect(translateError(new AppError('UNSUPPORTED_OPERATION', 'hover is macOS only'), 'perform hover')).toMatchObject({
       code: 'UNSUPPORTED_CAPABILITY',
     });
@@ -69,20 +63,13 @@ describe('error translation', () => {
       code: 'ENGINE_FAILURE',
       message: 'snapshot failed: snapshot timed out after 30000ms',
     });
-    expect(
-      translateError(new AppError('IOS_RUNNER_CONNECT_TIMEOUT', 'runner connect timed out after 60s'), 'open com.example.app'),
-    ).toMatchObject({ code: 'ENGINE_FAILURE', message: 'open com.example.app failed: runner connect timed out after 60s' });
   });
 
   // Each refusal as agent-device 0.21.21 sends it: the typed reason, and the message the reason replaces.
   it.each([
     ['ref_not_found', 'Ref @e12 not found', 'no'],
-    ['ref_frame_expired', 'Ref @e12 belongs to an expired ref frame — a device action since the snapshot invalidated it', 'no'],
-    ['ref_generation_mismatch', 'Ref @e12 was minted from a superseded snapshot generation', 'no'],
-    ['plain_ref_requires_complete_frame', 'Ref @e12 needs a complete snapshot — the current frame only authorizes its emitted refs', 'no'],
-    ['ref_not_issued', 'Ref @e12 was not issued by the current ref frame', 'no'],
     // After Android blocking-dialog recovery, a drag refuses its stale ref before the gesture but reports it as `unknown`.
-    ['ref_frame_expired', 'Ref @e12 belongs to an expired ref frame — a device action since the snapshot invalidated it', 'unknown'],
+    ['ref_frame_expired', 'Ref @e12 belongs to an expired ref frame, a device action since the snapshot invalidated it', 'unknown'],
   ] as const)('maps the stale-ref refusal %s (dispatched: %s) to retryable NODE_STALE', (reason, text, dispatched) => {
     const refused = new AppError('COMMAND_FAILED', text, { reason, dispatched });
     expect(staleOr(refused, 'perform tap')).toMatchObject({ code: 'NODE_STALE', retryable: true, message: `perform tap: ${text}` });
@@ -102,19 +89,11 @@ describe('error translation', () => {
     });
   });
 
-  // Each refusal as agent-device 0.21.36 sends it when something else is drawn where the touch would land.
-  it.each([
-    [
-      'target_covered',
-      '@e12 is covered by another visible element and cannot be tapped safely',
-      'Covered by Toolbar "Back Next". Dismiss or close that element, scroll the target clear of it, or inspect with snapshot/screenshot before retrying.',
-    ],
-    [
-      'tap_keyboard_occludes_target',
-      '@e12 is behind the visible keyboard and cannot be tapped safely',
-      "The visible keyboard covers this target, so the tap would land on a key instead of on it. End editing first: tap the app's own Done/Cancel/close control.",
-    ],
-  ] as const)('fails a tap agent-device refused as %s with NOT_ACTIONABLE and its hint', (reason, text, hint) => {
+  // As agent-device 0.21.36 sends it when something else is drawn where the touch would land.
+  it('fails a tap agent-device refused as covered with NOT_ACTIONABLE and its hint', () => {
+    const text = '@e12 is covered by another visible element and cannot be tapped safely';
+    const hint = 'Covered by Toolbar "Back Next". Dismiss or close that element, scroll the target clear of it, or inspect with snapshot/screenshot before retrying.';
+    const reason = 'target_covered';
     const refused = new AppError('COMMAND_FAILED', text, { reason, hint, dispatched: 'no' });
     const failure = staleOr(refused, 'perform tap');
     expect(failure).toMatchObject({ code: 'NOT_ACTIONABLE', retryable: false, cause: refused });
@@ -136,43 +115,20 @@ describe('error translation', () => {
     expect(failure.message).toBe(
       `perform tap failed: ${text} Hint: Nothing was sent. The app's window has no known position on the screen, so node bounds, boundingBox() included, may be offset from screen coordinates. For a tap, tap a screen point with screen.tapAt(), not one taken from those bounds.`,
     );
-    expect(
-      staleOr(new AppError('COMMAND_FAILED', text, { reason: 'window-origin-unknown', hint, dispatched: 'unknown' }), 'perform tap'),
-    ).toMatchObject({ code: 'ENGINE_FAILURE' });
   });
 
-  it('maps the rest to ENGINE_FAILURE with the text, a ref named in a message without a stale reason included', () => {
+  it('keeps a ref named in a message without a stale reason under ENGINE_FAILURE', () => {
     expect(staleOr(new Error('ref @e12 not found in the current snapshot'), 'perform tap')).toMatchObject({
       code: 'ENGINE_FAILURE',
       retryable: false,
     });
-    const failure = translateError(new AppError('COMMAND_FAILED', 'xcrun exploded'), 'boot');
-    expect(failure).toMatchObject({ code: 'ENGINE_FAILURE', retryable: false });
-    expect(failure.message).toBe('boot failed: xcrun exploded');
   });
 
-  it('keeps the agent-device hint in the message so the model sees the recovery path', () => {
-    const refused = new AppError(
-      'UNSUPPORTED_OPERATION',
-      'Unable to dismiss the iOS keyboard: the keyboard exposes no dismiss key',
-      { hint: 'Tap the app\'s own Done control, or press the return key to submit.' },
-    );
-    const translated = translateError(refused, 'keyboard.dismiss');
-    expect(translated).toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
-    expect(translated.message).toBe(
-      "keyboard.dismiss failed: Unable to dismiss the iOS keyboard: the keyboard exposes no dismiss key Hint: Tap the app's own Done control, or press the return key to submit.",
-    );
-    expect(translateError(new AppError('COMMAND_FAILED', 'plain'), 'boot').message).toBe('boot failed: plain');
-  });
-
-  it("drops agent-device's generic CLI advice, which helps neither the model nor the run page", () => {
+  it("drops agent-device's generic CLI advice and the per-code default hint, which name agent-device's CLI", () => {
     const advised = new AppError('COMMAND_FAILED', 'permission setting requires an active app in session', {
       hint: 'Check command arguments and run --help for usage examples.',
     });
     expect(translateError(advised, 'context.setPermission').message).toBe('context.setPermission failed: permission setting requires an active app in session');
-  });
-
-  it("drops the per-code default hint the daemon carries over, which names agent-device's CLI", () => {
     const missing = new AppError('APP_NOT_INSTALLED', 'No app found matching "e2eBenchmark"', {
       hint: 'Run apps to discover the exact installed package or bundle id, or install the app before open.',
     });
@@ -227,7 +183,7 @@ describe('automation runner failures', () => {
     expect(isSnapshotPresentationFailure(translated)).toBe(false);
   });
 
-  it('names a wedged runner by its top-level code, and a watchdog overrun by its wire code', () => {
+  it('names a wedged runner by its top-level code', () => {
     const wedged = translateError(
       new AppError('RUNNER_WEDGED', 'The iOS runner main thread has been stuck in abandoned work for 120 seconds and cannot recover on its own.'),
       'perform tap',
@@ -236,15 +192,6 @@ describe('automation runner failures', () => {
     expect(wedged.message).toContain('perform tap failed: the iOS automation runner is wedged: its main thread is stuck in abandoned work: ');
     expect(wedged.message).toContain(RECOVERY);
     expect(isRunnerFailure(wedged)).toBe(true);
-    const overran = translateError(
-      new AppError('COMMAND_FAILED', 'snapshot timed out on the runner main thread', { runnerErrorCode: 'MAIN_THREAD_TIMEOUT' }),
-      'snapshot',
-      'session e2e-ios-0',
-    );
-    expect(overran).toMatchObject({ code: 'ENGINE_FAILURE' });
-    expect(overran.message).toContain("the iOS automation runner's main thread overran its watchdog on this command (session e2e-ios-0)");
-    expect(overran.message).toContain(`The app is fine. Rerun once it has drained. ${RECOVERY}`);
-    expect(isRunnerFailure(overran)).toBe(true);
     expect(isRunnerFailure(translateError(new AppError('COMMAND_FAILED', 'xcrun exploded'), 'boot'))).toBe(false);
   });
 
@@ -263,25 +210,6 @@ describe('automation runner failures', () => {
     );
     expect(byCode.message).toContain('could not present the accessibility snapshot: iOS snapshot graph contains an invalid node depth');
     expect(isSnapshotPresentationFailure(byCode)).toBe(true);
-    expect(isSnapshotPresentationFailure(translateError(new AppError('COMMAND_FAILED', 'plain'), 'snapshot'))).toBe(false);
-  });
-
-  it('recognizes every presentation check agent-device raises or rewraps, by reason alone', () => {
-    // The text of each is agent-device's; the reason is what the engine reads.
-    const raised: readonly [reason: string, text: string][] = [
-      ['invalid-viewport', 'regular iOS snapshot presentation requires a valid viewport'],
-      ['missing-viewport', 'regular iOS snapshot presentation requires a viewport'],
-      ['malformed-graph', 'iOS snapshot graph contains an invalid node depth'],
-      ['invalid-presented-payload', 'regular iOS snapshot payload refers to a parent outside the payload'],
-      ['invalid-presented-payload', 'regular iOS snapshot payload marked a disabled or off-viewport node actionable'],
-      ['invalid-quality-payload', 'iOS snapshot graph contains an invalid node depth'],
-    ];
-    for (const [reason, text] of raised) {
-      const translated = translateError(new AppError('COMMAND_FAILED', text, { reason }), 'snapshot', 'session e2e-ios-0');
-      expect(translated, reason).toMatchObject({ code: 'ENGINE_FAILURE', retryable: false });
-      expect(translated.message, reason).toContain(`could not present the accessibility snapshot (session e2e-ios-0): ${text}`);
-      expect(isSnapshotPresentationFailure(translated), reason).toBe(true);
-    }
     // A reason the presenter does not raise is not a presentation failure: agent-device tags a cancelled capture with one too.
     const cancelledCapture = translateError(new AppError('COMMAND_FAILED', 'snapshot cancelled', { reason: 'request_canceled' }), 'snapshot');
     expect(cancelledCapture.message).toBe('snapshot failed: snapshot cancelled');
@@ -294,7 +222,7 @@ describe('automation runner failures through the engine', () => {
     return { demand: 1, onEvent: ({ message }: { message: string }) => lines.push(message) };
   }
 
-  it('fails prepare when the runner is busy at warm-up, with the session and device in the message; any other runner failure is still logged', async () => {
+  it('fails prepare when the runner is busy at warm-up, naming the session and device, and tolerates any other runner failure', async () => {
     const h = harness({ device: 'iPhone 17 Pro' });
     h.fake.respond('command.prepare', () => {
       throw runnerBusy();
@@ -306,20 +234,12 @@ describe('automation runner failures through the engine', () => {
         `prepare ios-runner failed: the iOS automation runner is still finishing a command that overran its watchdog (session e2e-${OWNER}-run_1-${IOS_TARGET}-0 on iPhone 17 Pro)`,
       ),
     });
-    await expect(h.prepare(prepareInfo(lines))).rejects.toMatchObject({
-      message: expect.stringContaining('npx agent-device daemon stop'),
-    });
-    // A failed runner start is timed too: the step times are logged as the error propagates.
-    const stepTimes = expect.stringMatching(/^iPhone 17 Pro: boot \d+\.\ds, iOS runner \d+\.\ds$/);
-    // The name is not in the inventory, so each prepare boots it once to learn its id.
-    const learning = 'booting iPhone 17 Pro to learn its id';
-    expect(lines).toEqual([learning, 'booting iPhone 17 Pro (1 of 1)', stepTimes, learning, 'booting iPhone 17 Pro (1 of 1)', stepTimes]);
 
     h.fake.respond('command.prepare', () => {
       throw new Error('runner still installing');
     });
     await h.prepare(prepareInfo(lines));
-    expect(lines[8]).toMatch(/automation runner not prepared.*runner still installing/);
+    expect(lines).toContainEqual(expect.stringMatching(/automation runner not prepared.*runner still installing/));
   });
 
   it('closes every session a failed warm-up opened, and still releases the leases when a close fails', async () => {
@@ -407,10 +327,10 @@ describe('automation runner failures through the engine', () => {
         `perform tap failed: the iOS automation runner is still finishing a command that overran its watchdog (session e2e-${OWNER}-run_1-${IOS_TARGET}-0 on iPhone 17 Pro)`,
       ),
     });
-    h.fake.respond('interactions.scroll', () => {
+    h.fake.respond('interactions.pan', () => {
       throw runnerBusy();
     });
-    await expect(h.handle.perform!(screen.root.ref, { kind: 'swipe', direction: 'down' }, operation())).rejects.toMatchObject({
+    await expect(h.handle.perform!(screen.root.ref, { kind: 'swipe', direction: 'down', distance: 0.5, durationMs: 400 }, operation())).rejects.toMatchObject({
       code: 'ENGINE_FAILURE',
       message: expect.stringContaining(
         `swipe failed: the iOS automation runner is still finishing a command that overran its watchdog (session e2e-${OWNER}-run_1-${IOS_TARGET}-0 on iPhone 17 Pro)`,

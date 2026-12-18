@@ -15,6 +15,7 @@ import path from 'node:path';
 import type { Protocol } from 'devtools-protocol';
 import {
   callAborted,
+  ConfigurationError,
   Deadline,
   EngineError,
   FIRST_SCREEN,
@@ -348,6 +349,7 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
   private reconnecting: Promise<void> | undefined;
   private readonly lifetime = new AbortController();
   private disposed = false;
+  private disposing: Promise<void> | undefined;
   private generation: object = {};
   private readonly ids = new RefIds();
   private readonly tabs = new TabSet<ChromiumTab>();
@@ -1239,10 +1241,21 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
    * Closes the handle: retires the binding before awaiting its cleanup, so
    * late work reaches nothing, then releases a dedicated browser or a lease
    * and removes the handle's directory, each whatever the earlier steps did.
+   * Concurrent calls await the in-flight cleanup.
    */
-  async dispose(options: EngineDisposeOptions): Promise<void> {
-    if (this.disposed) return;
+  dispose(options: EngineDisposeOptions): Promise<void> {
+    if (this.disposing !== undefined) return raceAbort(this.disposing.catch(() => undefined), options.signal, 'disposing the handle');
+    if (this.disposed) return Promise.resolve();
     this.disposed = true;
+    const cleanup = this.closeHandle(options);
+    this.disposing = cleanup;
+    return cleanup.finally(() => {
+      this.disposing = undefined;
+    });
+  }
+
+  /** Performs one-time handle teardown for `dispose()`. */
+  private async closeHandle(options: EngineDisposeOptions): Promise<void> {
     this.lifetime.abort();
     this.generation = {};
     this.tabs.dropAll();
@@ -1731,11 +1744,28 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
       const { page } = target;
       const check = target.checkpoint(current.signal, 'screenshot');
       const deadline = new Deadline(current.timeoutMs);
+      let lastWithheld: string | undefined;
+      const waitSettled = async (work: () => Promise<void>): Promise<void> => {
+        try {
+          await work();
+        } catch (cause) {
+          if (lastWithheld !== undefined && cause instanceof EngineError && cause.code === 'OPERATION_TIMEOUT') {
+            throw new EngineError('OPERATION_TIMEOUT', `screenshot timed out while the page navigated: ${lastWithheld}`, { retryable: false });
+          }
+          throw cause;
+        }
+      };
       // A new document needs its own masks. Never publish pixels from a capture that crossed a navigation.
       for (;;) {
         check();
-        if (deadline.expired()) throw new EngineError('OPERATION_TIMEOUT', 'screenshot timed out while the page navigated', { retryable: false });
+        if (deadline.expired()) {
+          const detail = lastWithheld === undefined ? '' : `: ${lastWithheld}`;
+          throw new EngineError('OPERATION_TIMEOUT', `screenshot timed out while the page navigated${detail}`, { retryable: false });
+        }
+        await waitSettled(() => page.waitForFrameWorlds(deadline.remaining(), current.signal));
+        check();
         const generation = page.generation;
+        const frameChanges = page.frameChanges;
         try {
           // Chrome can leave Page.captureScreenshot pending if a navigation interrupts the first paint.
           const loader = page.frame(page.mainFrame)?.loaderId;
@@ -1748,9 +1778,22 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
           check();
           if (generation === page.generation) return image;
         } catch (cause) {
-          if (generation === page.generation && !isNavigationRaceError(cause) && !(cause instanceof EngineError && cause.code === 'NODE_STALE')) throw cause;
+          const mainChanged = page.generation !== generation;
+          const frameChanged = page.frameChanges !== frameChanges;
+          const isWithheld = cause instanceof ConfigurationError && cause.code === 'POLICY_DENIED';
+          const isNavError = isNavigationRaceError(cause) || (cause instanceof EngineError && cause.code === 'NODE_STALE');
+          if (!isNavError && !(isWithheld && (mainChanged || frameChanged))) {
+            if (lastWithheld !== undefined && cause instanceof EngineError && cause.code === 'OPERATION_TIMEOUT') {
+              throw new EngineError('OPERATION_TIMEOUT', `screenshot timed out while the page navigated: ${lastWithheld}`, { retryable: false });
+            }
+            throw cause;
+          }
+          if (isWithheld) lastWithheld = cause.message;
         }
-        await page.waitForLoadState('domcontentloaded', deadline.remaining(), current.signal);
+        await waitSettled(() => page.waitForFrameWorlds(deadline.remaining(), current.signal));
+        if (page.generation !== generation) {
+          await waitSettled(() => page.waitForLoadState('domcontentloaded', deadline.remaining(), current.signal));
+        }
       }
     }));
   }

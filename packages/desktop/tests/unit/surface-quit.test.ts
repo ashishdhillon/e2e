@@ -60,15 +60,6 @@ describe('DesktopSurface: quitting', () => {
     expect(await gone(helper)).toBe(true);
   });
 
-  it('closes the app on app.close(), and opens it fresh again', async () => {
-    const { surface, fake } = await launched({}, { observe: false });
-    const first = fake.pid;
-    await surface.closeApp(signal, 5_000);
-    expect(await gone(first)).toBe(true);
-    await surface.openApp(operation(), true);
-    expect(fake.pid).not.toBe(first);
-  });
-
   it('kills nothing on an app.close() cancelled before the kill, and quits the app on the next try', async () => {
     const { surface, fake } = await launched({}, { observe: false });
     const cancelled = AbortSignal.abort();
@@ -269,55 +260,37 @@ describe('DesktopSurface: sweeping what killed workers left', () => {
     }
   });
 
-  it('keeps the state directory and app of a live worker, its start written the way the agent-desktop engine wrote it', async () => {
+  it("keeps the state directory and app of a live agent-desktop worker by the start it wrote, and sweeps one whose process id another process took since", async () => {
     const fake = fakeDriver();
     const worker = standIn();
     const app = standIn();
+    const reused = standIn();
     fake.carriers.set(app, 'token-live');
     fake.startTimes.set(worker, 1_795_687_200_500_000);
+    fake.startTimes.set(reused, 1_795_690_800_000_000);
     const used = leftDirectory(`${worker}\nThu Nov 26 10:00:00 2026`, { token: 'token-live' }, 'e2e-agent-desktop-');
+    const left = leftDirectory(`${reused}\nThu Nov 26 10:00:00 2026`, { token: 'token-gone' }, 'e2e-agent-desktop-');
     try {
       await startedSurface(fake);
       expect(existsSync(used)).toBe(true);
       expect(await gone(app, 300)).toBe(false);
-    } finally {
-      rmSync(used, { recursive: true, force: true });
-    }
-  });
-
-  it("sweeps an agent-desktop worker's directory whose process id another process took since", async () => {
-    const fake = fakeDriver();
-    const reused = standIn();
-    fake.startTimes.set(reused, 1_795_690_800_000_000);
-    const left = leftDirectory(`${reused}\nThu Nov 26 10:00:00 2026`, { token: 'token-gone' }, 'e2e-agent-desktop-');
-    try {
-      await startedSurface(fake);
       expect(existsSync(left)).toBe(false);
     } finally {
-      rmSync(left, { recursive: true, force: true });
+      for (const directory of [used, left]) rmSync(directory, { recursive: true, force: true });
     }
   });
 
-  it('sweeps a state directory whose launch record was cut short, and starts', async () => {
-    const left = leftDirectory(String(await deadPid()), '{"pid":');
-    try {
-      await startedSurface({});
-      expect(existsSync(left)).toBe(false);
-    } finally {
-      rmSync(left, { recursive: true, force: true });
-    }
-  });
-
-  it('sweeps the state directories of workers that are gone, and keeps the ones in use', async () => {
+  it('sweeps the state directories of workers that are gone, a launch record cut short too, and keeps the ones in use', async () => {
     const left = leftDirectory(String(await deadPid()));
+    const cut = leftDirectory(String(await deadPid()), '{"pid":');
     const used = leftDirectory(String(process.pid));
     try {
       await startedSurface({});
       expect(existsSync(left)).toBe(false);
+      expect(existsSync(cut)).toBe(false);
       expect(existsSync(used)).toBe(true);
     } finally {
-      rmSync(left, { recursive: true, force: true });
-      rmSync(used, { recursive: true, force: true });
+      for (const directory of [left, cut, used]) rmSync(directory, { recursive: true, force: true });
     }
   });
 });

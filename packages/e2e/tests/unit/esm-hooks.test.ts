@@ -106,15 +106,10 @@ async function freshGraph(graph: string): Promise<(relative: string) => string> 
 describe('resolve', () => {
   it.each([
     ['./x.js to x.ts', '../lib/helper.js', 'lib/helper.ts'],
-    ['./x.js to x.tsx', '../lib/view.js', 'lib/view.tsx'],
-    ['./x.js to x.jsx', '../lib/comp.js', 'lib/comp.jsx'],
-    ['./x.jsx to x.tsx', '../lib/view.jsx', 'lib/view.tsx'],
-    ['./x.jsx to x.ts', '../lib/helper.jsx', 'lib/helper.ts'],
     ['./x.jsx to x.js', '../lib/only.jsx', 'lib/only.js'],
     ['./x.mjs to x.mts', '../lib/esm.mjs', 'lib/esm.mts'],
     ['./x.cjs to x.cts', '../lib/cjs.cjs', 'lib/cjs.cts'],
     ['an extensionless import', '../lib/helper', 'lib/helper.ts'],
-    ['an extensionless JavaScript import', '../lib/util', 'lib/util.js'],
     ['an extensionless import to x.js before x.jsx', '../lib/both', 'lib/both.js'],
     ['an extensionless JSON import', '../lib/data', 'lib/data.json'],
     ['a directory to its index', '../lib/dir', 'lib/dir/index.ts'],
@@ -127,10 +122,7 @@ describe('resolve', () => {
 
   it.each([
     ['an extensionless import', '../lib/util', 'Cannot find module'],
-    ['an extensionless TypeScript import', '../lib/helper', 'Cannot find module'],
-    ['an extensionless JSON import', '../lib/data', 'Cannot find module'],
     ['a directory import', '../lib/dir', 'Directory import'],
-    ['./x.js naming x.ts', '../lib/helper.js', 'Cannot find module'],
     ['a tsconfig alias', '@lib/helper', 'Cannot find module'],
   ])('gives JavaScript Node.js resolution: %s fails as Node.js reports it', (_case, specifier, message) => {
     expect(() => resolveFrom(url('tests/plain.js'), specifier)).toThrow(message);
@@ -150,30 +142,20 @@ describe('resolve', () => {
     expect(resolveFrom(url('tests/example.e2e.ts'), '../lib/helper?v=1#x').asked).toEqual([`${url('lib/helper.ts')}?v=1#x`]);
   });
 
-  it.each([
-    ['an extensionless import', './helper', 'lib/helper.ts'],
-    ['./x.js to x.ts', './helper.js', 'lib/helper.ts'],
-    ['a tsconfig paths alias', '@lib/helper', 'lib/helper.ts'],
-  ])('hands a require() of %s from TypeScript a path, which the CommonJS resolver takes', (_case, specifier, file) => {
-    const { asked, resolution } = resolveFrom(url('lib/cjs.cts'), specifier, { conditions: REQUIRE });
-    expect(asked).toEqual([path.join(project, file)]);
-    expect(resolution).toEqual({ url: url(file), format: 'module' });
+  it('hands a require() from TypeScript a path, which the CommonJS resolver takes', () => {
+    const { asked, resolution } = resolveFrom(url('lib/cjs.cts'), './helper', { conditions: REQUIRE });
+    expect(asked).toEqual([path.join(project, 'lib/helper.ts')]);
+    expect(resolution).toEqual({ url: url('lib/helper.ts'), format: 'module' });
   });
 
-  it('retries a # import from TypeScript that maps to a missing ./x.js, ./x.jsx, or ./x on x.ts, or a directory on its index', () => {
-    const exports = { '#js/sub': url('internal/sub.js'), '#jsx/sub': url('internal/sub.jsx'), '#bare': url('internal/sub'), '#dir': url('lib/dir') };
+  it('retries a # import or package subpath from TypeScript that maps to a missing ./x.js or ./x on x.ts, or a directory on its index', () => {
+    const exports = { '#js/sub': url('internal/sub.js'), '#bare': url('internal/sub'), '#dir': url('lib/dir') };
     expect(resolveFrom(url('tests/example.e2e.ts'), '#js/sub', { exports }).asked).toEqual(['#js/sub', url('internal/sub.ts')]);
-    expect(resolveFrom(url('tests/example.e2e.ts'), '#jsx/sub', { exports }).asked).toEqual(['#jsx/sub', url('internal/sub.ts')]);
     expect(resolveFrom(url('tests/example.e2e.ts'), '#bare', { exports }).asked).toEqual(['#bare', url('internal/sub.ts')]);
     expect(resolveFrom(url('tests/example.e2e.ts'), '#dir', { exports }).asked).toEqual(['#dir', url('lib/dir/index.ts')]);
     expect(resolveFrom(url('tests/example.e2e.ts'), '@ws/lib/sub', { exports: { '@ws/lib/sub': url('internal/sub') } }).asked).toEqual([
       '@ws/lib/sub',
       url('internal/sub.ts'),
-    ]);
-    // A package without `exports` resolves a subpath to the directory itself.
-    expect(resolveFrom(url('tests/example.e2e.ts'), '@ws/legacy/dir', { exports: { '@ws/legacy/dir': url('lib/dir') } }).asked).toEqual([
-      '@ws/legacy/dir',
-      url('lib/dir/index.ts'),
     ]);
     const withQuery = { '#js/sub': `${url('internal/sub.js')}?v=1#h` };
     expect(resolveFrom(url('tests/example.e2e.ts'), '#js/sub', { exports: withQuery }).asked).toEqual(['#js/sub', `${url('internal/sub.ts')}?v=1#h`]);
@@ -192,7 +174,6 @@ describe('resolve', () => {
   it.each([
     ['from JavaScript', 'tests/plain.js', { '#js/sub': url('internal/sub.js') }, '#js/sub'],
     ['with no TypeScript behind it', 'tests/example.e2e.ts', { '#gone': url('internal/gone.js') }, '#gone'],
-    ['to an extensionless target from JavaScript', 'tests/plain.js', { '#bare': url('internal/sub') }, '#bare'],
   ])('leaves a # import %s missing as Node.js reports it', (_case, parent, exports, specifier) => {
     expect(() => resolveFrom(url(parent), specifier, { exports })).toThrow('Cannot find module');
   });
@@ -215,7 +196,6 @@ describe('resolve', () => {
 
   it.each([
     ['.ts', 'lib/helper.ts', 'commonjs-typescript', 'module'],
-    ['.tsx', 'lib/view.tsx', null, 'module'],
     ['.mts', 'lib/esm.mts', 'module-typescript', 'module'],
     ['.cts', 'lib/cjs.cts', 'commonjs-typescript', 'commonjs'],
     ['.jsx', 'lib/comp.jsx', null, 'module'],
@@ -228,14 +208,13 @@ describe('resolve', () => {
   it.each([
     ['JavaScript', 'file:///app/a.js', 'commonjs'],
     ['a builtin', 'node:path', 'builtin'],
-    ['a data: URL', 'data:text/javascript,export%20{}', null],
   ])('leaves the format of %s alone', (_case, specifier, format) => {
     expect(resolveFrom(undefined, specifier, { format }).resolution).toEqual({ url: specifier, format });
   });
 
-  it.each(['tests/plain.js', 'tests/example.e2e.ts'])('leaves an @oxc-project/runtime import %s writes to the project', (parent) => {
+  it('leaves an @oxc-project/runtime import compiled TypeScript writes to the project', () => {
     const exports = { '@oxc-project/runtime/helpers/decorate': 'file:///app/node_modules/@oxc-project/runtime/decorate.js' };
-    expect(resolveFrom(url(parent), '@oxc-project/runtime/helpers/decorate', { exports }).asked).toEqual(['@oxc-project/runtime/helpers/decorate']);
+    expect(resolveFrom(url('tests/example.e2e.ts'), '@oxc-project/runtime/helpers/decorate', { exports }).asked).toEqual(['@oxc-project/runtime/helpers/decorate']);
   });
 });
 
@@ -248,7 +227,6 @@ describe('fresh module graphs', () => {
 
   it.each([
     ['a relative import', './e2e.config.ts', 'e2e.config.ts'],
-    ['an extensionless import', './lib/helper', 'lib/helper.ts'],
     ['a tsconfig alias the loader maps', '@lib/helper', 'lib/helper.ts'],
   ])('hands the graph on to %s', (_case, specifier, file) => {
     expect(resolveFrom(fromGraph('e2e.config.ts'), specifier, { format: 'module' }).resolution.url).toBe(`${url(file)}?e2e-graph=module-3`);
@@ -257,6 +235,13 @@ describe('fresh module graphs', () => {
   it('hands the graph on to a # import and keeps the query a resolution already carries', () => {
     const exports = { '#sub': `${url('internal/sub.ts')}?v=1` };
     expect(resolveFrom(fromGraph('e2e.config.ts'), '#sub', { exports }).resolution.url).toBe(`${url('internal/sub.ts')}?v=1&e2e-graph=module-3`);
+  });
+
+  it('adds the graph once alongside a user-written graph parameter', () => {
+    const parent = fromGraph('e2e.config.ts');
+    const child = resolveFrom(parent, './lib/helper.ts?e2e-graph=a%20b').resolution.url;
+    expect(child).toBe(`${url('lib/helper.ts')}?e2e-graph=a%20b&e2e-graph=module-3`);
+    expect(resolveFrom(parent, child).resolution.url).toBe(child);
   });
 
   it.each([

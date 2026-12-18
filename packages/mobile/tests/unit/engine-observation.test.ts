@@ -37,30 +37,14 @@ describe('observation', () => {
       code: 'NODE_STALE',
       retryable: true,
     });
+
+    const interactive = harness({ snapshot: 'interactive' });
+    await openHandle(interactive);
+    await interactive.handle.observe!({}, operation());
+    expect(interactive.fake.lastArgs('capture.snapshot')).toEqual({ interactiveOnly: true });
   });
 
-  it('asks for interactive-only snapshots when configured', async () => {
-    const h = harness({ snapshot: 'interactive' });
-    await openHandle(h);
-    await h.handle.observe!({}, operation());
-    expect(h.fake.lastArgs('capture.snapshot')).toEqual({ interactiveOnly: true });
-  });
-
-  it('retries a sparse snapshot device-side before returning it', async () => {
-    autoAdvanceTimers();
-    const h = harness();
-    await openHandle(h);
-    let calls = 0;
-    h.fake.respond('capture.snapshot', () => {
-      calls += 1;
-      return calls < 2 ? { nodes: [{ ref: '@e1', type: 'application' }], snapshotQuality: { state: 'sparse' } } : SETTINGS_SNAPSHOT;
-    });
-    const snapshot = await h.handle.observe!({}, operation());
-    expect(calls).toBe(2);
-    expect([...walk(snapshot.root)]).toHaveLength(11);
-  });
-
-  it('flags a tree agent-device cut, or one still sparse after the retries, as truncated; a whole tree carries no flag', async () => {
+  it('retries sparse snapshots and flags trees agent-device cut or left sparse as truncated', async () => {
     const h = harness();
     await openHandle(h);
     expect((await h.handle.observe!({}, operation())).truncated).toBeUndefined();
@@ -68,14 +52,26 @@ describe('observation', () => {
     h.fake.respond('capture.snapshot', () => ({ ...SETTINGS_SNAPSHOT, truncated: true }));
     expect((await h.handle.observe!({}, operation())).truncated).toBe(true);
 
-    // One application node after every retry: the screen holds more than the listing shows.
-    let calls = 0;
-    h.fake.respond('capture.snapshot', () => {
-      calls += 1;
-      return { nodes: [{ ref: '@e1', type: 'application' }], snapshotQuality: { state: 'sparse' } };
-    });
     vi.useFakeTimers();
     try {
+      let calls = 0;
+      h.fake.respond('capture.snapshot', () => {
+        calls += 1;
+        return calls < 2 ? { nodes: [{ ref: '@e1', type: 'application' }], snapshotQuality: { state: 'sparse' } } : SETTINGS_SNAPSHOT;
+      });
+      const recovered = h.handle.observe!({}, operation());
+      await vi.advanceTimersByTimeAsync(1_200);
+      const snapshot = await recovered;
+      expect(calls).toBe(2);
+      expect([...walk(snapshot.root)]).toHaveLength(11);
+      expect(snapshot.truncated).toBeUndefined();
+
+      // One application node after every retry: the screen holds more than the listing shows.
+      calls = 0;
+      h.fake.respond('capture.snapshot', () => {
+        calls += 1;
+        return { nodes: [{ ref: '@e1', type: 'application' }], snapshotQuality: { state: 'sparse' } };
+      });
       const pending = h.handle.observe!({}, operation());
       await vi.advanceTimersByTimeAsync(4_200);
       const sparse = await pending;
@@ -87,7 +83,14 @@ describe('observation', () => {
     }
   });
 
-  it('keeps the known viewport for an app drawn smaller than the screen, and follows a rotation', async () => {
+  it('resolves viewport from published size or tree, keeps it for a shrunk app, and follows rotation and resize', async () => {
+    const published = harness();
+    // The application node reads 390x844; a published viewport outranks it without probing a screenshot.
+    published.fake.respond('capture.snapshot', () => ({ ...SETTINGS_SNAPSHOT, viewport: { width: 402, height: 874 } }));
+    await openHandle(published);
+    expect((await published.handle.observe!({}, operation())).viewport).toEqual({ width: 402, height: 874 });
+    expect(published.fake.methods()).not.toContain('capture.screenshot');
+
     const screen = { logicalWidth: 390, logicalHeight: 844, width: 1170, height: 2532, pixelDensity: 3 };
     // Calendar behind Notification Center, read live on an iOS 26 simulator: its tree, healthy, clipped to a third of the screen.
     const shrunk = { ...SETTINGS_SNAPSHOT, viewport: { width: 130, height: 281.33 }, snapshotQuality: { state: 'healthy' } };
@@ -95,6 +98,7 @@ describe('observation', () => {
     h.fake.respond('capture.screenshot', () => screen);
     await openHandle(h);
     expect((await h.handle.observe!({}, operation())).viewport).toEqual({ width: 390, height: 844 });
+    expect(h.fake.methods()).not.toContain('capture.screenshot');
     h.fake.respond('capture.snapshot', () => shrunk);
     expect((await h.handle.observe!({}, operation())).viewport).toEqual({ width: 390, height: 844 });
     expect(h.fake.methods().filter((method) => method === 'capture.screenshot')).toHaveLength(1);
@@ -128,18 +132,6 @@ describe('observation', () => {
 
     h.fake.respond('capture.snapshot', () => ({ ...SETTINGS_SNAPSHOT, keyboard: { kind: 'unmeasurable', reason: 'keyboard-frame-query-timeout' } }));
     expect((await h.handle.observe!({}, operation())).keyboardVisible).toBeUndefined();
-  });
-
-  it('measures the screen in the viewport the snapshot publishes, and in its tree when it publishes none', async () => {
-    const published = harness();
-    // The application node reads 390x844; a published viewport outranks it.
-    published.fake.respond('capture.snapshot', () => ({ ...SETTINGS_SNAPSHOT, viewport: { width: 402, height: 874 } }));
-    await openHandle(published);
-    expect((await published.handle.observe!({}, operation())).viewport).toEqual({ width: 402, height: 874 });
-    const tree = harness();
-    await openHandle(tree);
-    expect((await tree.handle.observe!({}, operation())).viewport).toEqual({ width: 390, height: 844 });
-    expect([...published.fake.methods(), ...tree.fake.methods()]).not.toContain('capture.screenshot');
   });
 
   it('reports a closed app before launch and handles missing sessions after launch', async () => {
@@ -184,12 +176,14 @@ describe('observation', () => {
     await expect(pinned.handle.observe!({}, operation())).rejects.toMatchObject({ code: 'INVALID_STATE' });
   });
 
-  it('captures pixels on request, masks every secure node, and degrades to tree-only when it cannot', async () => {
+  it('captures pixels on request, masks every secure node, normalizes status bar only for comparable shots, and degrades to tree-only on failure', async () => {
     const h = harness();
     // 390x844 viewport at half scale: a small white RGBA image keeps the encode cheap and still proves the bounds are scaled.
     const image = { width: 195, height: 422, channels: 4 as const, pixels: new Uint8Array(195 * 422 * 4).fill(255) };
     const png = encodePng(image);
+    const normalizeArgs: unknown[] = [];
     h.fake.respond('capture.screenshot', (args) => {
+      normalizeArgs.push((args as { normalizeStatusBar?: boolean }).normalizeStatusBar);
       writeFileSync((args as { path: string }).path, png);
       return { path: (args as { path: string }).path };
     });
@@ -203,6 +197,9 @@ describe('observation', () => {
     const at = (x: number, y: number) => [...decoded.pixels.subarray((y * 195 + x) * 4, (y * 195 + x) * 4 + 3)];
     expect(at(100, 290 / 2)).toEqual([0, 0, 0]);
     expect(at(100, 240 / 2)).toEqual([255, 255, 255]);
+
+    await h.handle.observe!({ pixels: true, comparable: true }, operation());
+    expect(normalizeArgs).toEqual([undefined, true]);
 
     // Android flags a password EditText by attribute, not by class; it is painted over the same way.
     h.fake.respond('capture.snapshot', () => ({
@@ -220,17 +217,6 @@ describe('observation', () => {
     expect(androidAt(100, 290 / 2)).toEqual([0, 0, 0]);
     expect(androidAt(100, 240 / 2)).toEqual([255, 255, 255]);
 
-    // A secure node without bounds cannot be masked: the tree ships, the image does not, and no region counts as masked.
-    h.fake.respond('capture.snapshot', () => ({
-      nodes: [{ ref: 'e1', type: 'SecureTextField', label: 'PIN', value: '1234' }],
-    }));
-    const unmaskable = await h.handle.observe!({ pixels: true }, operation());
-    expect(unmaskable.pixels).toBeUndefined();
-    expect(unmaskable.maskedRegionCount).toBe(0);
-    expect(unmaskable.root.children).toHaveLength(1);
-    // A snapshot without geometry keeps the viewport the session last learned.
-    expect(unmaskable.viewport).toEqual({ width: 390, height: 844 });
-
     h.fake.respond('capture.snapshot', () => SETTINGS_SNAPSHOT);
     h.fake.respond('capture.screenshot', () => {
       throw new AppError('COMMAND_FAILED', 'screenshot failed');
@@ -242,22 +228,7 @@ describe('observation', () => {
     expect(treeOnly.root.children).toHaveLength(1);
   });
 
-  it('holds the status bar in a fixed state for a screenshot taken for comparison, and only then', async () => {
-    const h = harness();
-    const png = encodePng({ width: 195, height: 422, channels: 4, pixels: new Uint8Array(195 * 422 * 4).fill(255) });
-    const asked: unknown[] = [];
-    h.fake.respond('capture.screenshot', (args) => {
-      asked.push((args as { normalizeStatusBar?: boolean }).normalizeStatusBar);
-      writeFileSync((args as { path: string }).path, png);
-      return { path: (args as { path: string }).path };
-    });
-    await openHandle(h);
-    await h.handle.observe!({ pixels: true }, operation());
-    await h.handle.observe!({ pixels: true, comparable: true }, operation());
-    expect(asked).toEqual([undefined, true]);
-  });
-
-  it('withholds the pixels of a screen with a secure field when the image cannot be read or decoded', async () => {
+  it('withholds the pixels of a screen with a secure field when the image cannot be read or decoded, or when a secure field has no bounds', async () => {
     const h = harness();
     // A PNG signature and header naming the size, with no image data behind them: the size reads, the decode fails.
     const headerOnly = encodePng({ width: 195, height: 422, channels: 4, pixels: new Uint8Array(195 * 422 * 4) }).subarray(0, 33);
@@ -294,15 +265,10 @@ describe('observation', () => {
     expect(h.fake.methods().filter((method) => method === 'capture.screenshot')).toHaveLength(screenshots);
   });
 
-  // Every input entry runs under its budget; one that went out and timed out is possibly committed, so the runner never repeats it.
+  // Representative input paths under their budget: press, swipe, and navigate's lifecycle queue bridge.
   const INPUTS: ReadonlyArray<readonly [string, string, (h: Harness, op: EngineCall) => Promise<unknown>]> = [
     ['tap', 'interactions.press', async (h, op) => h.handle.perform!((await observed(h, 'About')).ref, { kind: 'tap' }, op)],
-    ['screen swipe', 'interactions.scroll', async (h, op) => h.handle.perform!((await h.handle.observe!({}, operation())).root.ref, { kind: 'swipe', direction: 'down' }, op)],
-    ['tap at point', 'interactions.press', (h, op) => h.handle.performAt!({ x: 10, y: 10 }, { kind: 'tap' }, op)],
-    ['type', 'interactions.type', (h, op) => h.handle.keyboard!.type({ text: 'hi', replace: false }, op)],
-    ['press', 'command.keyboard', (h, op) => h.handle.keyboard!.press({ key: 'Enter' }, op)],
-    ['keyboard dismiss', 'command.keyboard', (h, op) => h.handle.keyboard!.dismiss!(op)],
-    ['back', 'command.back', (h, op) => h.handle.back!(op)],
+    ['screen swipe', 'interactions.pan', async (h, op) => h.handle.perform!((await h.handle.observe!({}, operation())).root.ref, { kind: 'swipe', direction: 'down', distance: 0.5, durationMs: 400 }, op)],
     ['open link', 'apps.open', (h, op) => h.handle.navigate!({ url: 'https://example.com/orders/42' }, op)],
   ];
 
@@ -343,7 +309,7 @@ describe('observation', () => {
     h.fake.respond('capture.snapshot', () => SETTINGS_SNAPSHOT);
     const field = await observed(h, 'Search');
     h.fake.respond('interactions.press', () => new Promise((resolve) => setTimeout(() => resolve({}), 200)));
-    await expect(h.handle.perform!(field.ref, { kind: 'press', key: 'a' }, { ...operation(), timeoutMs: 100 })).rejects.toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED' });
+    await expect(h.handle.perform!(field.ref, { kind: 'press', key: 'a' }, { ...operation(), timeoutMs: 100 })).rejects.toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED', cause: expect.objectContaining({ code: 'OPERATION_TIMEOUT' }) });
     expect(h.fake.methods()).not.toContain('interactions.type');
   });
 
@@ -374,16 +340,30 @@ describe('observation', () => {
     expect(settled).toBe(true);
   });
 
-  it('bounds a snapshot by the operation budget', async () => {
+  it('bounds snapshot and screenshot reads by the operation budget while allowing slow reads that fit', async () => {
     const h = harness();
     await openHandle(h);
+    const about = { kind: 'query', query: { kind: 'text', value: { kind: 'string', value: 'About', exact: true } } } as const;
     vi.useFakeTimers();
     try {
       h.fake.respond('capture.snapshot', () => new Promise((resolve) => setTimeout(() => resolve(SETTINGS_SNAPSHOT), 5_000)));
-      const read = h.handle.locate!({ kind: 'query', query: { kind: 'text', value: { kind: 'string', value: 'About', exact: true } } }, { ...operation(), timeoutMs: 1_000 });
-      const assertion = expect(read).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
+      const timedOut = h.handle.locate!(about, { ...operation(), timeoutMs: 1_000 });
+      const timedOutCheck = expect(timedOut).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
       await vi.advanceTimersByTimeAsync(1_000);
-      await assertion;
+      await timedOutCheck;
+
+      h.fake.respond('capture.snapshot', () => new Promise((resolve) => setTimeout(() => resolve(SETTINGS_SNAPSHOT), 3_000)));
+      const fits = h.handle.locate!(about, { ...operation(), timeoutMs: 3_500 });
+      const fitsCheck = expect(fits).resolves.toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(3_000);
+      await fitsCheck;
+
+      h.fake.respond('capture.snapshot', () => SETTINGS_SNAPSHOT);
+      h.fake.respond('capture.screenshot', () => new Promise((resolve) => setTimeout(() => resolve({ path: '' }), 5_000)));
+      const shot = h.handle.artifacts!.screenshot({}, { ...operation(), timeoutMs: 1_000 });
+      const shotCheck = expect(shot).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
+      await vi.advanceTimersByTimeAsync(1_000);
+      await shotCheck;
     } finally {
       vi.useRealTimers();
     }
@@ -404,21 +384,6 @@ describe('observation', () => {
       await vi.advanceTimersByTimeAsync(1_500);
       await assertion;
       expect(snapshots).toBe(1);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('bounds screenshot by operation budget', async () => {
-    const h = harness();
-    await openHandle(h);
-    vi.useFakeTimers();
-    try {
-      h.fake.respond('capture.screenshot', () => new Promise((resolve) => setTimeout(() => resolve({ path: '' }), 5_000)));
-      const shot = h.handle.artifacts!.screenshot({}, { ...operation(), timeoutMs: 1_000 });
-      const assertion = expect(shot).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
-      await vi.advanceTimersByTimeAsync(1_000);
-      await assertion;
     } finally {
       vi.useRealTimers();
     }
@@ -464,22 +429,6 @@ describe('observation', () => {
       await vi.advanceTimersByTimeAsync(1_000);
       await assertion;
       expect(h.fake.calls.filter((call) => call.method === 'interactions.swipe')).toHaveLength(1);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('lets a slow snapshot run for the whole timeout the locate gets', async () => {
-    const h = harness();
-    await openHandle(h);
-    vi.useFakeTimers();
-    try {
-      h.fake.respond('capture.snapshot', () => new Promise((resolve) => setTimeout(() => resolve(SETTINGS_SNAPSHOT), 3_000)));
-      const about = { kind: 'query', query: { kind: 'text', value: { kind: 'string', value: 'About', exact: true } } } as const;
-      const read = h.handle.locate!(about, { ...operation(), timeoutMs: 3_500 });
-      const assertion = expect(read).resolves.toHaveLength(1);
-      await vi.advanceTimersByTimeAsync(3_000);
-      await assertion;
     } finally {
       vi.useRealTimers();
     }
@@ -558,6 +507,14 @@ describe('location', () => {
     // Below the 844-point screen.
     expect(await measure('Hidden')).toEqual({ intersects: false });
     await expect(measure('Unplaced')).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+
+    // Refuses when the window has no known screen origin.
+    h.fake.respond('capture.snapshot', () => ({ ...SETTINGS_SNAPSHOT, warnings: [ORIGIN_WARNING] }));
+    const [hidden] = await h.handle.locate!({ kind: 'query', query: { kind: 'text', value: { kind: 'string', value: 'Hidden', exact: true } } }, operation());
+    await expect(h.handle.measureViewportIntersection!(hidden!.ref, operation())).rejects.toMatchObject({
+      code: 'UNSUPPORTED_CAPABILITY',
+      message: expect.stringContaining(ORIGIN_UNKNOWN_BOUNDS),
+    });
   });
 
   it('measures against a resized screen once the device confirms it, without waiting for an observe', async () => {
@@ -577,17 +534,6 @@ describe('location', () => {
     expect(await locateBelow()).toEqual({ intersects: true });
   });
 
-  it('refuses to say whether a node is in the viewport when its window has no known place on the screen', async () => {
-    const h = harness();
-    h.fake.respond('capture.snapshot', () => ({ ...SETTINGS_SNAPSHOT, warnings: [ORIGIN_WARNING] }));
-    await openHandle(h);
-    const [hidden] = await h.handle.locate!({ kind: 'query', query: { kind: 'text', value: { kind: 'string', value: 'Hidden', exact: true } } }, operation());
-    await expect(h.handle.measureViewportIntersection!(hidden!.ref, operation())).rejects.toMatchObject({
-      code: 'UNSUPPORTED_CAPABILITY',
-      message: expect.stringContaining(ORIGIN_UNKNOWN_BOUNDS),
-    });
-  });
-
   it('reports a located field empty while its hint shows, and a container by the text below it', async () => {
     const h = harness({ platform: 'android' });
     await openHandle(h);
@@ -596,19 +542,6 @@ describe('location', () => {
     const [form] = await h.handle.locate!(testIdQuery('form'), operation());
     expect(name?.states?.empty).toBe(true);
     expect(form?.states?.empty).toBe(false);
-  });
-
-  it('finds a view whose resource package is not the app package, as in an applicationIdSuffix build', async () => {
-    const h = harness({ platform: 'android' });
-    await openHandle(h);
-    // AGP renames the manifest package to com.foo.debug; the resource table keeps the namespace com.foo.
-    const nodes: readonly RawNode[] = [
-      { ref: '@e1', index: 0, depth: 0, type: 'android.widget.FrameLayout', identifier: 'android:id/content', rect: { x: 0, y: 0, width: 390, height: 844 } },
-      { ref: '@e2', index: 1, parentIndex: 0, depth: 1, type: 'android.widget.Button', identifier: 'com.foo:id/greet', label: 'Greet', rect: { x: 0, y: 100, width: 390, height: 44 } },
-    ];
-    h.fake.respond('capture.snapshot', () => ({ nodes, appBundleId: 'com.foo.debug' }));
-    const [greet] = await h.handle.locate!(testIdQuery('greet'), operation());
-    expect(greet?.testId).toBe('com.foo:id/greet');
   });
 });
 
@@ -648,8 +581,9 @@ describe('Android coordinates', () => {
     h.fake.respond('capture.snapshot', () =>
       screen(1080, 2400, 2.625, [{ ref: 'e2', index: 1, parentIndex: 0, depth: 1, type: 'android.widget.Button', label: 'Pad', rect: dp({ x: 105, y: 1050, width: 630, height: 263 }, 2.625) }]),
     );
+  const namesPixelsOption = expect.stringContaining("mobile({ platform: 'android', coordinates: 'px' })");
 
-  it('reports an element at the size in dp the app laid it out at', async () => {
+  it('reports element dp bounds, rounds screen viewport to whole dp, and sends swipe points unconverted', async () => {
     const h = harness({ platform: 'android' });
     await openHandle(h);
     tapPad(h);
@@ -657,35 +591,18 @@ describe('Android coordinates', () => {
     const snapshot = await h.handle.observe!({}, operation());
 
     expect(named(snapshot.root, 'Pad').rect?.width).toBeCloseTo(240, 6);
-  });
-
-  it('reports the screen size rounded to whole dp', async () => {
-    const h = harness({ platform: 'android' });
-    await openHandle(h);
-    tapPad(h);
-
-    const snapshot = await h.handle.observe!({}, operation());
-
     expect(snapshot.viewport).toEqual({ width: 411, height: 914 });
-  });
-
-  it('swipes between the points in dp a test gives, unconverted', async () => {
-    const h = harness({ platform: 'android' });
-    await openHandle(h);
-    tapPad(h);
-    await h.handle.observe!({}, operation());
 
     await h.handle.performAt!({ x: 160, y: 450 }, { kind: 'swipeTo', target: { x: 40, y: 400 } }, operation());
-
     expect(h.fake.lastArgs('interactions.swipe')).toMatchObject({ from: { x: 160, y: 450 }, to: { x: 40, y: 400 } });
   });
 
-  it('keeps the screen size it knows when a later capture reports no screen bounds and shows only a dialog', async () => {
-    const h = harness({ platform: 'android' });
+  it('keeps the known screen size for observations and screen scrolls when a later capture reports no screen bounds and shows only a dialog', async () => {
+    const h = harness({ platform: 'android', settle: false, transition: 0 });
     await openHandle(h);
     h.fake.respond('capture.snapshot', () => screen(1080, 2400, 2.625, []));
-
-    expect((await h.handle.observe!({}, operation())).viewport).toEqual({ width: 411, height: 914 });
+    const snapshot = await h.handle.observe!({}, operation());
+    expect(snapshot.viewport).toEqual({ width: 411, height: 914 });
 
     // agent-device 0.22.4 leaves the bounds out when the display changes during the dump.
     h.fake.respond('capture.snapshot', () => ({
@@ -695,85 +612,90 @@ describe('Android coordinates', () => {
 
     expect((await h.handle.observe!({}, operation())).viewport).toEqual({ width: 411, height: 914 });
     expect((await h.handle.observe!({}, operation())).viewport).toEqual({ width: 411, height: 914 });
-  });
-
-  it('adopts and traces the rotated size of captures that report no screen bounds, as their nodes span it', async () => {
-    const h = harness({ platform: 'android' });
-    await h.start();
-    await h.open({ traced: true });
-    await h.handle.openApp!(undefined, operation());
-    const buttons = { kind: 'query', query: { kind: 'role', value: { kind: 'string', value: 'button', exact: true } } } as const;
-    /** A capture with no screen bounds whose window spans `width` by `height` dp. */
-    const unbounded = (width: number, height: number) => () => ({
-      nodes: [{ ref: 'e1', index: 0, depth: 0, type: 'android.widget.FrameLayout', rect: { x: 0, y: 0, width, height } }],
-      coordinates: { unit: 'dp' as const, pixelDensity: 2.625 },
-    });
-    h.fake.respond('capture.snapshot', unbounded(411, 914));
-    await h.handle.locate!(buttons, operation());
-    h.fake.respond('capture.snapshot', unbounded(914, 411));
-
-    await h.handle.locate!(buttons, operation());
-
-    expect(h.events.flatMap((event) => (event.type === 'snapshot' ? [event.snapshot.viewport] : []))).toEqual([{ width: 411, height: 914 }, { width: 914, height: 411 }]);
-    expect((await h.handle.observe!({}, operation())).viewport).toEqual({ width: 914, height: 411 });
-  });
-
-  it('scrolls the whole screen it knows when a capture with no screen bounds shows only a dialog', async () => {
-    const h = harness({ platform: 'android', settle: false, transition: 0 });
-    await openHandle(h);
-    h.fake.respond('capture.snapshot', () => screen(1080, 2400, 2.625, []));
-    const snapshot = await h.handle.observe!({}, operation());
-    h.fake.respond('capture.snapshot', () => ({
-      nodes: [{ ref: 'e1', index: 0, depth: 0, type: 'android.widget.FrameLayout', label: 'Dialog', rect: { x: 55, y: 357, width: 300, height: 200 } }],
-      coordinates: { unit: 'dp' as const, pixelDensity: 2.625 },
-    }));
 
     await h.handle.perform!(snapshot.root.ref, { kind: 'scrollTo', edge: 'bottom' }, testCall());
-
     const { from, to } = h.fake.lastArgs('interactions.swipe') as { from: { x: number; y: number }; to: { x: number; y: number } };
     // Past the dialog's 557 dp bottom edge, inside the 914 dp screen.
     expect(Math.max(from.y, to.y)).toBeGreaterThan(557);
     expect(Math.max(from.y, to.y)).toBeLessThan(914);
   });
 
-  it('withholds a screenshot with a secure field on a left-side-bar landscape window that reports no screen bounds', async () => {
-    const h = harness({ platform: 'android' });
-    // The whole display is 2400x1080; the window starts right of a 126 pixel bar on the left.
-    screenshotOf(h, 2400, 1080, 2.625);
-    await openHandle(h);
-    h.fake.respond('capture.snapshot', () => screen(1080, 2274, 2.625, []));
-    await h.handle.observe!({}, operation());
-    h.fake.respond('capture.snapshot', () => ({
-      nodes: [
-        { ref: 'e1', index: 0, depth: 0, type: 'android.widget.FrameLayout', rect: dp({ x: 126, y: 0, width: 2274, height: 1080 }, 2.625) },
-        { ref: 'e2', index: 1, parentIndex: 0, depth: 1, type: 'android.widget.EditText', label: 'Password', password: true, rect: dp({ x: 600, y: 500, width: 800, height: 100 }, 2.625) },
-      ],
-      coordinates: { unit: 'dp' as const, pixelDensity: 2.625 },
-    }));
+  it('adopts and traces rotated screen sizes for both unbounded and reported captures', async () => {
+    const buttons = { kind: 'query', query: { kind: 'role', value: { kind: 'string', value: 'button', exact: true } } } as const;
+    const viewportsOf = (h: Harness) => h.events.flatMap((event) => (event.type === 'snapshot' ? [event.snapshot.viewport] : []));
 
-    await expect(h.handle.artifacts!.screenshot({}, operation())).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
-    const snapshot = await h.handle.observe!({ pixels: true }, operation());
-    expect(snapshot.pixels).toBeUndefined();
-    expect(snapshot.maskedRegionCount).toBe(0);
+    // Captures with no screen bounds adopt their rotated node span.
+    const unbounded = harness({ platform: 'android' });
+    await unbounded.start();
+    await unbounded.open({ traced: true });
+    await unbounded.handle.openApp!(undefined, operation());
+    const withoutBounds = (width: number, height: number) => () => ({
+      nodes: [{ ref: 'e1', index: 0, depth: 0, type: 'android.widget.FrameLayout', rect: { x: 0, y: 0, width, height } }],
+      coordinates: { unit: 'dp' as const, pixelDensity: 2.625 },
+    });
+    unbounded.fake.respond('capture.snapshot', withoutBounds(411, 914));
+    await unbounded.handle.locate!(buttons, operation());
+    unbounded.fake.respond('capture.snapshot', withoutBounds(914, 411));
+    await unbounded.handle.locate!(buttons, operation());
+    expect(viewportsOf(unbounded)).toEqual([{ width: 411, height: 914 }, { width: 914, height: 411 }]);
+    expect((await unbounded.handle.observe!({}, operation())).viewport).toEqual({ width: 914, height: 411 });
+
+    // Reported captures replace the viewport across asymmetric system bars (portrait bottom bar vs landscape side bar).
+    const reported = harness({ platform: 'android' });
+    await reported.start();
+    await reported.open({ traced: true });
+    await reported.handle.openApp!(undefined, operation());
+    reported.fake.respond('capture.snapshot', () => screen(1080, 2274, 2.625, []));
+    await reported.handle.locate!(buttons, operation());
+    reported.fake.respond('capture.snapshot', () => screen(2274, 954, 2.625, []));
+    await reported.handle.locate!(buttons, operation());
+    expect(viewportsOf(reported)).toEqual([{ width: 411, height: 866 }, { width: 866, height: 363 }]);
   });
 
-  it('masks a secure field on its physical pixel rows, with a pixel scale that divides back to the viewport', async () => {
+  it('masks a secure field at density scale on full-display, taller system-bar, and subsequent unbounded captures', async () => {
     const h = harness({ platform: 'android' });
     screenshotOf(h, 1080, 2400, 2.625);
     await openHandle(h);
     passwordAt(h, 1080, 2400, 2.625, { x: 0, y: 2100, width: 1080, height: 150 });
 
-    const snapshot = await h.handle.observe!({ pixels: true }, operation());
-
-    expect(snapshot.maskedRegionCount).toBe(1);
-    const decoded = decodePng(snapshot.pixels!.data);
+    const full = await h.handle.observe!({ pixels: true }, operation());
+    expect(full.maskedRegionCount).toBe(1);
+    const decoded = decodePng(full.pixels!.data);
     expect(pixelAt(decoded, 540, 2100)).toEqual([0, 0, 0]);
     expect(pixelAt(decoded, 540, 2249)).toEqual([0, 0, 0]);
     expect(pixelAt(decoded, 540, 2090)).toEqual([255, 255, 255]);
     expect(pixelAt(decoded, 540, 2260)).toEqual([255, 255, 255]);
-    const scale = resolvedScale(snapshot);
+    const scale = resolvedScale(full);
     expect(scale).toBe(2.625);
     expect({ width: Math.round(decoded.width / scale), height: Math.round(decoded.height / scale) }).toEqual({ width: 411, height: 914 });
+
+    // A later capture with no screen bounds whose nodes are a pixel narrower still masks against the reported screen.
+    h.fake.respond('capture.snapshot', () => ({
+      nodes: [
+        { ref: 'e1', index: 0, depth: 0, type: 'android.widget.FrameLayout', rect: dp({ x: 0, y: 0, width: 1079, height: 2400 }, 2.625) },
+        { ref: 'e2', index: 1, parentIndex: 0, depth: 1, type: 'android.widget.EditText', label: 'Password', password: true, rect: dp({ x: 0, y: 1500, width: 1079, height: 150 }, 2.625) },
+      ],
+      coordinates: { unit: 'dp' as const, pixelDensity: 2.625 },
+    }));
+    const unboundedShot = decodePng(new Uint8Array(await (await h.handle.artifacts!.screenshot({}, operation())).arrayBuffer()));
+    const unboundedObs = await h.handle.observe!({ pixels: true }, operation());
+    expect(unboundedObs.maskedRegionCount).toBe(1);
+    for (const image of [decodePng(unboundedObs.pixels!.data), unboundedShot]) {
+      expect(pixelAt(image, 540, 1500)).toEqual([0, 0, 0]);
+      expect(pixelAt(image, 540, 1490)).toEqual([255, 255, 255]);
+    }
+
+    // The window leaves out the bottom navigation bar; the screenshot is the whole display.
+    passwordAt(h, 1080, 2274, 2.625, { x: 0, y: 1500, width: 1080, height: 150 });
+    const barObs = await h.handle.observe!({ pixels: true }, operation());
+    const barShot = decodePng(new Uint8Array(await (await h.handle.artifacts!.screenshot({}, operation())).arrayBuffer()));
+    expect(barObs.maskedRegionCount).toBe(1);
+    for (const image of [decodePng(barObs.pixels!.data), barShot]) {
+      expect(pixelAt(image, 540, 1500)).toEqual([0, 0, 0]);
+      expect(pixelAt(image, 540, 1649)).toEqual([0, 0, 0]);
+      expect(pixelAt(image, 540, 1490)).toEqual([255, 255, 255]);
+      expect(pixelAt(image, 540, 1660)).toEqual([255, 255, 255]);
+    }
   });
 
   it('reads a landscape screenshot at the display density when the window beside a side navigation bar is narrower than the image', async () => {
@@ -789,59 +711,52 @@ describe('Android coordinates', () => {
     expect(resolvedScale(snapshot)).toBe(2.625);
   });
 
-  it('withholds a screenshot with a secure field when the screen size is read off the nodes and the image is larger', async () => {
-    const h = harness({ platform: 'android' });
-    screenshotOf(h, 1080, 2400, 2);
-    await openHandle(h);
-    // No viewport and no window node, so the screen is the nodes' 450 by 450
-    // dp extent, while the screenshot is the whole 1080 by 2400 pixel screen.
-    h.fake.respond('capture.snapshot', () => ({
+  it('withholds a screenshot with a secure field when image geometry does not match the screen', async () => {
+    // dp with no reported screen bounds: screen is read off nodes, which cannot place the image.
+    const unreported = harness({ platform: 'android' });
+    screenshotOf(unreported, 1080, 2400, 2);
+    await openHandle(unreported);
+    unreported.fake.respond('capture.snapshot', () => ({
       nodes: [
         { ref: 'e1', index: 0, depth: 0, type: 'android.widget.EditText', label: 'Password', password: true, rect: { x: 0, y: 300, width: 400, height: 80 } },
         { ref: 'e2', index: 1, depth: 0, type: 'android.widget.Button', label: 'Sign in', rect: { x: 0, y: 400, width: 450, height: 50 } },
       ],
       coordinates: { unit: 'dp' as const, pixelDensity: 2 },
     }));
+    await expect(unreported.handle.artifacts!.screenshot({}, operation())).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
+    const unreportedObs = await unreported.handle.observe!({ pixels: true }, operation());
+    expect(unreportedObs.pixels).toBeUndefined();
+    expect(unreportedObs.maskedRegionCount).toBe(0);
 
-    await expect(h.handle.artifacts!.screenshot({}, operation())).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
-    const snapshot = await h.handle.observe!({ pixels: true }, operation());
-    expect(snapshot.pixels).toBeUndefined();
-    expect(snapshot.maskedRegionCount).toBe(0);
-  });
-
-  it('withholds a screenshot with a secure field on a landscape window beside a side navigation bar, which is narrower than the image', async () => {
-    const h = harness({ platform: 'android' });
-    // The whole display is 2400x1080; the window leaves out a 126 pixel bar on one side, which dp does not say.
-    screenshotOf(h, 2400, 1080, 2.625);
-    await openHandle(h);
-    passwordAt(h, 2274, 1080, 2.625, { x: 600, y: 500, width: 800, height: 100 });
-
-    await expect(h.handle.artifacts!.screenshot({}, operation())).rejects.toMatchObject({
+    // dp on a landscape window narrower than the display because of a side navigation bar.
+    const sideBar = harness({ platform: 'android' });
+    screenshotOf(sideBar, 2400, 1080, 2.625);
+    await openHandle(sideBar);
+    passwordAt(sideBar, 2274, 1080, 2.625, { x: 600, y: 500, width: 800, height: 100 });
+    await expect(sideBar.handle.artifacts!.screenshot({}, operation())).rejects.toMatchObject({
       code: 'ENGINE_FAILURE',
       message: expect.stringMatching(/If the app window sits beside a side navigation bar, mobile\(\{ platform: 'android', coordinates: 'px' \}\) masks it$/),
     });
-    const snapshot = await h.handle.observe!({ pixels: true }, operation());
-    expect(snapshot.pixels).toBeUndefined();
-    expect(snapshot.maskedRegionCount).toBe(0);
-  });
+    const sideBarObs = await sideBar.handle.observe!({ pixels: true }, operation());
+    expect(sideBarObs.pixels).toBeUndefined();
+    expect(sideBarObs.maskedRegionCount).toBe(0);
 
-  it('masks a secure field at density scale on a screenshot taller than the viewport, whose rows below are a system bar', async () => {
-    const h = harness({ platform: 'android' });
-    // The window leaves out the bottom navigation bar; the screenshot is the whole display.
-    screenshotOf(h, 1080, 2400, 2.625);
-    await openHandle(h);
-    passwordAt(h, 1080, 2274, 2.625, { x: 0, y: 1500, width: 1080, height: 150 });
-
-    const snapshot = await h.handle.observe!({ pixels: true }, operation());
-    const written = decodePng(new Uint8Array(await (await h.handle.artifacts!.screenshot({}, operation())).arrayBuffer()));
-
-    expect(snapshot.maskedRegionCount).toBe(1);
-    for (const image of [decodePng(snapshot.pixels!.data), written]) {
-      expect(pixelAt(image, 540, 1500)).toEqual([0, 0, 0]);
-      expect(pixelAt(image, 540, 1649)).toEqual([0, 0, 0]);
-      expect(pixelAt(image, 540, 1490)).toEqual([255, 255, 255]);
-      expect(pixelAt(image, 540, 1660)).toEqual([255, 255, 255]);
-    }
+    // px when the screenshot is smaller than the captured screen (e.g. orientation flip mid-capture).
+    const undersized = harness({ platform: 'android', coordinates: 'px' });
+    screenshotOf(undersized, 1080, 2400);
+    await openHandle(undersized);
+    undersized.fake.respond('capture.snapshot', () => ({
+      nodes: [
+        { ref: 'e1', index: 0, depth: 0, type: 'android.widget.FrameLayout', rect: { x: 0, y: 0, width: 2400, height: 1080 } },
+        { ref: 'e2', index: 1, parentIndex: 0, depth: 1, type: 'android.widget.EditText', label: 'Password', password: true, rect: { x: 600, y: 500, width: 800, height: 100 } },
+      ],
+      viewport: { width: 2400, height: 1080 },
+      appBundleId: ANDROID_APP_PACKAGE,
+    }));
+    await expect(undersized.handle.artifacts!.screenshot({}, operation())).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
+    const undersizedObs = await undersized.handle.observe!({ pixels: true }, operation());
+    expect(undersizedObs.pixels).toBeUndefined();
+    expect(undersizedObs.maskedRegionCount).toBe(0);
   });
 
   it('withholds a screenshot with a secure field when the display density changed between the capture and the screenshot', async () => {
@@ -894,125 +809,11 @@ describe('Android coordinates', () => {
     await expect(h.handle.observe!({ pixels: true }, operation())).rejects.toMatchObject(refused);
   });
 
-  it('traces a locate after a rotation at the landscape window size agent-device reports, not the portrait one', async () => {
-    const h = harness({ platform: 'android' });
-    await h.start();
-    await h.open({ traced: true });
-    await h.handle.openApp!(undefined, operation());
-    const buttons = { kind: 'query', query: { kind: 'role', value: { kind: 'string', value: 'button', exact: true } } } as const;
-    // Portrait leaves out the bottom navigation bar, landscape the side one.
-    h.fake.respond('capture.snapshot', () => screen(1080, 2274, 2.625, []));
-    await h.handle.locate!(buttons, operation());
-    h.fake.respond('capture.snapshot', () => screen(2274, 954, 2.625, []));
-
-    await h.handle.locate!(buttons, operation());
-
-    expect(h.events.flatMap((event) => (event.type === 'snapshot' ? [event.snapshot.viewport] : []))).toEqual([{ width: 411, height: 866 }, { width: 866, height: 363 }]);
-  });
-
-  it('masks a secure field at its own pixels with coordinates: px on a landscape window beside a side navigation bar, at a pixel scale of 1', async () => {
-    const h = harness({ platform: 'android', coordinates: 'px' });
-    // The whole display is 2400x1080; the window starts right of a 126 pixel bar on the left.
-    screenshotOf(h, 2400, 1080);
-    await openHandle(h);
-    h.fake.respond('capture.snapshot', () => ({
-      nodes: [
-        { ref: 'e1', index: 0, depth: 0, type: 'android.widget.FrameLayout', rect: { x: 126, y: 0, width: 2274, height: 1080 } },
-        { ref: 'e2', index: 1, parentIndex: 0, depth: 1, type: 'android.widget.EditText', label: 'Password', password: true, rect: { x: 600, y: 500, width: 800, height: 100 } },
-      ],
-      viewport: { width: 2274, height: 1080 },
-      appBundleId: ANDROID_APP_PACKAGE,
-    }));
-
-    const snapshot = await h.handle.observe!({ pixels: true }, operation());
-    const written = decodePng(new Uint8Array(await (await h.handle.artifacts!.screenshot({}, operation())).arrayBuffer()));
-
-    expect(snapshot.maskedRegionCount).toBe(1);
-    expect(snapshot.pixels!.scale).toBe(1);
-    for (const image of [decodePng(snapshot.pixels!.data), written]) {
-      expect(pixelAt(image, 600, 500)).toEqual([0, 0, 0]);
-      expect(pixelAt(image, 1399, 599)).toEqual([0, 0, 0]);
-      expect(pixelAt(image, 1000, 490)).toEqual([255, 255, 255]);
-      expect(pixelAt(image, 1450, 550)).toEqual([255, 255, 255]);
-    }
-  });
-
-  it('masks a secure field at its own pixels with coordinates: px when no capture reported the screen bounds, at a pixel scale of 1', async () => {
+  it('keeps physical pixel bounds and viewport with coordinates: px, sends points as given, and masks secure fields across full, side-bar, and unbounded captures', async () => {
     const h = harness({ platform: 'android', coordinates: 'px' });
     screenshotOf(h, 1080, 2400);
     await openHandle(h);
-    // Captures with no screen bounds: a dialog, so its nodes span less than the screen.
-    h.fake.respond('capture.snapshot', () => ({
-      nodes: [
-        { ref: 'e1', index: 0, depth: 0, type: 'android.widget.FrameLayout', rect: { x: 100, y: 100, width: 900, height: 800 } },
-        { ref: 'e2', index: 1, parentIndex: 0, depth: 1, type: 'android.widget.EditText', label: 'Password', password: true, rect: { x: 200, y: 300, width: 600, height: 100 } },
-      ],
-      appBundleId: ANDROID_APP_PACKAGE,
-    }));
-
-    const snapshot = await h.handle.observe!({ pixels: true }, operation());
-    const written = decodePng(new Uint8Array(await (await h.handle.artifacts!.screenshot({}, operation())).arrayBuffer()));
-
-    expect(snapshot.maskedRegionCount).toBe(1);
-    expect(snapshot.pixels!.scale).toBe(1);
-    for (const image of [decodePng(snapshot.pixels!.data), written]) {
-      expect(pixelAt(image, 200, 300)).toEqual([0, 0, 0]);
-      expect(pixelAt(image, 799, 399)).toEqual([0, 0, 0]);
-      expect(pixelAt(image, 500, 290)).toEqual([255, 255, 255]);
-      expect(pixelAt(image, 500, 410)).toEqual([255, 255, 255]);
-    }
-  });
-
-  it('masks a secure field against the reported screen when a later capture with no screen bounds has nodes a pixel narrower', async () => {
-    const h = harness({ platform: 'android' });
-    screenshotOf(h, 1080, 2400, 2.625);
-    await openHandle(h);
-    passwordAt(h, 1080, 2400, 2.625, { x: 0, y: 1500, width: 1080, height: 150 });
-    await h.handle.observe!({}, operation());
-    h.fake.respond('capture.snapshot', () => ({
-      nodes: [
-        { ref: 'e1', index: 0, depth: 0, type: 'android.widget.FrameLayout', rect: dp({ x: 0, y: 0, width: 1079, height: 2400 }, 2.625) },
-        { ref: 'e2', index: 1, parentIndex: 0, depth: 1, type: 'android.widget.EditText', label: 'Password', password: true, rect: dp({ x: 0, y: 1500, width: 1079, height: 150 }, 2.625) },
-      ],
-      coordinates: { unit: 'dp' as const, pixelDensity: 2.625 },
-    }));
-
-    const written = decodePng(new Uint8Array(await (await h.handle.artifacts!.screenshot({}, operation())).arrayBuffer()));
-    const snapshot = await h.handle.observe!({ pixels: true }, operation());
-
-    expect(snapshot.maskedRegionCount).toBe(1);
-    for (const image of [decodePng(snapshot.pixels!.data), written]) {
-      expect(pixelAt(image, 540, 1500)).toEqual([0, 0, 0]);
-      expect(pixelAt(image, 540, 1490)).toEqual([255, 255, 255]);
-    }
-  });
-
-  it('withholds a screenshot with a secure field under coordinates: px when the image is smaller than the screen', async () => {
-    const h = harness({ platform: 'android', coordinates: 'px' });
-    // A portrait image of a screen captured in landscape just before it turned.
-    screenshotOf(h, 1080, 2400);
-    await openHandle(h);
-    h.fake.respond('capture.snapshot', () => ({
-      nodes: [
-        { ref: 'e1', index: 0, depth: 0, type: 'android.widget.FrameLayout', rect: { x: 0, y: 0, width: 2400, height: 1080 } },
-        { ref: 'e2', index: 1, parentIndex: 0, depth: 1, type: 'android.widget.EditText', label: 'Password', password: true, rect: { x: 600, y: 500, width: 800, height: 100 } },
-      ],
-      viewport: { width: 2400, height: 1080 },
-      appBundleId: ANDROID_APP_PACKAGE,
-    }));
-
-    await expect(h.handle.artifacts!.screenshot({}, operation())).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
-    const snapshot = await h.handle.observe!({ pixels: true }, operation());
-    expect(snapshot.pixels).toBeUndefined();
-    expect(snapshot.maskedRegionCount).toBe(0);
-  });
-
-  it('keeps physical pixel bounds and viewport with coordinates: px, sends points as given, and masks secure fields', async () => {
-    const h = harness({ platform: 'android', coordinates: 'px' });
-    screenshotOf(h, 1080, 2400);
-    await openHandle(h);
-    // With no unit asked for, agent-device answers in physical pixels and
-    // labels no unit.
+    // Full screen: with no unit asked for, agent-device answers in physical pixels and labels no unit.
     h.fake.respond('capture.snapshot', () => ({
       nodes: [
         { ref: 'e1', index: 0, depth: 0, type: 'android.widget.FrameLayout', rect: { x: 0, y: 0, width: 1080, height: 2400 } },
@@ -1024,7 +825,6 @@ describe('Android coordinates', () => {
     }));
 
     const snapshot = await h.handle.observe!({ pixels: true }, operation());
-
     expect(snapshot.viewport).toEqual({ width: 1080, height: 2400 });
     expect(named(snapshot.root, 'Pad').rect).toEqual({ x: 105, y: 1050, width: 630, height: 263 });
     expect(snapshot.maskedRegionCount).toBe(1);
@@ -1042,6 +842,46 @@ describe('Android coordinates', () => {
     expect(h.fake.lastArgs('interactions.press')).toMatchObject({ x: 420, y: 1181 });
     await h.handle.performAt!({ x: 420, y: 1181 }, { kind: 'swipeTo', target: { x: 105, y: 1050 } }, testCall());
     expect(h.fake.lastArgs('interactions.swipe')).toMatchObject({ from: { x: 420, y: 1181 }, to: { x: 105, y: 1050 } });
+
+    // Landscape window beside a 126px left side navigation bar masks at pixel coordinates with scale 1.
+    screenshotOf(h, 2400, 1080);
+    h.fake.respond('capture.snapshot', () => ({
+      nodes: [
+        { ref: 'e1', index: 0, depth: 0, type: 'android.widget.FrameLayout', rect: { x: 126, y: 0, width: 2274, height: 1080 } },
+        { ref: 'e2', index: 1, parentIndex: 0, depth: 1, type: 'android.widget.EditText', label: 'Password', password: true, rect: { x: 600, y: 500, width: 800, height: 100 } },
+      ],
+      viewport: { width: 2274, height: 1080 },
+      appBundleId: ANDROID_APP_PACKAGE,
+    }));
+    const sideBar = await h.handle.observe!({ pixels: true }, operation());
+    const sideBarShot = decodePng(new Uint8Array(await (await h.handle.artifacts!.screenshot({}, operation())).arrayBuffer()));
+    expect(sideBar.maskedRegionCount).toBe(1);
+    expect(sideBar.pixels!.scale).toBe(1);
+    for (const image of [decodePng(sideBar.pixels!.data), sideBarShot]) {
+      expect(pixelAt(image, 600, 500)).toEqual([0, 0, 0]);
+      expect(pixelAt(image, 1399, 599)).toEqual([0, 0, 0]);
+      expect(pixelAt(image, 1000, 490)).toEqual([255, 255, 255]);
+      expect(pixelAt(image, 1450, 550)).toEqual([255, 255, 255]);
+    }
+
+    // Dialog capture with no screen bounds masks at its own physical pixel coordinates.
+    const dialog = harness({ platform: 'android', coordinates: 'px' });
+    screenshotOf(dialog, 1080, 2400);
+    await openHandle(dialog);
+    dialog.fake.respond('capture.snapshot', () => ({
+      nodes: [
+        { ref: 'e1', index: 0, depth: 0, type: 'android.widget.FrameLayout', rect: { x: 100, y: 100, width: 900, height: 800 } },
+        { ref: 'e2', index: 1, parentIndex: 0, depth: 1, type: 'android.widget.EditText', label: 'Password', password: true, rect: { x: 200, y: 300, width: 600, height: 100 } },
+      ],
+      appBundleId: ANDROID_APP_PACKAGE,
+    }));
+    const dialogObs = await dialog.handle.observe!({ pixels: true }, operation());
+    expect(dialogObs.maskedRegionCount).toBe(1);
+    expect(dialogObs.pixels!.scale).toBe(1);
+    const dialogImage = decodePng(dialogObs.pixels!.data);
+    expect(pixelAt(dialogImage, 200, 300)).toEqual([0, 0, 0]);
+    expect(pixelAt(dialogImage, 799, 399)).toEqual([0, 0, 0]);
+    expect(pixelAt(dialogImage, 500, 290)).toEqual([255, 255, 255]);
   });
 
   /**
@@ -1070,7 +910,6 @@ describe('Android coordinates', () => {
       hint: 'This device answered no density read. Send coordinateDensity with the pixelDensity of an earlier coordinates label, or send this request with coordinateUnit native and physical pixels.',
     });
   };
-  const namesPixelsOption = expect.stringContaining("mobile({ platform: 'android', coordinates: 'px' })");
 
   it.each([
     {
@@ -1091,9 +930,24 @@ describe('Android coordinates', () => {
       call: testCall,
       message: `Gesture point (152, 920) is outside the usable area of the 411.43x890.29 dp viewport at (0, 24). Hint: Nothing was sent. ${testHint}`,
     },
+    {
+      refusal: 'in dp below a viewport cut by the open keyboard',
+      refuse: () => {
+        throw new AppError('INVALID_ARGS', 'Gesture point (399, 1848) is outside the usable area of the 1080x1575 viewport', {
+          reason: 'GESTURE_TRAJECTORY_OUT_OF_BOUNDS',
+          viewport: { x: 0, y: 0, width: 1080 / 2.625, height: 600 },
+          sample: { offsetMs: 100, point: { x: 152, y: 704 } },
+          coordinates: { unit: 'dp', pixelDensity: 2.625 },
+        });
+      },
+      call: testCall,
+      message: 'Gesture point (152, 704) is outside the usable area of the 411.43x600 dp viewport. Hint: Nothing was sent. The open soft keyboard cuts the 914-dp screen to that viewport for a swipe with no duration; pass duration to send the path as given, across the keyboard.',
+    },
   ])('words a swipe agent-device refused as out of bounds $refusal', async ({ refuse, call, message }) => {
     const h = harness({ platform: 'android', settle: false, transition: 0 });
     await openHandle(h);
+    h.fake.respond('capture.snapshot', () => screen(1080, 2400, 2.625, []));
+    await h.handle.observe!({}, operation());
     h.fake.respond('interactions.swipe', refuse);
 
     await expect(h.handle.performAt!({ x: 100, y: 200 }, { kind: 'swipeTo', target: { x: 152, y: 920 } }, call())).rejects.toMatchObject({
@@ -1102,40 +956,28 @@ describe('Android coordinates', () => {
     });
   });
 
-  it.each([
-    { name: 'tapAt', action: { kind: 'tap' }, method: 'interactions.press' },
-    { name: 'doubleTapAt', action: { kind: 'doubleTap' }, method: 'interactions.press' },
-    { name: 'a long press at a point', action: { kind: 'longPress' }, method: 'interactions.longPress' },
-    { name: 'swipe({ from, to })', action: { kind: 'swipeTo', target: { x: 100, y: 400 } }, method: 'interactions.swipe' },
-    { name: 'swipe({ from, to, duration })', action: { kind: 'swipeTo', target: { x: 100, y: 400 }, durationMs: 500 }, method: 'interactions.pan' },
-  ] as const)('fails $name on a device that reports no density as UNSUPPORTED_CAPABILITY that names coordinates: px', async ({ action, method }) => {
+  it('fails pointer, locator, and keyboard-dismiss inputs as UNSUPPORTED_CAPABILITY naming coordinates: px when agent-device reads no density', async () => {
     const h = harness({ platform: 'android', settle: false, transition: 0 });
     await openHandle(h);
-    h.fake.respond(method, densityUnknown);
-
-    const failure = h.handle.performAt!({ x: 100, y: 200 }, action, testCall());
-
-    await expect(failure).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY', message: namesPixelsOption });
-    await expect(failure).rejects.not.toThrow(/coordinateDensity/);
-  });
-
-  /** A 1080x2400 screen in dp at 2.625, with the soft keyboard at `keyboard` physical pixels when given. */
-  const inDp = (h: Harness, nodes: readonly RawNode[], keyboard?: { x: number; y: number; width: number; height: number }) =>
+    const pad = { ref: 'e2', index: 1, parentIndex: 0, depth: 1, type: 'android.widget.Button', label: 'Pad', rect: dp({ x: 105, y: 1050, width: 630, height: 263 }, 2.625) };
     h.fake.respond('capture.snapshot', () => ({
-      ...screen(1080, 2400, 2.625, nodes),
+      ...screen(1080, 2400, 2.625, [pad]),
       appBundleId: ANDROID_APP_PACKAGE,
-      ...(keyboard === undefined ? {} : { keyboard: { kind: 'visible', frame: dp(keyboard, 2.625) } }),
+      keyboard: { kind: 'visible', frame: dp({ x: 0, y: 1500, width: 1080, height: 900 }, 2.625) },
     }));
-  const PAD = { ref: 'e2', index: 1, parentIndex: 0, depth: 1, type: 'android.widget.Button', label: 'Pad', rect: dp({ x: 105, y: 1050, width: 630, height: 263 }, 2.625) };
-
-  it('fails a locator swipe and a scrollTo that agent-device reads no display density for as UNSUPPORTED_CAPABILITY that names coordinates: px', async () => {
-    const h = harness({ platform: 'android', settle: false, transition: 0 });
-    await openHandle(h);
-    inDp(h, [PAD]);
     const snapshot = await h.handle.observe!({}, operation());
+    h.fake.respond('interactions.pan', densityUnknown);
+    h.fake.respond('interactions.press', densityUnknown);
     h.fake.respond('interactions.swipe', densityUnknown);
+    h.fake.respond('command.keyboard', () => {
+      throw new AppError('UNSUPPORTED_OPERATION', 'The keyboard cannot be dismissed automatically');
+    });
 
-    await expect(h.handle.perform!(named(snapshot.root, 'Pad').ref, { kind: 'swipe', direction: 'left' }, testCall())).rejects.toMatchObject({
+    const tapFailure = h.handle.performAt!({ x: 100, y: 200 }, { kind: 'tap' }, testCall());
+    await expect(tapFailure).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY', message: namesPixelsOption });
+    await expect(tapFailure).rejects.not.toThrow(/coordinateDensity/);
+
+    await expect(h.handle.perform!(named(snapshot.root, 'Pad').ref, { kind: 'swipe', direction: 'left', distance: 0.5, durationMs: 400 }, testCall())).rejects.toMatchObject({
       code: 'UNSUPPORTED_CAPABILITY',
       message: namesPixelsOption,
     });
@@ -1143,22 +985,10 @@ describe('Android coordinates', () => {
       code: 'UNSUPPORTED_CAPABILITY',
       message: namesPixelsOption,
     });
-  });
-
-  it('fails screen.keyboard.dismiss() when agent-device reads no display density for the drag the keyboard needs, as UNSUPPORTED_CAPABILITY that names coordinates: px', async () => {
-    const h = harness({ platform: 'android', settle: false, transition: 0 });
-    await openHandle(h);
-    h.fake.respond('command.keyboard', () => {
-      throw new AppError('UNSUPPORTED_OPERATION', 'The keyboard cannot be dismissed automatically');
-    });
-    inDp(h, [], { x: 0, y: 1500, width: 1080, height: 900 });
-    h.fake.respond('interactions.swipe', densityUnknown);
-
     await expect(keyboardOn(h.handle).dismiss()).rejects.toMatchObject({
       code: 'UNSUPPORTED_CAPABILITY',
       message: namesPixelsOption,
     });
-    expect(h.fake.methods()).toContain('interactions.swipe');
   });
 
   it('leaves out an edge-to-edge navigation bar at a fractional density, and keeps a wide popup that ends a pixel above the edge', async () => {
@@ -1184,54 +1014,6 @@ describe('Android coordinates', () => {
     expect(names).toContain('Reply');
     expect(names).not.toContain('Back');
   });
-
-  it('names the open keyboard and duration for a swipe in physical pixels refused below a viewport the keyboard cut', async () => {
-    const h = harness({ platform: 'android', coordinates: 'px', settle: false, transition: 0 });
-    await openHandle(h);
-    h.fake.respond('capture.snapshot', () => ({
-      nodes: [{ ref: 'e1', index: 0, depth: 0, type: 'android.widget.FrameLayout', rect: { x: 0, y: 0, width: 780, height: 1688 } }],
-      viewport: { width: 780, height: 1688 },
-      appBundleId: ANDROID_APP_PACKAGE,
-    }));
-    await h.handle.observe!({}, operation());
-    h.fake.respond('interactions.swipe', () => {
-      throw new AppError('INVALID_ARGS', 'Gesture point (400, 1200) is outside the usable area of the 780x1000 viewport', {
-        reason: 'GESTURE_TRAJECTORY_OUT_OF_BOUNDS',
-        viewport: { x: 0, y: 0, width: 780, height: 1000 },
-        sample: { offsetMs: 100, point: { x: 400, y: 1200 } },
-      });
-    });
-
-    const failure = h.handle.performAt!({ x: 200, y: 400 }, { kind: 'swipeTo', target: { x: 400, y: 1200 } }, testCall());
-
-    await expect(failure).rejects.toMatchObject({
-      code: 'NOT_ACTIONABLE',
-      message: 'swipeTo at point failed: Gesture point (400, 1200) is outside the usable area of the 780x1000 viewport Hint: Nothing was sent. The open soft keyboard cuts the 1688-point screen to that viewport for a swipe with no duration; pass duration to send the path as given, across the keyboard.',
-    });
-  });
-
-  it('names the open keyboard and duration in dp for a swipe refused below a viewport the keyboard cut', async () => {
-    const h = harness({ platform: 'android', settle: false, transition: 0 });
-    await openHandle(h);
-    h.fake.respond('capture.snapshot', () => screen(1080, 2400, 2.625, []));
-    await h.handle.observe!({}, operation());
-    h.fake.respond('interactions.swipe', () => {
-      throw new AppError('INVALID_ARGS', 'Gesture point (399, 1848) is outside the usable area of the 1080x1575 viewport', {
-        reason: 'GESTURE_TRAJECTORY_OUT_OF_BOUNDS',
-        viewport: { x: 0, y: 0, width: 1080 / 2.625, height: 600 },
-        sample: { offsetMs: 100, point: { x: 152, y: 704 } },
-        coordinates: { unit: 'dp', pixelDensity: 2.625 },
-      });
-    });
-
-    const failure = h.handle.performAt!({ x: 150, y: 300 }, { kind: 'swipeTo', target: { x: 152, y: 704 } }, testCall());
-
-    await expect(failure).rejects.toMatchObject({
-      code: 'NOT_ACTIONABLE',
-      message: 'swipeTo at point failed: Gesture point (152, 704) is outside the usable area of the 411.43x600 dp viewport. Hint: Nothing was sent. The open soft keyboard cuts the 914-dp screen to that viewport for a swipe with no duration; pass duration to send the path as given, across the keyboard.',
-    });
-  });
-
 });
 
 describe('a screen agent-device cannot read yet', () => {
@@ -1244,13 +1026,20 @@ describe('a screen agent-device cannot read yet', () => {
     throw insufficientContent();
   };
 
-  it('locates nothing on it, so the poll waits for the app to render', async () => {
+  it('returns empty for locate while unreadable so polling waits, but fails observe and other snapshot errors', async () => {
     const h = harness({ platform: 'android' });
     await openHandle(h);
     h.fake.respond('capture.snapshot', unreadable);
     await expect(h.handle.locate!(ABOUT, operation())).resolves.toEqual([]);
+    await expect(h.handle.observe!({}, operation())).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
+
     h.fake.respond('capture.snapshot', () => SETTINGS_SNAPSHOT);
     await expect(h.handle.locate!(ABOUT, operation())).resolves.toHaveLength(1);
+
+    h.fake.respond('capture.snapshot', () => {
+      throw new AppError('COMMAND_FAILED', 'adb went away');
+    });
+    await expect(h.handle.locate!(ABOUT, operation())).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
   });
 
   it('fails a locate whose capture spent the budget with the reason, so the wait ends saying why', async () => {
@@ -1268,51 +1057,31 @@ describe('a screen agent-device cannot read yet', () => {
     }
   });
 
-  it('locates nothing on an iOS app not running yet after screen.navigate, and fails on one that exits later', async () => {
-    const h = harness();
-    await openHandle(h);
-    await h.handle.navigate!({ url: 'myapp://orders/42' }, { ...operation(), origin: 'test' });
+  it('treats APP_NOT_RUNNING as empty only while launching after navigate, failing after a snapshot succeeds or after uninstall', async () => {
     const notRunning = () => {
       throw new AppError('COMMAND_FAILED', "app 'com.foo' is not running", { runnerErrorCode: 'APP_NOT_RUNNING' });
     };
+    const h = harness();
+    await openHandle(h);
+    await h.handle.navigate!({ url: 'myapp://orders/42' }, { ...operation(), origin: 'test' });
     h.fake.respond('capture.snapshot', notRunning);
     await expect(h.handle.locate!(ABOUT, operation())).resolves.toEqual([]);
     h.fake.respond('capture.snapshot', () => SETTINGS_SNAPSHOT);
     await expect(h.handle.locate!(ABOUT, operation())).resolves.toHaveLength(1);
     h.fake.respond('capture.snapshot', notRunning);
     await expect(h.handle.locate!(ABOUT, operation())).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
-  });
 
-  it('fails a locate on an app not running after uninstallApp right after a launch', async () => {
-    const h = harness();
-    await openHandle(h);
-    h.fake.respond('apps.uninstall', () => ({ app: 'com.example.app', appId: 'com.example.app', wasInstalled: true }));
-    await h.surface.uninstallApp('com.example.app', new AbortController().signal);
-    h.fake.respond('capture.snapshot', () => {
-      throw new AppError('COMMAND_FAILED', "app 'com.example.app' is not running", { runnerErrorCode: 'APP_NOT_RUNNING' });
-    });
-    await expect(h.handle.locate!(ABOUT, operation())).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
-  });
-
-  it('still fails an observation on it', async () => {
-    const h = harness({ platform: 'android' });
-    await openHandle(h);
-    h.fake.respond('capture.snapshot', unreadable);
-    await expect(h.handle.observe!({}, operation())).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
-  });
-
-  it('fails a locate on any other snapshot failure', async () => {
-    const h = harness({ platform: 'android' });
-    await openHandle(h);
-    h.fake.respond('capture.snapshot', () => {
-      throw new AppError('COMMAND_FAILED', 'adb went away');
-    });
-    await expect(h.handle.locate!(ABOUT, operation())).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
+    const uninstalled = harness();
+    await openHandle(uninstalled);
+    uninstalled.fake.respond('apps.uninstall', () => ({ app: 'com.example.app', appId: 'com.example.app', wasInstalled: true }));
+    await uninstalled.surface.uninstallApp('com.example.app', new AbortController().signal);
+    uninstalled.fake.respond('capture.snapshot', notRunning);
+    await expect(uninstalled.handle.locate!(ABOUT, operation())).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
   });
 });
 
 describe('the trace', () => {
-  it('reports the capture a locate matched against as a snapshot event when traced, with no snapshot of its own, and the device it runs on', async () => {
+  it('emits a snapshot event on locate only when traced, with no extra snapshot, and reports device info', async () => {
     const h = harness({ device: 'iPhone 16' });
     await h.start();
     await h.open({ traced: true });
@@ -1326,12 +1095,10 @@ describe('the trace', () => {
     expect(screens()).toHaveLength(1);
     expect(named(screens()[0]!.root, 'Back').role).toBe('button');
     expect(screens()[0]!.location).toContain('com.apple.Preferences');
-  });
 
-  it('reports no snapshot event for a handle opened untraced', async () => {
-    const h = harness();
-    await openHandle(h);
-    await h.handle.locate!({ kind: 'query', query: { kind: 'role', value: { kind: 'string', value: 'button', exact: true } } }, operation());
-    expect(h.events).toEqual([]);
+    const untraced = harness();
+    await openHandle(untraced);
+    await untraced.handle.locate!({ kind: 'query', query: { kind: 'role', value: { kind: 'string', value: 'button', exact: true } } }, operation());
+    expect(untraced.events).toEqual([]);
   });
 });

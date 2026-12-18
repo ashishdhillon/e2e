@@ -5,7 +5,7 @@
 **Breaking:** `web()` now drives Chromium directly over CDP instead of through Playwright:
 
 - `surfaceOf(context)` returns `undefined` for Chromium contexts (still returns `PlaywrightLiveSurface` on Firefox and WebKit).
-- Unnarrowed Chromium locator queries matching more than 50,000 candidates fail immediately with `ENGINE_FAILURE`.
+- Unnarrowed Chromium locator queries collecting more than 50,000 candidate elements fail without retrying as `ENGINE_FAILURE`.
 
 #### Migration
 

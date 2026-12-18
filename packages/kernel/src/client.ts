@@ -16,7 +16,6 @@ export type KernelReplayParams = Kernel.Browsers.ReplayStartParams;
 interface KernelBrowser {
   readonly sessionId: string;
   readonly cdpWsUrl: string;
-  readonly liveViewUrl?: string | undefined;
 }
 
 export interface KernelBrowsers {
@@ -36,21 +35,16 @@ export interface KernelBrowsers {
 }
 
 /**
- * An SDK error with its message trimmed: Kernel's error bodies end in a
- * newline the SDK keeps (`401 Invalid or disabled API key\n`), which would
- * split the run's error line. The error itself is kept, class and all.
+ * Runs one SDK request, its failure's message trimmed: Kernel's error bodies
+ * end in a newline the SDK keeps (`401 Invalid or disabled API key\n`), which
+ * would split the run's error line. The error itself is kept, class and all.
  */
-function trimmed(cause: unknown): unknown {
-  if (cause instanceof Error && cause.message !== cause.message.trim()) cause.message = cause.message.trim();
-  return cause;
-}
-
-/** Runs one SDK request, its failure's message trimmed. */
 async function request<T>(run: () => Promise<T>): Promise<T> {
   try {
     return await run();
   } catch (cause) {
-    throw trimmed(cause);
+    if (cause instanceof Error && cause.message !== cause.message.trim()) cause.message = cause.message.trim();
+    throw cause;
   }
 }
 
@@ -62,7 +56,7 @@ export function kernelBrowsers(apiKey: string): KernelBrowsers {
       request(async () => {
         const { client } = await sdk;
         const created = await client.browsers.create({ ...params, tags: { ...params.tags } }, { signal });
-        return { sessionId: created.session_id, cdpWsUrl: created.cdp_ws_url, liveViewUrl: created.browser_live_view_url };
+        return { sessionId: created.session_id, cdpWsUrl: created.cdp_ws_url };
       }),
     delete: (sessionId, signal) =>
       request(async () => {

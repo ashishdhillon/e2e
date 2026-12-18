@@ -380,8 +380,8 @@ click, as a Shift-click extends a selection.
 | `press({ target?, key, times? })` | `press`; without `target`, `keyboard` | Sends one key to a node or to the focused control, up to 20 times in one call. Each press is one action; with a target, the first press addresses the node and the rest go to whatever has focus, so a repeated `Tab` walks on. |
 | `select({ target, value })` | `selectOption` | Picks an option by its visible label. |
 | `check({ target, checked? })` | `check` and `uncheck` | Sets a checkbox, switch, or radio to a state (`true` by default). A control already in that state is left alone, unlike a tap, which flips it. |
-| `scroll({ direction, target?, times? })` | `swipe` | Scrolls the viewport or one scrollable node, up to 20 screens per call. |
-| `scroll_to({ target })` or `scroll_to({ text, direction?, target? })` | `scrollIntoView`; with `text`, `swipe` | With `target` alone, brings one listed node into the viewport. With `text`, pages the list (`target`, or the viewport) in `direction` (down by default) until a node reading that text shows, for a row a long or windowed list has not rendered yet. The node's label must be the text, or hold it as whole words, so `Row 12` never stops at `Row 120`, and the node must be inside `target` when that names a list. One action however many screens, up to 800; a screen that stops moving or the cap is `LOCATOR_NOT_FOUND`. A list that appends when it reaches the end keeps being paged. Each form is offered only with its action kind. |
+| `scroll({ direction, target?, times? })` | `swipe` | Scrolls `target` by half its size, up to 20 times per call. Without `target`, it scrolls the container under the screen's center, or the screen itself if none is there. |
+| `scroll_to({ target })` or `scroll_to({ text, direction?, target? })` | `scrollIntoView`, or `swipe` with `text` | With `target` alone, brings a listed node into view. With `text`, pages `target` or the screen in `direction` (default `'down'`) until a node's label matches `text` as the full label or whole words, so `Row 12` won't match `Row 120`. When `target` is given, the match must be inside it. It then brings the match into view. If the match keeps moving, it stops trying after at most 10 seconds and still succeeds if the match reads as visible in the viewport. This counts as one action across up to 800 screens and follows lists that append items. It fails with `LOCATOR_NOT_FOUND` if scrolling stalls or hits the limit. Each form is available only when the engine supports its action. |
 | `drag({ target, to })` | `dragTo` | Drags one node and drops it on another: reordering, kanban columns, drop zones. |
 | `upload({ target, files })` | `setInputFiles` | Attaches files to a file input, or to a visible control that opens a native file chooser. Paths are project-relative or name a `sample:` file; see the policy below. |
 | `navigate({ url })` | `session.open` | Opens a URL or an app-relative path. |
@@ -420,10 +420,10 @@ reports none, and a field whose value or text holds a registered secret has
 it dropped, so selected characters of a secret never reach the model.
 
 Mobile engines declare `hover`, `doubleTap`, `longPress`, `check`,
-`uncheck`, `dragTo`, and `session.back`. So a device offers `hover`,
-`double_tap`, `long_press`, `check`, `drag`, and `back`. Their `swipeTo`
-pointer kind adds `swipe_at`. They declare no
-`secondaryTap`, `selectOption`, `scrollIntoView`, or `setInputFiles`.
+`uncheck`, `dragTo`, `scrollIntoView`, and `session.back`. That gives the
+agent `hover`, `double_tap`, `long_press`, `check`, `drag`, `scroll_to` by
+node id, and `back`. Their `swipeTo` pointer action adds `swipe_at`. They
+don't declare `secondaryTap`, `selectOption`, or `setInputFiles`.
 
 A tab the app opens on the web stays in the background until `switch_tab`
 shows it. While more than one tab is open, every screen header names the tab

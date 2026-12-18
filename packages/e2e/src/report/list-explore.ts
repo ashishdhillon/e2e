@@ -95,7 +95,7 @@ export class ExploreView {
   constructor(
     private readonly pc: Colors,
     started: { readonly goal: string; readonly budgets: ExploreBudgets },
-    private readonly now: () => number = Date.now,
+    now: () => number = Date.now,
   ) {
     this.goal = started.goal;
     this.budgets = started.budgets;

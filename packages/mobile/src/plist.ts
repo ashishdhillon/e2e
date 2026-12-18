@@ -76,6 +76,15 @@ function parseBinaryPlist(buf: Buffer): PlistValue | undefined {
     return { length, dataPos: pos + 1 + byteCount };
   };
 
+  // A length-prefixed payload of `length * unit` bytes that must end before the offset table.
+  const readSpan = (pos: number, info: number, unit: number): { readonly start: number; readonly end: number; readonly length: number } | undefined => {
+    const header = readLength(pos, info);
+    if (header === undefined) return undefined;
+    const end = header.dataPos + header.length * unit;
+    if (end > offsetTableOffset) return undefined;
+    return { start: header.dataPos, end, length: header.length };
+  };
+
   // The bytes at one offset are decoded once, however many references or offset-table entries name them, so
   // shared references cannot multiply the work with nesting depth. A reference back into the object being decoded
   // or work exceeding an input-relative budget (from overlapping object offsets) makes the whole file malformed.
@@ -138,28 +147,24 @@ function parseBinaryPlist(buf: Buffer): PlistValue | undefined {
         return new Date(978307200000 + seconds * 1000);
       }
       case 0x4: {
-        const header = readLength(pos, info);
-        if (header === undefined || header.dataPos + header.length > offsetTableOffset) return undefined;
-        return Buffer.from(buf.subarray(header.dataPos, header.dataPos + header.length));
+        const span = readSpan(pos, info, 1);
+        return span === undefined ? undefined : Buffer.from(buf.subarray(span.start, span.end));
       }
       case 0x5: {
-        const header = readLength(pos, info);
-        if (header === undefined || header.dataPos + header.length > offsetTableOffset) return undefined;
-        return buf.toString('latin1', header.dataPos, header.dataPos + header.length);
+        const span = readSpan(pos, info, 1);
+        return span === undefined ? undefined : buf.toString('latin1', span.start, span.end);
       }
       case 0x6: {
-        const header = readLength(pos, info);
-        const byteLength = header === undefined ? undefined : header.length * 2;
-        if (header === undefined || byteLength === undefined || header.dataPos + byteLength > offsetTableOffset) return undefined;
-        return Buffer.from(buf.subarray(header.dataPos, header.dataPos + byteLength)).swap16().toString('utf16le');
+        const span = readSpan(pos, info, 2);
+        return span === undefined ? undefined : Buffer.from(buf.subarray(span.start, span.end)).swap16().toString('utf16le');
       }
       case 0xa:
       case 0xc: {
-        const header = readLength(pos, info);
-        if (header === undefined || header.dataPos + header.length * objectRefSize > offsetTableOffset) return undefined;
+        const span = readSpan(pos, info, objectRefSize);
+        if (span === undefined) return undefined;
         const items: PlistValue[] = [];
-        for (let i = 0; i < header.length; i += 1) {
-          const ref = readUIntBE(buf, header.dataPos + i * objectRefSize, objectRefSize);
+        for (let i = 0; i < span.length; i += 1) {
+          const ref = readUIntBE(buf, span.start + i * objectRefSize, objectRefSize);
           if (ref === undefined) return undefined;
           const item = decode(ref);
           if (item === undefined) return undefined;
@@ -168,12 +173,12 @@ function parseBinaryPlist(buf: Buffer): PlistValue | undefined {
         return items;
       }
       case 0xd: {
-        const header = readLength(pos, info);
-        if (header === undefined || header.dataPos + header.length * 2 * objectRefSize > offsetTableOffset) return undefined;
+        const span = readSpan(pos, info, 2 * objectRefSize);
+        if (span === undefined) return undefined;
         const dict = Object.create(null) as Record<string, PlistValue>;
-        const keysOffset = header.dataPos;
-        const valuesOffset = header.dataPos + header.length * objectRefSize;
-        for (let i = 0; i < header.length; i += 1) {
+        const keysOffset = span.start;
+        const valuesOffset = span.start + span.length * objectRefSize;
+        for (let i = 0; i < span.length; i += 1) {
           const keyRef = readUIntBE(buf, keysOffset + i * objectRefSize, objectRefSize);
           const valRef = readUIntBE(buf, valuesOffset + i * objectRefSize, objectRefSize);
           if (keyRef === undefined || valRef === undefined) return undefined;
@@ -296,21 +301,16 @@ function parseXmlPlist(text: string): PlistValue | undefined {
 
     switch (tag.name) {
       case 'true':
-        return tag.selfClosing ? true : (readTextUntilClose('true') !== undefined ? true : undefined);
-      case 'false':
-        return tag.selfClosing ? false : (readTextUntilClose('false') !== undefined ? false : undefined);
+      case 'false': {
+        const value = tag.name === 'true';
+        return tag.selfClosing || readTextUntilClose(tag.name) !== undefined ? value : undefined;
+      }
       case 'string':
         return tag.selfClosing ? '' : readTextUntilClose('string');
-      case 'integer': {
-        if (tag.selfClosing) return undefined;
-        const raw = readTextUntilClose('integer');
-        if (raw === undefined) return undefined;
-        const n = Number(raw.trim());
-        return Number.isFinite(n) ? n : undefined;
-      }
+      case 'integer':
       case 'real': {
         if (tag.selfClosing) return undefined;
-        const raw = readTextUntilClose('real');
+        const raw = readTextUntilClose(tag.name);
         if (raw === undefined) return undefined;
         const n = Number(raw.trim());
         return Number.isFinite(n) ? n : undefined;

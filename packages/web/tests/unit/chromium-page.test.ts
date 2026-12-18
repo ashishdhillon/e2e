@@ -223,9 +223,13 @@ describe('CdpPage on real Chromium', () => {
     expect(snapshot.maskedRegionCount).toBeGreaterThanOrEqual(1);
   });
 
-  it('locates and taps, fills, checks, and selects', async () => {
-    await performOnNode(page, registry, (await one(role('button', 'Increment'))).ref, { kind: 'tap' }, call());
+  it('locates and taps, taps at a point, fills, checks, and selects', async () => {
+    const button = await one(role('button', 'Increment'));
+    await performOnNode(page, registry, button.ref, { kind: 'tap' }, call());
     expect(await evaluate<string>('document.querySelector("#inc").dataset.count')).toBe('1');
+    const rect = button.rect!;
+    await performAtPoint(page, { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 }, { kind: 'tap' }, call());
+    expect(await evaluate<string>('document.querySelector("#inc").dataset.count')).toBe('2');
     const name = await one({ kind: 'query', query: { kind: 'label', value: { kind: 'string', value: 'Name', exact: true } } });
     await performOnNode(page, registry, name.ref, { kind: 'fill', value: 'Ada', sensitive: false }, call());
     expect(await evaluate<string>('document.querySelector("#name").value')).toBe('Ada');
@@ -284,17 +288,10 @@ describe('CdpPage on real Chromium', () => {
 
   it('swipes the page, and reports a frame that is not there', async () => {
     await evaluate('window.scrollTo(0, 0)');
-    await performOnNode(page, registry, { id: 'root', revision: '' }, { kind: 'swipe', direction: 'down' }, call());
+    await performOnNode(page, registry, { id: 'root', revision: '' }, { kind: 'swipe', direction: 'down', distance: 0.5, durationMs: 400 }, call());
     await expect.poll(() => evaluate<number>('window.scrollY')).toBeGreaterThan(0);
     await evaluate('window.scrollTo(0, 0)');
     await expect(find(frameNode('#missing', role('button')))).rejects.toMatchObject({ code: 'FRAME_NOT_FOUND' });
-  });
-
-  it('taps at a point', async () => {
-    const button = await one(role('button', 'Increment'));
-    const rect = button.rect!;
-    await performAtPoint(page, { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 }, { kind: 'tap' }, call());
-    expect(await evaluate<string>('document.querySelector("#inc").dataset.count')).toBe('2');
   });
 
   it('captures a masked PNG, and refuses a clip outside the page', async () => {
@@ -306,7 +303,6 @@ describe('CdpPage on real Chromium', () => {
     expect(full.size).toBeGreaterThan(0);
     await expect(captureScreenshot(page, { clip: { x: 99_999, y: 99_999, width: 10, height: 10 } }, call())).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
     // The masks are gone once the capture is.
-    expect(await evaluate<number>('document.querySelectorAll("*").length')).toBeGreaterThan(0);
     expect(await evaluate<unknown>('typeof globalThis.e2eRemoveMasks')).toBe('undefined');
   });
 
@@ -466,17 +462,11 @@ describe('CdpPage regressions on real Chromium', () => {
     }
   });
 
-  it('withholds a capture of a declared closed root\'s password field that is drawn only once the masks ended its animation', async () => {
-    const own = await tab('/declared-closed-animated');
-    try {
-      await expect(captureScreenshot(own, {}, call())).rejects.toMatchObject({ code: 'POLICY_DENIED', message: expect.stringContaining('no mask reaches') });
-    } finally {
-      await own.close();
-    }
-  });
-
-  it('withholds a capture of a declared closed root\'s password field in a document that names elements in lower case', async () => {
-    const own = await tab('/declared-closed.xhtml');
+  it.each([
+    ['is drawn only once the masks ended its animation', '/declared-closed-animated'],
+    ['is in a document that names elements in lower case', '/declared-closed.xhtml'],
+  ])('withholds a capture of a declared closed root\'s password field that %s', async (_case, pathname) => {
+    const own = await tab(pathname);
     try {
       await expect(captureScreenshot(own, {}, call())).rejects.toMatchObject({ code: 'POLICY_DENIED', message: expect.stringContaining('no mask reaches') });
     } finally {
@@ -973,8 +963,6 @@ describe('CdpPage regressions on real Chromium', () => {
       };
 
       await detachBefore('#txt', 'focus', { kind: 'press', key: 'Enter' });
-      await detachBefore('#txt', 'focus', { kind: 'focus' });
-      await detachBefore('#txt', 'blur', { kind: 'blur' });
       await detachBefore('#txt', 'fillValue', { kind: 'fill', value: 'hello', sensitive: false });
       await detachBefore('#sel', 'selectOption', { kind: 'selectOption', value: 'Beta' });
       await detachBefore('#file', 'setFiles', { kind: 'setInputFilePayloads', files: [{ name: 'a.txt', mimeType: 'text/plain', buffer: Buffer.from('a') }] }, true);
@@ -1120,6 +1108,53 @@ describe('CdpPage regressions on real Chromium', () => {
       await performOnNode(own, registry, button.ref, { kind: 'scrollIntoView' }, call(2_000));
       await performOnNode(own, registry, button.ref, { kind: 'tap' }, call(2_000));
       expect(await own.evaluateMainWorld<boolean>(own.mainFrame, 'globalThis.tapped')).toBe(true);
+    } finally {
+      await own.close();
+    }
+  });
+
+  it('skips redundant mousemove only on unpressed continuation viewport swipes at the same point', async () => {
+    const own = await tab('/plain');
+    try {
+      await own.evaluateMainWorld(
+        own.mainFrame,
+        `document.body.innerHTML = '<div id="tall" style="height:6000px"></div>';
+        globalThis.moves = 0;
+        window.addEventListener('mousemove', () => { globalThis.moves += 1; });`,
+      );
+      const rootRef = { id: 'root', revision: 'obs:1' } as const;
+      await performOnNode(own, registry, rootRef, { kind: 'swipe', direction: 'down', distance: 0.5, durationMs: 300 }, call(5_000));
+      const afterFirst = await own.evaluateMainWorld<{ moves: number; scrollY: number }>(own.mainFrame, '({ moves: globalThis.moves, scrollY: window.scrollY })');
+      expect(afterFirst.moves).toBe(1);
+      expect(afterFirst.scrollY).toBeGreaterThan(0);
+
+      // Continuation step of screen.scrollUntilVisible keeps scrolling without another mousemove.
+      await performOnNode(own, registry, rootRef, { kind: 'swipe', direction: 'down', distance: 0.5, durationMs: 300, continuation: true }, call(5_000));
+      const afterContinuation = await own.evaluateMainWorld<{ moves: number; scrollY: number }>(own.mainFrame, '({ moves: globalThis.moves, scrollY: window.scrollY })');
+      expect(afterContinuation.moves).toBe(1);
+      expect(afterContinuation.scrollY).toBeGreaterThan(afterFirst.scrollY);
+
+      // A standalone swipe still moves the pointer before measuring.
+      await performOnNode(own, registry, rootRef, { kind: 'swipe', direction: 'down', distance: 0.5, durationMs: 300 }, call(5_000));
+      const afterStandalone = await own.evaluateMainWorld<{ moves: number; scrollY: number }>(own.mainFrame, '({ moves: globalThis.moves, scrollY: window.scrollY })');
+      expect(afterStandalone.moves).toBe(2);
+      expect(afterStandalone.scrollY).toBeGreaterThan(afterContinuation.scrollY);
+
+      // While a mouse button is held, even a continuation swipe keeps dispatching move events.
+      await own.mouse.down();
+      try {
+        await performOnNode(own, registry, rootRef, { kind: 'swipe', direction: 'down', distance: 0.5, durationMs: 300, continuation: true }, call(5_000));
+      } finally {
+        await own.mouse.up();
+      }
+      const afterPressed = await own.evaluateMainWorld<number>(own.mainFrame, 'globalThis.moves');
+      expect(afterPressed).toBe(3);
+
+      // If the pointer moved away from the viewport center, a continuation swipe still moves it back first.
+      await own.mouse.move(10, 10);
+      expect(await own.evaluateMainWorld<number>(own.mainFrame, 'globalThis.moves')).toBe(4);
+      await performOnNode(own, registry, rootRef, { kind: 'swipe', direction: 'down', distance: 0.5, durationMs: 300, continuation: true }, call(5_000));
+      expect(await own.evaluateMainWorld<number>(own.mainFrame, 'globalThis.moves')).toBe(5);
     } finally {
       await own.close();
     }

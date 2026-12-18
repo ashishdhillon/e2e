@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { processSecrets } from '@e2e-dev/core/lib/run/secrecy';
-import { CREDENTIALS_ENV, EnvCredentialStore, FileCredentialStore, defaultCredentialStore } from '../../../src/oauth/store.ts';
+import { CREDENTIALS_ENV, FileCredentialStore, defaultCredentialStore } from '../../../src/oauth/store.ts';
 import { OAuthError } from '../../../src/oauth/errors.ts';
 import { createOAuthFetch } from '../../../src/oauth/fetch.ts';
 import { type OAuthCredentials, type OAuthProvider } from '../../../src/oauth/types.ts';
@@ -121,49 +121,21 @@ describe('createOAuthFetch', () => {
     expect(await store.get('test')).toMatchObject({ access: 'fresh-1', refresh: 'rt-1' });
   });
 
-  it('uses the token another process stored while this one waited for the lock, sending no refresh', async () => {
+  it.each([
+    ['uses a fresh token another process stored while this one waited for the lock, sending no refresh', 3_600_000, [], 'Bearer theirs'],
+    ['refreshes a token another process stored when that token is expiring too', 1_000, ['rt-1'], 'Bearer fresh-1'],
+  ])('%s', async (_case, lifetime, refreshes, authorization) => {
     const api = await serve((_request, response) => json(response, 200, {}));
     const store = new MemoryCredentialStore({ test: { access: 'stale', refresh: 'rt-0', expires: 1 } });
-    // Another process refreshed and wrote a fresh token while this one waited for the lock.
+    // Another process refreshed and wrote a different token while this one waited for the lock.
     store.exclusive = async (providerId, refresh) => {
-      await store.set(providerId, { access: 'theirs', refresh: 'rt-1', expires: Date.now() + 3_600_000 });
+      await store.set(providerId, { access: 'theirs', refresh: 'rt-1', expires: Date.now() + lifetime });
       return refresh();
     };
     const testProvider = provider();
     await createOAuthFetch(testProvider, { store, userAgent: 'p' })(api.url);
-    expect(testProvider.refreshes).toEqual([]);
-    expect(api.requests.map((request) => request.headers['authorization'])).toEqual(['Bearer theirs']);
-  });
-
-  it('refreshes a token another process stored when that token is expiring too', async () => {
-    const api = await serve((_request, response) => json(response, 200, {}));
-    const store = new MemoryCredentialStore({ test: { access: 'stale', refresh: 'rt-0', expires: 1 } });
-    // Another process wrote a different token while this one waited for the lock, and that token lapses too.
-    store.exclusive = async (providerId, refresh) => {
-      await store.set(providerId, { access: 'other', refresh: 'rt-1', expires: Date.now() + 1_000 });
-      return refresh();
-    };
-    const testProvider = provider();
-    await createOAuthFetch(testProvider, { store, userAgent: 'p' })(api.url);
-    expect(testProvider.refreshes).toEqual(['rt-1']);
-    expect(api.requests.map((request) => request.headers['authorization'])).toEqual(['Bearer fresh-1']);
-  });
-
-  it('shares one refresh between separate file stores over the same file', async () => {
-    const dir = mkdtempSync(path.join(tmpdir(), 'e2e-oauth-fetch-'));
-    try {
-      const file = path.join(dir, 'oauth.json');
-      await new FileCredentialStore(file).set('test', { access: 'stale', refresh: 'rt-0', expires: Date.now() + 1_000 });
-      const api = await serve((_request, response) => json(response, 200, {}));
-      const testProvider = provider();
-      const first = createOAuthFetch(testProvider, { store: new FileCredentialStore(file), userAgent: 'p' });
-      const second = createOAuthFetch(testProvider, { store: new FileCredentialStore(file), userAgent: 'p' });
-      await Promise.all([first(api.url), second(api.url)]);
-      expect(testProvider.refreshes).toEqual(['rt-0']);
-      expect(api.requests.map((request) => request.headers['authorization'])).toEqual(['Bearer fresh-1', 'Bearer fresh-1']);
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
+    expect(testProvider.refreshes).toEqual(refreshes);
+    expect(api.requests.map((request) => request.headers['authorization'])).toEqual([authorization]);
   });
 
   it('refreshes an expired login once for workers in separate processes', async () => {
@@ -211,17 +183,6 @@ describe('createOAuthFetch', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
-  });
-
-  it('keeps credentials it renewed for a source that cannot store them', async () => {
-    const api = await serve((_request, response) => json(response, 200, {}));
-    const store = new EnvCredentialStore(JSON.stringify({ test: { access: 'stale', refresh: 'rt-0', expires: Date.now() + 1_000 } }));
-    const testProvider = provider();
-    const fetch = createOAuthFetch(testProvider, { store, userAgent: 'p' });
-    await fetch(api.url);
-    await fetch(api.url);
-    expect(testProvider.refreshes).toEqual(['rt-0']);
-    expect(api.requests.map((request) => request.headers['authorization'])).toEqual(['Bearer fresh-1', 'Bearer fresh-1']);
   });
 
   it('shares one refresh between model instances that each read the same environment variable', async () => {

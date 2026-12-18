@@ -12,12 +12,8 @@ type ReportError = Report1Document['run']['errors'][number];
 type ReportSerialGroup = Report1Document['run']['serialGroups'][number];
 type ReportCarried = NonNullable<Report1Document['run']['carried']>;
 
-/**
- * Skips that stand for a test the run could not carry out, as opposed to one
- * it chose not to: what `--last-failed` runs again, and what a fold of a
- * rerun reads as no verdict of its own.
- */
-export const UNDELIVERED_SKIPS: ReadonlySet<NonNullable<ReportResult['skip']>['cause']> = new Set<NonNullable<ReportResult['skip']>['cause']>([
+/** Skip causes that prevented the run from carrying out a test. */
+const UNDELIVERED_SKIPS = new Set<NonNullable<ReportResult['skip']>['cause']>([
   'setup-failed',
   'serial-predecessor-failed',
   'hook-failed',
@@ -36,18 +32,14 @@ export function isSuiteHookFailure(error: ReportError): boolean {
   return error.phase === 'beforeAll' || error.phase === 'afterAll';
 }
 
-/** Whether a result is one `--last-failed` runs again: it did not pass, or the run never got to it. */
+/** Whether the run was interrupted or had to skip the test before reaching a verdict. */
+export function isUnreached(result: ReportResult): boolean {
+  return result.status === 'interrupted' || (result.status === 'skipped' && result.skip !== undefined && UNDELIVERED_SKIPS.has(result.skip.cause));
+}
+
+/** Whether `--last-failed` should run this test again. */
 function didNotPass(result: ReportResult): boolean {
-  switch (result.status) {
-    case 'failed':
-    case 'timed-out':
-    case 'interrupted':
-      return true;
-    case 'skipped':
-      return result.skip !== undefined && UNDELIVERED_SKIPS.has(result.skip.cause);
-    default:
-      return false;
-  }
+  return result.status === 'failed' || result.status === 'timed-out' || isUnreached(result);
 }
 
 /**

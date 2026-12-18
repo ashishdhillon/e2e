@@ -196,8 +196,8 @@ test('shows the version in dark mode', async ({ app, agent, screen, context }) =
 ```
 
 Between tests, the app stays where the last test left it. Devices don't
-support `selectOption`, `setInputFiles`, `scrollIntoView`, `secondaryTap`,
-or `modifiers` on `tap` and `doubleTap`. Use taps and swipes on native
+support `selectOption`, `setInputFiles`, `secondaryTap`, or `modifiers` on
+`tap` and `doubleTap`. Use taps and swipes on native
 controls.
 
 ### Test ids by framework
@@ -495,7 +495,12 @@ its size. Each device gets one worker:
 mobile({ platform: 'ios', device: ['iPhone 17', 'iPhone 17 Pro'] })
 ```
 
-Without `device`, the engine uses booted devices, up to the worker limit.
+Without `device`, local runs use booted devices up to this run's slots
+(`min(workers, runnable work units)`). In CI (`CI=true`), when more free booted
+devices match than this run needs (fewer runnable work units — such as a
+single-unit run, small shard, or `--last-failed` retry — reduce slots below
+`workers`), provisioning fails with `INVALID_CONFIG` unless `device` or
+`--device` (`E2E_DEVICE`) is set.
 A paired iPhone or iPad that is reachable (USB or network) counts as booted.
 If none are booted, it boots a shut-down one: on iOS an iPhone before an iPad
 before an Apple TV, on Android a phone or tablet before a TV, then the newest

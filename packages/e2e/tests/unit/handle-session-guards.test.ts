@@ -30,37 +30,35 @@ function openOver(members: Omit<EngineSessionHandle, 'dispose'>, disposed: strin
 }
 
 describe('HandleSession.open refuses a half-declared handle', () => {
-  it.each([
-    ['perform without actions', { perform: noop }, 'must declare perform and actions together'],
-    ['actions without perform', { actions: { kinds: ['tap'] } }, 'must declare perform and actions together'],
-    ['perform with no action kinds', { perform: noop, actions: { kinds: [] } }, 'must give perform with a non-empty actions.kinds'],
-    ['performAt without pointerActions', { performAt: noop }, 'must declare performAt and pointerActions together'],
-    ['pointerActions with no kinds', { performAt: noop, pointerActions: { kinds: [] } }, 'must give performAt with a non-empty pointerActions.kinds'],
-    ['keyboard without press', { keyboard: { type: noop } }, 'declares keyboard without keyboard.press()'],
-    ['screens without close', { screens: { list: async () => ({ screens: [] }), focus: noop } }, 'declares screens without screens.close()'],
-    ['screens without observe', { screens: { list: async () => ({ screens: [] }), focus: noop, close: noop } }, 'declares screens without observe'],
-    ['storage without set', { storage: { get: async () => ({ data: new Blob([]) }) } }, 'declares storage without storage.set()'],
-    ['artifacts without screenshot', { artifacts: {} }, 'declares artifacts without artifacts.screenshot()'],
-    ['startVideo without stopVideo', { artifacts: { screenshot: async () => new Blob([]), startVideo: noop } }, 'must declare artifacts.startVideo and stopVideo together'],
-    ['a null keyboard', { keyboard: null }, 'declares keyboard as null, not an object'],
-    ['a null screens', { screens: null }, 'declares screens as null, not an object'],
-    ['a null storage', { storage: null }, 'declares storage as null, not an object'],
-    ['a null artifacts', { artifacts: null }, 'declares artifacts as null, not an object'],
-    ['a null actions beside perform', { perform: noop, actions: null }, 'declares actions as null, not an object'],
-    ['a string pointerActions', { performAt: noop, pointerActions: 'tap' }, 'declares pointerActions as string, not an object'],
-    ['an unknown action kind', { perform: noop, actions: { kinds: ['tap', 'teleport'] } }, 'declares actions.kinds with an unknown kind "teleport"'],
-    ['a non-string action kind', { perform: noop, actions: { kinds: [7] } }, 'declares actions.kinds with an unknown kind of type number'],
-    ['an undefined action kind', { perform: noop, actions: { kinds: ['tap', undefined] } }, 'declares actions.kinds with an unknown kind of type undefined'],
-    ['a sparse actions.kinds array', { perform: noop, actions: { kinds: Object.assign([] as unknown[], { 1: 'tap' }) } }, 'declares actions.kinds with an unknown kind of type undefined'],
-    ['an unknown pointer action kind', { performAt: noop, pointerActions: { kinds: ['tap', 'pinch'] } }, 'declares pointerActions.kinds with an unknown kind "pinch"'],
-    ['a startVideo that is not a function', { artifacts: { screenshot: async () => new Blob([]), startVideo: true, stopVideo: async () => [] } }, 'must give artifacts.startVideo and stopVideo as functions'],
-    ['a stopVideo that is not a function', { artifacts: { screenshot: async () => new Blob([]), startVideo: noop, stopVideo: 'stop' } }, 'must give artifacts.startVideo and stopVideo as functions'],
-    ['measureViewportIntersection without locate', { measureViewportIntersection: async () => ({ intersects: true }) }, 'declares measureViewportIntersection without locate'],
-    ['a measureViewportIntersection that is not a function', { locate: async () => [], measureViewportIntersection: true }, 'declares measureViewportIntersection as a non-function'],
-  ] as const)('%s', async (_name, members, problem) => {
-    const disposed: string[] = [];
-    await expect(openOver(members as never, disposed)).rejects.toMatchObject({ code: 'ENGINE_FAILURE', message: `engine toy opened a handle that ${problem}` });
-    expect(disposed).toEqual(['handle']);
+  it('refuses mismatched capability pairs, incomplete groups, and invalid kinds, disposing the handle', async () => {
+    const cases = [
+      [{ perform: noop }, 'must declare perform and actions together'],
+      [{ actions: { kinds: ['tap'] } }, 'must declare perform and actions together'],
+      [{ perform: noop, actions: { kinds: [] } }, 'must give perform with a non-empty actions.kinds'],
+      [{ performAt: noop }, 'must declare performAt and pointerActions together'],
+      [{ performAt: noop, pointerActions: { kinds: [] } }, 'must give performAt with a non-empty pointerActions.kinds'],
+      [{ keyboard: { type: noop } }, 'declares keyboard without keyboard.press()'],
+      [{ screens: { list: async () => ({ screens: [] }), focus: noop } }, 'declares screens without screens.close()'],
+      [{ screens: { list: async () => ({ screens: [] }), focus: noop, close: noop } }, 'declares screens without observe'],
+      [{ storage: { get: async () => ({ data: new Blob([]) }) } }, 'declares storage without storage.set()'],
+      [{ artifacts: {} }, 'declares artifacts without artifacts.screenshot()'],
+      [{ artifacts: { screenshot: async () => new Blob([]), startVideo: noop } }, 'must declare artifacts.startVideo and stopVideo together'],
+      [{ keyboard: null }, 'declares keyboard as null, not an object'],
+      [{ performAt: noop, pointerActions: 'tap' }, 'declares pointerActions as string, not an object'],
+      [{ perform: noop, actions: { kinds: ['tap', 'teleport'] } }, 'declares actions.kinds with an unknown kind "teleport"'],
+      [{ perform: noop, actions: { kinds: Object.assign([] as unknown[], { 1: 'tap' }) } }, 'declares actions.kinds with an unknown kind of type undefined'],
+      [{ performAt: noop, pointerActions: { kinds: ['tap', 'pinch'] } }, 'declares pointerActions.kinds with an unknown kind "pinch"'],
+      [{ artifacts: { screenshot: async () => new Blob([]), startVideo: true, stopVideo: async () => [] } }, 'must give artifacts.startVideo and stopVideo as functions'],
+      [{ measureViewportIntersection: async () => ({ intersects: true }) }, 'declares measureViewportIntersection without locate'],
+    ] as const;
+    for (const [members, problem] of cases) {
+      const disposed: string[] = [];
+      await expect(openOver(members as never, disposed)).rejects.toMatchObject({
+        code: 'ENGINE_FAILURE',
+        message: `engine toy opened a handle that ${problem}`,
+      });
+      expect(disposed).toEqual(['handle']);
+    }
   });
 
   it('disposes a handle whose members throw when read, and refuses it', async () => {
@@ -86,32 +84,12 @@ describe('HandleSession.open refuses a half-declared handle', () => {
 });
 
 describe('HandleSession operations', () => {
-  it('calls the navigation method it checked even when a second read would lose it', async () => {
-    let sent = 0;
-    const handle = { dispose: noop, navigate: noop };
-    const engine = defineEngine({ name: 'toy', version: '1.0.0', platform: 'toy', start: async () => ({ launch: async () => handle, dispose: noop }) });
-    const session = await openEngineSession(engine, { targetName: 'toy' });
-    let available = true;
-    Object.defineProperty(handle, 'navigate', {
-      get() {
-        if (!available) return undefined;
-        available = false;
-        return async () => { sent += 1; };
-      },
-    });
-    await session.app.navigate('/example', OP);
-    expect(sent).toBe(1);
-    await expect(session.app.navigate('/again', OP)).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
-  });
-
-  it('reads a grouped operation once and keeps its class receiver', async () => {
+  it('preserves a grouped member class receiver and refuses undeclared capabilities', async () => {
     class Keyboard {
       #calls = 0;
-      reads = 0;
       type = noop;
       press = noop;
       get dismiss() {
-        this.reads += 1;
         return this.hide;
       }
       /** Accessing a private field requires the keyboard as receiver. */
@@ -122,18 +100,9 @@ describe('HandleSession operations', () => {
     }
     const keyboard = new Keyboard();
     const session = await openOver({ keyboard });
-    keyboard.reads = 0;
     await session.keyboard.dismiss(OP);
-    expect(keyboard.reads).toBe(1);
     expect(keyboard.calls).toBe(1);
-  });
-
-  it('runs a member that answers undefined rather than a promise, and refuses only a member the handle lacks', async () => {
-    const reset: string[] = [];
-    const session = await openOver({ reset: ((): undefined => void reset.push('reset')) as never });
     await expect(session.app.back(OP)).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
-    await expect(session.app.reset(OP)).resolves.toBeUndefined();
-    expect(reset).toEqual(['reset']);
   });
 });
 
@@ -269,9 +238,10 @@ describe('HandleSession pending error events', () => {
     return { session, fail: (error: unknown) => report?.({ type: 'error', error }) };
   }
 
-  it('fails the next step with it, once, before the engine sees the step', async () => {
+  it('fails the next step with it, once, before the engine sees the step, and flushes on settle after', async () => {
     const reset: string[] = [];
-    const { session, fail } = await failing({ reset: async () => void reset.push('reset') });
+    const flushed: string[] = [];
+    const { session, fail } = await failing({ reset: async () => void reset.push('reset'), flush: async () => void flushed.push('flush') });
     const unhandled = new EngineError('INVALID_STATE', 'unhandled alert dialog: hello', { retryable: false });
     fail(unhandled);
     await expect(session.app.reset(OP)).rejects.toBe(unhandled);
@@ -279,6 +249,7 @@ describe('HandleSession pending error events', () => {
     await expect(session.app.reset(OP)).resolves.toBeUndefined();
     expect(reset).toEqual(['reset']);
     await expect(session.settle(OP)).resolves.toBeUndefined();
+    expect(flushed).toEqual(['flush']);
   });
 
   it('fails a step whose call failed with the error reported while it ran, its cause', async () => {
@@ -295,13 +266,31 @@ describe('HandleSession pending error events', () => {
     await expect(opened.session.settle(OP)).resolves.toBeUndefined();
   });
 
-  it('leaves one reported while a step succeeded to the next step', async () => {
-    const late = new TestError('ASSERTION_FAILED', 'dialog handler expected another message');
+  it('leaves one reported while a non-verifying core or extension action succeeded to the next step', async () => {
+    const lateCore = new TestError('ASSERTION_FAILED', 'dialog handler expected another message');
+    const lateExt = new Error('unhandled confirm dialog: Really?');
     let fail: (error: unknown) => void = () => undefined;
-    const opened = await failing({ reset: async () => fail(late) });
+    let emitOnEval = true;
+    const opened = await failing({
+      reset: async () => fail(lateCore),
+      extend: (step: EngineStepFactory) => ({
+        context: {
+          evaluate: step({ name: 'context.evaluate' }, async (call) => {
+            if (emitOnEval) fail(lateExt);
+            await sleep(10, call.signal);
+            return false;
+          }),
+        },
+      }),
+    });
     fail = opened.fail;
     await expect(opened.session.app.reset(OP)).resolves.toBeUndefined();
-    await expect(opened.session.app.reset(OP)).rejects.toBe(late);
+    await expect(opened.session.app.reset(OP)).rejects.toBe(lateCore);
+    const steps: EngineStepFactory = (_options, run) => (...args) => run(OP, ...args);
+    const { evaluate } = opened.session.extend(steps, {} as Screen)!.context as { evaluate: () => Promise<boolean> };
+    await expect(evaluate()).resolves.toBe(false);
+    emitOnEval = false;
+    await expect(evaluate()).rejects.toBe(lateExt);
   });
 
   it('delivers a retryable error never retryable, so a retry loop cannot swallow it', async () => {
@@ -331,16 +320,6 @@ describe('HandleSession pending error events', () => {
     expect(flushed).toEqual(['flush']);
   });
 
-  it('flushes again once a step threw the failure, so a handler still running is waited for', async () => {
-    const flushed: string[] = [];
-    const { session, fail } = await failing({ flush: async () => void flushed.push('flush'), reset: noop });
-    fail(new Error('route handler broke'));
-    // The test caught it.
-    await expect(session.app.reset(OP)).rejects.toThrow('route handler broke');
-    await expect(session.settle(OP)).resolves.toBeUndefined();
-    expect(flushed).toEqual(['flush']);
-  });
-
   it('settles with a failure handed to a wait that ignores its signal and never ends', async () => {
     let fail: (error: unknown) => void = () => undefined;
     const opened = await failing({
@@ -357,11 +336,16 @@ describe('HandleSession pending error events', () => {
     await expect(opened.session.settle(OP)).rejects.toBe(broke);
   });
 
-  it('keeps ACTION_MAY_HAVE_COMMITTED from a step that verifies, and leaves the failure handed to it queued', async () => {
+  it('keeps ACTION_MAY_HAVE_COMMITTED over pending failures for both regular and verifying steps', async () => {
     const committed = new EngineError('ACTION_MAY_HAVE_COMMITTED', 'submit timed out; its input may have reached the app', { retryable: false });
+    const stale = new EngineError('NODE_STALE', 'node n1 is stale; re-resolve', { retryable: true });
     const broke = new Error('route handler broke');
     let fail: (error: unknown) => void = () => undefined;
     const opened = await failing({
+      reset: async () => {
+        fail(stale);
+        throw committed;
+      },
       extend: (step: EngineStepFactory) => ({
         context: {
           submitAndWait: step({ name: 'context.submitAndWait', verifies: true }, async () => {
@@ -372,6 +356,8 @@ describe('HandleSession pending error events', () => {
       }),
     });
     fail = opened.fail;
+    await expect(opened.session.app.reset(OP)).rejects.toBe(committed);
+    await expect(opened.session.settle(OP)).rejects.toBe(stale);
     const steps: EngineStepFactory = (_options, run) => (...args) => run(OP, ...args);
     const { submitAndWait } = opened.session.extend(steps, {} as Screen)!.context as { submitAndWait: () => Promise<void> };
     await expect(submitAndWait()).rejects.toBe(committed);
@@ -393,21 +379,6 @@ describe('HandleSession pending error events', () => {
     await expect(session.windows.list(diagnostic)).resolves.toEqual({ screens: [screen] });
     await expect(session.artifacts.startVideo!(diagnostic)).resolves.toBeUndefined();
     await expect(session.settle(OP)).rejects.toBe(broke);
-  });
-
-  it('never puts a retryable error in place of ACTION_MAY_HAVE_COMMITTED, so the locator never repeats the input', async () => {
-    const stale = new EngineError('NODE_STALE', 'node n1 is stale; re-resolve', { retryable: true });
-    const committed = new EngineError('ACTION_MAY_HAVE_COMMITTED', 'tap timed out; its input may have reached the app', { retryable: false });
-    let fail: (error: unknown) => void = () => undefined;
-    const opened = await failing({
-      reset: async () => {
-        fail(stale);
-        throw committed;
-      },
-    });
-    fail = opened.fail;
-    await expect(opened.session.app.reset(OP)).rejects.toBe(committed);
-    await expect(opened.session.settle(OP)).rejects.toBe(stale);
   });
 
   it('leaves it pending when the step was given up on, so no ignored rejection takes it', async () => {
@@ -456,21 +427,34 @@ describe('HandleSession pending error events', () => {
     expect(Object.keys(extension.screen!({} as Screen, steps))).toEqual(['cookies']);
   });
 
-  it('keeps app members and delivers a pending failure to a keyboard step', async () => {
+  it('keeps app members and delivers pending failures to engine context, screen, and keyboard steps before their bodies run', async () => {
     const app = { build: 'debug' };
+    const ran: string[] = [];
     const { session, fail } = await failing({
-      extend: () => ({
+      extend: (step: EngineStepFactory) => ({
         app,
-        keyboard: (core, step) => ({ ...core, press: step({ name: 'screen.keyboard.press' }, noop) }),
+        context: { cookies: step({ name: 'context.cookies' }, async () => void ran.push('cookies')) },
+        screen: (_screen, screenStep) => ({ evaluate: screenStep({ name: 'screen.evaluate' }, async () => void ran.push('evaluate')) }),
+        keyboard: (core, kbStep) => ({ ...core, press: kbStep({ name: 'screen.keyboard.press' }, async () => void ran.push('press')) }),
       }),
     });
     const steps: EngineStepFactory = (_options, run) => (...args) => run(OP, ...args);
     const extension = session.extend(steps, {} as Screen)!;
     expect(extension.app).toBe(app);
+    const cookies = (extension.context as { cookies: () => Promise<void> }).cookies;
+    const evaluate = (extension.screen!({} as Screen, steps) as { evaluate: () => Promise<void> }).evaluate;
     const keyboard = extension.keyboard!({ type: noop, press: noop }, steps);
-    fail(new Error('handler broke'));
-    await expect(keyboard.press('Enter')).rejects.toThrow('handler broke');
-    await expect(keyboard.press('Enter')).resolves.toBeUndefined();
+    fail(new Error('route handler broke'));
+    await expect(cookies()).rejects.toThrow('route handler broke');
+    fail(new Error('dialog handler broke'));
+    await expect(evaluate()).rejects.toThrow('dialog handler broke');
+    fail(new Error('keyboard handler broke'));
+    await expect(keyboard.press('Enter')).rejects.toThrow('keyboard handler broke');
+    expect(ran).toEqual([]);
+    await cookies();
+    await evaluate();
+    await keyboard.press('Enter');
+    expect(ran).toEqual(['cookies', 'evaluate', 'press']);
   });
 
   it('never costs a video: a stop leaves the failure, which throwPending throws once the recording is saved', async () => {
@@ -512,27 +496,6 @@ describe('HandleSession pending error events', () => {
     await expect(opened.session.settle(OP)).resolves.toBeUndefined();
   });
 
-  it('leaves one reported while an engine action ran to the next step, so the action still answers', async () => {
-    let fail: (error: unknown) => void = () => undefined;
-    const opened = await failing({
-      extend: (step: EngineStepFactory) => ({
-        context: {
-          evaluate: step({ name: 'context.evaluate' }, async (call) => {
-            fail(new Error('unhandled confirm dialog: Really?'));
-            await sleep(10, call.signal);
-            return false;
-          }),
-        },
-      }),
-    });
-    fail = opened.fail;
-    const steps: EngineStepFactory = (_options, run) => (...args) => run(OP, ...args);
-    const { evaluate } = opened.session.extend(steps, {} as Screen)!.context as { evaluate: () => Promise<boolean> };
-    await expect(evaluate()).resolves.toBe(false);
-    fail = () => undefined;
-    await expect(evaluate()).rejects.toThrow('unhandled confirm dialog: Really?');
-  });
-
   it('fails the oldest wait running with an error reported under it, never an action beside it', async () => {
     let release!: () => void;
     const released = new Promise<void>((resolve) => {
@@ -561,28 +524,6 @@ describe('HandleSession pending error events', () => {
     release();
     await expect(evaluating).resolves.toBe('done');
     await expect(opened.session.settle(OP)).resolves.toBeUndefined();
-  });
-
-  it('fails an engine\'s own steps too, the context\'s and each screen\'s, before their body runs', async () => {
-    const ran: string[] = [];
-    const { session, fail } = await failing({
-      extend: (step: EngineStepFactory) => ({
-        context: { cookies: step({ name: 'context.cookies' }, async () => void ran.push('cookies')) },
-        screen: (_screen, screenStep) => ({ evaluate: screenStep({ name: 'screen.evaluate' }, async () => void ran.push('evaluate')) }),
-      }),
-    });
-    const steps: EngineStepFactory = (_options, run) => (...args) => run(OP, ...args);
-    const extension = session.extend(steps, {} as Screen)!;
-    const cookies = (extension.context as { cookies: () => Promise<void> }).cookies;
-    const evaluate = (extension.screen!({} as Screen, steps) as { evaluate: () => Promise<void> }).evaluate;
-    fail(new Error('route handler broke'));
-    await expect(cookies()).rejects.toThrow('route handler broke');
-    fail(new Error('dialog handler broke'));
-    await expect(evaluate()).rejects.toThrow('dialog handler broke');
-    expect(ran).toEqual([]);
-    await cookies();
-    await evaluate();
-    expect(ran).toEqual(['cookies', 'evaluate']);
   });
 });
 

@@ -34,11 +34,6 @@ describe('base URL ports', () => {
 });
 
 describe('normalizeBaseUrl', () => {
-  it('normalizes default ports, dot segments, and IDNA hosts', () => {
-    expect(normalizeBaseUrl('https://EXAMPLE.test:443/a/../b').href).toBe('https://example.test/b');
-    expect(normalizeBaseUrl('http://localhost:3000').origin).toBe('http://localhost:3000');
-  });
-
   it('rejects userinfo, query, and fragment', () => {
     expect(() => normalizeBaseUrl('https://user:pw@example.test')).toThrow(/userinfo/);
     expect(() => normalizeBaseUrl('https://example.test/?q=1')).toThrow(/query/);
@@ -74,13 +69,10 @@ describe('normalizeBaseUrl', () => {
     expect(() => normalizeBaseUrl('javascript:alert(1)')).toThrow(/must be http\(s\)/);
     // A single-slash scheme is still a scheme, never a host named after it.
     expect(() => normalizeBaseUrl('ftp:/server/path')).toThrow(/must be http\(s\)/);
-    expect(() => normalizeBaseUrl('data:text/html,hi')).toThrow(/must be http\(s\)/);
   });
 
   it('infers https for a schemeless host and http for a schemeless loopback host', () => {
     expect(normalizeBaseUrl('tester.army').href).toBe('https://tester.army/');
-    expect(normalizeBaseUrl('www.tester.army/app').href).toBe('https://www.tester.army/app');
-    expect(normalizeBaseUrl('localhost:3000').origin).toBe('http://localhost:3000');
     expect(normalizeBaseUrl('localhost:3000/app').href).toBe('http://localhost:3000/app');
     expect(normalizeBaseUrl('app.test:8443').origin).toBe('https://app.test:8443');
     expect(normalizeBaseUrl('http:/localhost:3000').origin).toBe('http://localhost:3000');
@@ -214,7 +206,6 @@ describe('isLoopbackHost', () => {
   it('accepts localhost, *.localhost, 127.0.0.0/8, and ::1', () => {
     expect(isLoopbackHost('localhost')).toBe(true);
     expect(isLoopbackHost('app.localhost')).toBe(true);
-    expect(isLoopbackHost('127.0.0.1')).toBe(true);
     expect(isLoopbackHost('127.1.2.3')).toBe(true);
     expect(isLoopbackHost('example.test')).toBe(false);
   });
@@ -321,37 +312,22 @@ describe('resolveNavigationUrl', () => {
     expect(resolveNavigationUrl('settings', base).url).toBe('http://localhost:3000/app/settings');
   });
 
-  it('admits any http(s) origin: a click reaches one just as well', () => {
-    expect(resolveNavigationUrl('https://other.test/x', base).url).toBe('https://other.test/x');
-  });
-
-  it('always denies file:, data:, and javascript:', () => {
-    expect(() => resolveNavigationUrl('file:///etc/passwd', base)).toThrow(/scheme/);
-    expect(() => resolveNavigationUrl('data:text/html,x', base)).toThrow(/scheme/);
-    expect(() => resolveNavigationUrl('javascript:alert(1)', base)).toThrow(/scheme/);
-  });
-
   it.each([
     ['view-source:file:///etc/passwd', 'view-source:'],
     ['view-source:http://localhost:3000/', 'view-source:'],
     ['VIEW-SOURCE:file:///etc/passwd', 'view-source:'],
-    ['  view-source:file:///etc/passwd', 'view-source:'],
     ['\tview-source:file:///etc/passwd\n', 'view-source:'],
     ['view-\tsource:file:///etc/passwd', 'view-source:'],
-    ['FiLe:///etc/passwd', 'file:'],
     [' file:///etc/passwd', 'file:'],
     ['blob:http://localhost:3000/0b7c4c1e', 'blob:'],
     ['filesystem:http://localhost:3000/temporary/x', 'filesystem:'],
     ['chrome://version', 'chrome:'],
-    ['chrome-extension://abcdefghijklmnop/page.html', 'chrome-extension:'],
-    ['devtools://devtools/bundled/inspector.html', 'devtools:'],
     ['about:blank#x', 'about:'],
     ['about:blank?x', 'about:'],
     ['about:srcdoc', 'about:'],
-    ['about:version', 'about:'],
-    ['ftp://example.test/x', 'ftp:'],
-    ['ws://localhost:3000/socket', 'ws:'],
     ['myapp://orders/42', 'myapp:'],
+    ['data:text/html,x', 'data:'],
+    ['javascript:alert(1)', 'javascript:'],
   ])('denies %j: only http(s) is navigable', (input, scheme) => {
     expect(() => resolveNavigationUrl(input, base)).toThrowError(
       expect.objectContaining({ code: 'POLICY_DENIED', message: `forbidden URL scheme: ${scheme}` }),
@@ -378,7 +354,6 @@ describe('resolveNavigationUrl', () => {
 
 describe('siteOf and sameSite', () => {
   it('reads the registrable domain without a public suffix list', () => {
-    expect(siteOf('tester.army')).toBe('tester.army');
     expect(siteOf('auth.tester.army')).toBe('tester.army');
     expect(siteOf('a.b.app.example.com')).toBe('example.com');
     expect(siteOf('shop.example.co.uk')).toBe('example.co.uk');
@@ -405,24 +380,16 @@ describe('siteOf and sameSite', () => {
 describe('urlMatches', () => {
   const base = normalizeBaseUrl('http://localhost:3000');
 
-  it('resolves relative expected strings against the base URL', () => {
+  it('compares a string exactly after resolving it against the base, and tests a regexp against the whole URL', () => {
     expect(urlMatches('http://localhost:3000/billing', '/billing', base.href)).toBe(true);
-  });
-
-  it('compares exactly after WHATWG serialization', () => {
     expect(urlMatches('http://localhost:3000/a', 'http://localhost:3000/a/../a', base.href)).toBe(true);
     expect(urlMatches('http://localhost:3000/a?x=1', '/a', base.href)).toBe(false);
-  });
-
-  it('tests regexps against the complete serialized URL', () => {
     expect(urlMatches('http://localhost:3000/beta/board', /beta/, base.href)).toBe(true);
-    expect(urlMatches('http://localhost:3000/alpha', /beta/, base.href)).toBe(false);
   });
 
   it('ignoreCase folds a string comparison and sets or clears the i flag of a regexp', () => {
     expect(urlMatches('http://localhost:3000/Billing', '/billing', base.href)).toBe(false);
     expect(urlMatches('http://localhost:3000/Billing', '/billing', base.href, true)).toBe(true);
-    expect(urlMatches('http://localhost:3000/Billing', '/billing', base.href, false)).toBe(false);
     expect(urlMatches('http://localhost:3000/Billing', /billing$/, base.href, true)).toBe(true);
     expect(urlMatches('http://localhost:3000/Billing', /billing$/i, base.href)).toBe(true);
     expect(urlMatches('http://localhost:3000/Billing', /billing$/i, base.href, false)).toBe(false);

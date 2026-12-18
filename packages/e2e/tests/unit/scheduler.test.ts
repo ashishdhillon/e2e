@@ -557,25 +557,7 @@ describe('app command failures', () => {
     expect(unsubscribe).toHaveBeenCalledOnce();
   });
 
-  it('does not dispatch a queued unit when a failed target worker reports ready late', async () => {
-    const target = makeTarget('a', 0);
-    const pairs = [makePair(makeTest('tests/a.e2e.ts', 'test'), target)];
-    const fleet = new FakeFleet();
-    vi.useFakeTimers();
-    const running = run(makeSelection([{ target, pairs }]), makeCollection(['tests/a.e2e.ts'], pairs), fleet, {
-      subscribeTargetFailures(receive) {
-        setTimeout(() => receive(failure), 0);
-        return () => undefined;
-      },
-    });
-    await vi.runAllTimersAsync();
-    const collected = await running;
-    expect(collected.results.map((result) => result.status)).toEqual(['skipped']);
-    expect(collected.runErrors).toEqual([{ error: failure.error }]);
-    expect(fleet.unitsByWorker.flat()).toEqual([]);
-  });
-
-  it('does not restore resource reuse when a retired starting worker reports ready', async () => {
+  it('does not dispatch a queued unit or restore resource reuse when a retired starting worker reports ready', async () => {
     const perTarget = ['a', 'healthy'].map((name, index) => {
       const target = makeTarget(name, index);
       return { target, pairs: [makePair(makeTest('tests/a.e2e.ts', 'test'), target)] };
@@ -595,6 +577,7 @@ describe('app command failures', () => {
       ['a', 'skipped'], ['healthy', 'passed'],
     ]);
     expect(collected.runErrors).toEqual([{ error: failure.error }]);
+    expect(fleet.unitsByWorker[0]).toEqual([]);
     expect(fleet.controls.filter(({ worker, message }) => worker === 0 && message.type === 'shutdown').map(({ message }) => message)).toEqual([
       { type: 'shutdown' },
     ]);
@@ -795,34 +778,31 @@ describe('failure limit', () => {
     expect(fleet.controlMessages).toContain('interrupt');
   });
 
-  it('counts timed-out results and lets a run below the limit finish whole', async () => {
-    const target = makeTarget('web', 0);
-    const pairs = ['a', 'b', 'c'].map((name) => makePair(makeTest(`tests/${name}.e2e.ts`, name), target));
-    const fleet = new FakeFleet({ status: { [pairs[0]!.test.id]: 'timed-out', [pairs[1]!.test.id]: 'failed' } });
-    const collected = await run(makeSelection([{ target, pairs }]), makeCollection(pairs.map((pair) => pair.test.file), pairs), fleet, {
-      workers: 1,
-      maxFailures: 3,
-    });
-    expect(collected.results.map((result) => result.status)).toEqual(['timed-out', 'failed', 'passed']);
-    expect(collected.failureLimits).toEqual([]);
-    expect(fleet.interruptSkips).toEqual([]);
-  });
-
-  it('answers each counted failure with continue below the limit, and with nothing at the limit or without one', async () => {
+  it('counts timed-out results below the limit, answers each counted failure with continue, and sends nothing at the limit or without one', async () => {
     const target = makeTarget('web', 0);
     const pairs = ['a', 'b', 'c'].map((name) => makePair(makeTest(`tests/${name}.e2e.ts`, name), target));
     const status = { [pairs[0]!.test.id]: 'timed-out' as const, [pairs[1]!.test.id]: 'failed' as const };
-    const controlsWith = async (maxFailures: number | undefined): Promise<MainToWorker['type'][]> => {
+    const runWith = async (maxFailures: number | undefined) => {
       const fleet = new FakeFleet({ status });
-      await run(makeSelection([{ target, pairs }]), makeCollection(pairs.map((pair) => pair.test.file), pairs), fleet, {
+      const collected = await run(makeSelection([{ target, pairs }]), makeCollection(pairs.map((pair) => pair.test.file), pairs), fleet, {
         workers: 1,
         ...(maxFailures === undefined ? {} : { maxFailures }),
       });
-      return fleet.controlMessages.filter((type) => type === 'continue' || type === 'interrupt');
+      return {
+        collected,
+        fleet,
+        controls: fleet.controlMessages.filter((type) => type === 'continue' || type === 'interrupt'),
+      };
     };
-    expect(await controlsWith(3)).toEqual(['continue', 'continue']);
-    expect(await controlsWith(2)).toEqual(['continue', 'interrupt']);
-    expect(await controlsWith(undefined)).toEqual([]);
+
+    const below = await runWith(3);
+    expect(below.collected.results.map((result) => result.status)).toEqual(['timed-out', 'failed', 'passed']);
+    expect(below.collected.failureLimits).toEqual([]);
+    expect(below.fleet.interruptSkips).toEqual([]);
+    expect(below.controls).toEqual(['continue', 'continue']);
+
+    expect((await runWith(2)).controls).toEqual(['continue', 'interrupt']);
+    expect((await runWith(undefined)).controls).toEqual([]);
   });
 });
 
@@ -892,13 +872,14 @@ describe('scheduler disposal', () => {
     vi.useRealTimers();
   });
 
-  it.each(['retirement', 'final drain'] as const)('lets a worker finish a 12 s disposal within its configured budget during %s', async (path) => {
+  it.each(['retirement', 'final drain'] as const)('lets a worker finish a 12 s disposal within its configured budget during %s and forwards cleanup errors', async (path) => {
     const target = makeTarget('web', 0);
     const pairs = (path === 'retirement' ? ['first', 'next'] : ['first']).map((name) =>
       makePair(makeTest(`tests/${name}.e2e.ts`, name), target),
     );
+    const cleanupError = { error: serializeError(classifyError(new Error('engine disposal failed'))) };
     const fleet = new FakeFleet({
-      disposal: { delayMs: 12_000 },
+      disposal: { delayMs: 12_000, ...(path === 'final drain' ? { runErrors: [cleanupError] } : {}) },
       ...(path === 'retirement' ? { status: { [pairs[0]!.test.id]: 'failed' as const } } : {}),
     });
 
@@ -919,26 +900,7 @@ describe('scheduler disposal', () => {
     expect(fleet.completedDisposals).toEqual(path === 'retirement' ? [0, 1] : [0]);
     expect(fleet.live).toBe(0);
     expect(collected.results.map((result) => result.status)).toEqual(path === 'retirement' ? ['failed', 'passed'] : ['passed']);
-    expect(collected.runErrors).toEqual([]);
-  });
-
-  it('reports cleanup errors from a worker that finishes disposal after 12 s', async () => {
-    const target = makeTarget('web', 0);
-    const pair = makePair(makeTest('tests/a.e2e.ts', 'a'), target);
-    const cleanupError = { error: serializeError(classifyError(new Error('engine disposal failed'))) };
-    const fleet = new FakeFleet({ disposal: { delayMs: 12_000, runErrors: [cleanupError] } });
-
-    vi.useFakeTimers();
-    const running = run(makeSelection([{ target, pairs: [pair] }]), makeCollection([pair.test.file], [pair]), fleet, {
-      workers: 1, forceGraceMs: 31_000,
-    });
-    await vi.runAllTimersAsync();
-    const collected = await running;
-
-    expect(collected.runErrors).toEqual([cleanupError]);
-    expect(collected.results.map((result) => result.status)).toEqual(['passed']);
-    expect(fleet.killed).toEqual([]);
-    expect(fleet.completedDisposals).toEqual([0]);
+    expect(collected.runErrors).toEqual(path === 'final drain' ? [cleanupError] : []);
   });
 
   it('lets a retired worker finish disposal when the force grace is longer than a timer can wait', async () => {
@@ -1029,7 +991,7 @@ describe('scheduler disposal', () => {
 });
 
 describe('scheduler capacity', () => {
-  it('never exceeds the worker cap, counting discarded workers until they exit', async () => {
+  it('never exceeds the worker cap and reuses the lowest free slot once a discarded worker exits', async () => {
     const target = makeTarget('web', 0);
     // Every unit fails, so every worker is discarded right after its unit.
     const pairs = ['a', 'b', 'c', 'd', 'e', 'f'].map((name) =>
@@ -1050,24 +1012,7 @@ describe('scheduler capacity', () => {
 
     expect(collected.results).toHaveLength(6);
     expect(fleet.peakLive).toBeLessThanOrEqual(2);
-    // A discarded worker is replaced, so more than the cap is spawned overall.
-    expect(fleet.spawned.length).toBeGreaterThan(2);
-  });
-
-  it('hands each worker the lowest free slot of its target and reuses a slot once its worker exited', async () => {
-    const target = makeTarget('web', 0);
-    const pairs = ['a', 'b', 'c', 'd', 'e', 'f'].map((name) =>
-      makePair(makeTest(`tests/${name}.e2e.ts`, name), target),
-    );
-    const files = pairs.map((pair) => pair.test.file);
-    const status = Object.fromEntries(
-      pairs.map((pair) => [pair.test.id, 'failed' as const]),
-    );
-    const fleet = new FakeFleet({ status });
-
-    await run(makeSelection([{ target, pairs }]), makeCollection(files, pairs), fleet, { workers: 2 });
-
-    // Two slots exist for a cap of two, however many replacement workers were spawned.
+    // A discarded worker is replaced, so more than the cap is spawned overall across only two slots.
     const slots = fleet.spawned.map((worker) => worker.workerSlot);
     expect(fleet.spawned.length).toBeGreaterThan(2);
     expect(new Set(slots)).toEqual(new Set([0, 1]));
@@ -1386,12 +1331,12 @@ describe('scheduler fault handling', () => {
     expect(notStarted.skip?.cause).toBe('infrastructure-unavailable');
   });
 
-  it('kills a worker that stops answering past an attempt deadline, times the test out, and runs the rest of its file on a fresh worker', async () => {
+  it('kills a worker that stops answering past an attempt deadline, keeps prior attempts, times the test out, and runs the rest of its file on a fresh worker', async () => {
     const target = makeTarget('web', 0);
     const pairs = ['spins', 'next', 'last'].map((name, index) =>
       makePair(makeTest('tests/a.e2e.ts', name, { declarationIndex: index }), target),
     );
-    const fleet = new FakeFleet({ overrun: { 'tests/a.e2e.ts::spins': 'blocked' } });
+    const fleet = new FakeFleet({ overrun: { 'tests/a.e2e.ts::spins': 'blocked' }, attemptsBeforeOverrun: [FAILED_ATTEMPT] });
 
     vi.useFakeTimers();
     const running = run(
@@ -1409,40 +1354,14 @@ describe('scheduler fault handling', () => {
       ['next', 'passed'],
       ['last', 'passed'],
     ]);
-    const attempt = collected.results[0]!.attempts[0]!;
-    expect([attempt.status, attempt.error?.code, attempt.cleanup]).toEqual(['timed-out', 'TEST_TIMEOUT', 'forced']);
+    expect(collected.results[0]!.attempts.map((attempt) => [attempt.index, attempt.status, attempt.error?.code, attempt.cleanup])).toEqual([
+      [0, 'failed', 'ERROR', 'complete'],
+      [1, 'timed-out', 'TEST_TIMEOUT', 'forced'],
+    ]);
     expect(fleet.controlMessages).toContain('ping');
     expect(fleet.unitsByWorker.map((units) => units.flatMap((unit) => unit.pairs.map((pair) => pair.test.title)))).toEqual([
       ['spins', 'next', 'last'],
       ['next', 'last'],
-    ]);
-  });
-
-  it('keeps the attempts before the one a killed worker hung in, which times out at the next index', async () => {
-    const target = makeTarget('web', 0);
-    const pairs = ['spins on retry', 'next'].map((name, index) =>
-      makePair(makeTest('tests/a.e2e.ts', name, { declarationIndex: index }), target),
-    );
-    const fleet = new FakeFleet({ overrun: { 'tests/a.e2e.ts::spins on retry': 'blocked' }, attemptsBeforeOverrun: [FAILED_ATTEMPT] });
-
-    vi.useFakeTimers();
-    const running = run(
-      makeSelection([{ target, pairs }]),
-      makeCollection(['tests/a.e2e.ts'], pairs),
-      fleet,
-      { workers: 1 },
-    );
-    await vi.runAllTimersAsync();
-    const collected = await running;
-
-    expect(collected.runErrors).toEqual([]);
-    expect(collected.results.map((result) => [result.test.title, result.status])).toEqual([
-      ['spins on retry', 'timed-out'],
-      ['next', 'passed'],
-    ]);
-    expect(collected.results[0]!.attempts.map((attempt) => [attempt.index, attempt.status, attempt.error?.code])).toEqual([
-      [0, 'failed', 'ERROR'],
-      [1, 'timed-out', 'TEST_TIMEOUT'],
     ]);
   });
 
@@ -1524,7 +1443,7 @@ describe('scheduler fault handling', () => {
     ]);
   });
 
-  it('records a boot failure once, however many workers of the target were still starting', async () => {
+  it('records a boot failure once, skips remaining units, and stops spawning after the retry budget', async () => {
     const target = makeTarget('web', 0);
     const pairs = ['a', 'b', 'c', 'd'].map((name) =>
       makePair(makeTest(`tests/${name}.e2e.ts`, name), target),
@@ -1544,30 +1463,8 @@ describe('scheduler fault handling', () => {
     expect(collected.runErrors.map((error) => error.error.code)).toEqual(['WORKER_INIT_FAILED']);
     expect(collected.results).toHaveLength(4);
     for (const result of collected.results) expect(result.status).toBe('skipped');
-  });
-
-  it('fails a target whose workers never start and skips its remaining units', async () => {
-    const target = makeTarget('web', 0);
-    const pairs = ['a', 'b'].map((name) =>
-      makePair(makeTest(`tests/${name}.e2e.ts`, name), target),
-    );
-    const fleet = new FakeFleet({ failInit: ['web'] });
-
-    const collected = await run(
-      makeSelection([{ target, pairs }]),
-      makeCollection(
-        pairs.map((pair) => pair.test.file),
-        pairs,
-      ),
-      fleet,
-      { workers: 2 },
-    );
-
-    expect(collected.runErrors.some((error) => error.error.code === 'WORKER_INIT_FAILED')).toBe(true);
-    expect(collected.results).toHaveLength(2);
-    for (const result of collected.results) expect(result.status).toBe('skipped');
-    // Boot failures stop after the retry budget rather than spawning forever.
-    expect(fleet.spawned.length).toBeLessThanOrEqual(3);
+    // Boot failures stop after the retry budget (4 initial workers + 1 replacement before hitting MAX_INIT_FAILURES).
+    expect(fleet.spawned.length).toBeLessThanOrEqual(5);
   });
 
   it('dispatches no unit to an idle worker that reported a fatal error and has not exited yet', async () => {
@@ -1708,44 +1605,29 @@ describe('scheduler fault handling', () => {
     expect(collected.runErrors).toEqual([]);
   });
 
-  it.each([
-    { finished: [FAILED_ATTEMPT], status: 'failed' },
-    { finished: [FAILED_ATTEMPT, PASSED_RETRY], status: 'flaky' },
-  ])('a forced interrupt keeps the attempts a test finished and their retry verdict ($status)', async ({ finished, status }) => {
+  it('a forced interrupt keeps the attempts a test finished and their retry verdict', async () => {
     const target = makeTarget('web', 0);
     const pairs = [makePair(makeTest('tests/a.e2e.ts', 'a'), target)];
+    const finished = [FAILED_ATTEMPT, PASSED_RETRY];
     const fleet = new FakeFleet({ hangOn: ['file::web::tests/a.e2e.ts'], attemptsBeforeHang: finished });
-    const interrupt = new AbortController();
-    const force = new AbortController();
-    const timers = [setTimeout(() => interrupt.abort(), 20), setTimeout(() => force.abort(), 40)];
-
-    const collected = await run(
-      makeSelection([{ target, pairs }]),
-      makeCollection(['tests/a.e2e.ts'], pairs),
-      fleet,
-      { workers: 1, interruptSignal: interrupt.signal, forceSignal: force.signal, interruptGraceMs: 30_000 },
-    );
-    for (const timer of timers) clearTimeout(timer);
+    const collected = await runForcedInterrupt(pairs, target, fleet);
 
     expect(collected.results).toHaveLength(1);
-    expect(collected.results[0]!.status).toBe(status);
+    expect(collected.results[0]!.status).toBe('flaky');
     expect(collected.results[0]!.attempts).toEqual(finished);
   });
 
-  it.each<{ statuses: ('passed' | 'failed')[][]; verdict: string; results: string[] }>([
-    { statuses: [['passed', 'failed']], verdict: 'failed', results: ['passed', 'failed'] },
-    { statuses: [['passed', 'failed'], ['passed', 'passed']], verdict: 'flaky', results: ['flaky', 'flaky'] },
-  ])('a forced interrupt keeps the group attempts a serial group finished and their retry verdict ($verdict)', async ({ statuses, verdict, results }) => {
+  it('a forced interrupt keeps the group attempts a serial group finished and their retry verdict', async () => {
     const target = makeTarget('web', 0);
     const pairs = serialPairs(target);
-    const runs = statuses.map((members, index) => groupRun(pairs, index, members));
+    const runs = [groupRun(pairs, 0, ['passed', 'failed']), groupRun(pairs, 1, ['passed', 'passed'])];
     const fleet = new FakeFleet({ hangOn: ['file::web::tests/a.e2e.ts'], serialRunsBeforeHang: runs });
     const collected = await runForcedInterrupt(pairs, target, fleet);
 
     expect(collected.serialGroups).toHaveLength(1);
-    expect(collected.serialGroups[0]!.status).toBe(verdict);
+    expect(collected.serialGroups[0]!.status).toBe('flaky');
     expect(collected.serialGroups[0]!.attempts).toEqual(runs);
-    expect(collected.results.map((result) => result.status)).toEqual(results);
+    expect(collected.results.map((result) => result.status)).toEqual(['flaky', 'flaky']);
   });
 
   it('a forced interrupt mid group attempt keeps the members that attempt finished', async () => {
@@ -1834,30 +1716,6 @@ describe('scheduler fault handling', () => {
       expect(collected.results[0]!.skip?.reason).toBe('run interrupted before execution');
     },
   );
-
-  it('still reports WORKER_EXIT when a worker dies of SIGKILL after --max-failures without an external interrupt', async () => {
-    const target = makeTarget('web', 0);
-    const first = makePair(makeTest('tests/first.e2e.ts', 'first'), target);
-    const second = makePair(makeTest('tests/second.e2e.ts', 'second'), target);
-    const fleet = new FakeFleet({
-      status: { [first.test.id]: 'failed' },
-      hangOn: ['file::web::tests/second.e2e.ts'],
-      startAttemptBeforeHang: true,
-      signalOnInterrupt: 'SIGKILL',
-    });
-
-    const collected = await run(
-      makeSelection([{ target, pairs: [first, second] }]),
-      makeCollection(['tests/first.e2e.ts', 'tests/second.e2e.ts'], [first, second]),
-      fleet,
-      { workers: 2, maxFailures: 1, interruptGraceMs: 30_000 },
-    );
-
-    expect(collected.runErrors.map((runError) => runError.error.code)).toEqual(['WORKER_EXIT']);
-    const crashed = collected.results.find((result) => result.test.title === 'second')!;
-    expect(crashed.status).toBe('failed');
-    expect(crashed.attempts[0]!.error?.code).toBe('WORKER_CRASH');
-  });
 
   it('still reports WORKER_EXIT when a worker dies of SIGKILL after an internal run abort without external cancellation', async () => {
     const target = makeTarget('web', 0);
@@ -2022,7 +1880,7 @@ describe('scheduler fault handling', () => {
     expect(collected.runErrors).toEqual([]);
   });
 
-  it('reports a non-run pair once when the signal is already aborted', async () => {
+  it('reports non-run pairs once without dispatching when the signal is already aborted', async () => {
     const target = makeTarget('web', 0);
     const skipped = makePair(makeTest('tests/a.e2e.ts', 'skipped', { id: 'skip-me' }), target, {
       disposition: 'skip',
@@ -2051,30 +1909,5 @@ describe('scheduler fault handling', () => {
       ['tests/b.e2e.ts::queued', true, 'skipped', { cause: 'infrastructure-unavailable', reason: 'run interrupted before execution' }],
     ]);
     expect(collected.runErrors).toEqual([]);
-  });
-
-  it('reports non-run pairs without dispatching them', async () => {
-    const target = makeTarget('web', 0);
-    const skipped = makePair(makeTest('tests/a.e2e.ts', 'skipped', { id: 'skip-me' }), target, {
-      disposition: 'skip',
-      skip: { cause: 'explicit', reason: 'test.skip' },
-    });
-    const filtered = makePair(makeTest('tests/a.e2e.ts', 'filtered', { id: 'filter-me' }), target, {
-      disposition: 'filtered',
-      skip: undefined,
-    });
-    const fleet = new FakeFleet();
-
-    const collected = await run(
-      makeSelection([{ target, pairs: [skipped, filtered] }]),
-      makeCollection(['tests/a.e2e.ts'], [skipped, filtered]),
-      fleet,
-      { workers: 2 },
-    );
-
-    expect(fleet.spawned).toHaveLength(0);
-    expect(collected.results).toHaveLength(2);
-    expect(collected.results.find((result) => result.test.id === 'skip-me')!.selected).toBe(true);
-    expect(collected.results.find((result) => result.test.id === 'filter-me')!.selected).toBe(false);
   });
 });

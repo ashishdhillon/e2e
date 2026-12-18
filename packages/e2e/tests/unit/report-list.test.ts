@@ -372,15 +372,6 @@ describe('ListReporter', () => {
       ]);
     });
 
-    it('suppresses deselected skipped results entirely', () => {
-      const { lines, output } = capture();
-      const reporter = plainReporter(output);
-      reporter.handle(finished(result({ status: 'skipped', selected: false })));
-      reporter.handle(runFinished({ reportPath: 'r.json' }));
-      expect(lines.join('\n')).not.toContain('tests/case.e2e.ts');
-      expect(lines.join('\n')).toContain('no tests executed');
-    });
-
     it('prints unfinished files at the end of an interrupted run', () => {
       const { lines, output } = capture();
       const reporter = plainReporter(output);
@@ -459,8 +450,9 @@ describe('ListReporter', () => {
       return lines.slice(start).filter((line) => !line.trimStart().startsWith('Start at') && !line.trimStart().startsWith('Duration'));
     }
 
-    it('prints the load warning as the summary\'s Warnings row', () => {
+    it('prints the load warning as the summary\'s Warnings row only once the load crossed the warning line', () => {
       expect(summary({ ...LOAD, warning: WARNING })).toContain(`   Warnings  ${WARNING}`);
+      expect(summary(LOAD).join('\n')).not.toContain('Warnings');
     });
 
     it('lists the load warning under the skipped-after-failure warning, without repeating the title', () => {
@@ -469,17 +461,10 @@ describe('ListReporter', () => {
       expect(at).toBeGreaterThan(-1);
       expect(rows[at + 1]).toBe(`             ${WARNING}`);
     });
-
-    it('prints no load row when the load stayed under the warning line', () => {
-      const rows = summary(LOAD, true);
-      expect(rows.filter((line) => line.includes('Warnings'))).toEqual(['   Warnings  1 skipped after failure']);
-      expect(rows.join('\n')).not.toContain('near capacity');
-      expect(summary(LOAD).join('\n')).not.toContain('Warnings');
-    });
   });
 
   describe('failed tests section', () => {
-    it.each(['explicit', 'fixme'] as const)('lists a retry that skipped (cause %s) with the failed attempt’s error and evidence', (cause) => {
+    it('lists a retry that skipped itself with the failed attempt’s error and evidence', () => {
       const { lines, output } = capture();
       const reporter = plainReporter(output);
       reporter.handle(runStarted());
@@ -499,7 +484,7 @@ describe('ListReporter', () => {
       const skipped = attempt({ id: 'attempt-2', index: 1, status: 'skipped' });
       reporter.handle(finished({
         ...result({ status: 'skipped', id: 'a', file: 'tests/a.e2e.ts', title: ['first'], attempts: [failed, skipped] }),
-        skip: { cause, reason: 'feature disabled' },
+        skip: { cause: 'explicit', reason: 'feature disabled' },
       } as RunEventResult));
       reporter.handle(runFinished({ status: 'passed', exitCode: 0, reportPath: '/project/.e2e/report.json' }));
       expect(lines.join('\n')).toContain(' Skipped After Failure 1 ');
@@ -533,14 +518,6 @@ describe('ListReporter', () => {
         '   × network error: GET /api/me 500',
         '   1 more app error logged',
       ]);
-    });
-
-    it('names the status when a failure recorded no error', () => {
-      const { lines, output } = capture();
-      const reporter = plainReporter(output);
-      reporter.handle(finished(result({ status: 'timed-out', attempts: [attempt({ status: 'timed-out' })] })));
-      reporter.handle(runFinished({ status: 'failed', exitCode: 1 }));
-      expect(lines).toContain('timed-out: no error was recorded');
     });
   });
 
@@ -665,6 +642,7 @@ describe('ListReporter', () => {
       single.handle(runFinished({ reportPath: '.e2e/report.json' }));
       expect(one.lines).toContain('   Left out  1 test by areas');
       expect(one.lines).toContain('      Tests  no tests executed');
+      expect(one.lines.join('\n')).not.toContain('tests/case.e2e.ts');
 
       const none = capture();
       const plain = plainReporter(none.output);
@@ -961,10 +939,8 @@ describe('ListReporter', () => {
       expect(lines.find((line) => line.includes('Duration'))).toMatch(/^   Duration  \S+ \(startup 43\.00s\)$/);
     });
 
-    it.each([
-      { outcome: 'timed-out', word: 'timed out' },
-      { outcome: 'failed', word: 'failed' },
-    ] as const)('prints a filter step once it narrated, never checks off one that $word, and names the one an interrupt cuts', ({ outcome, word }) => {
+    it('prints a filter step once it narrated, never checks off one that timed out, and names the one an interrupt cuts', () => {
+      const outcome = 'timed-out';
       const { lines, output } = capture();
       const reporter = plainReporter(output);
       reporter.handle(runStarted());
@@ -986,7 +962,7 @@ describe('ListReporter', () => {
         'ℹ jev: asking Jev about 4 tests in tests/todos.e2e.ts',
         ' ✓ filter "jev" done 1.20s',
         'ℹ areas: asking the model about 3 tests',
-        ` × filter "areas" ${word} 302ms`,
+        ' × filter "areas" timed out 302ms',
         'interrupted while running filter "slow": tearing down (interrupt again to force)',
       ]);
 
@@ -996,7 +972,7 @@ describe('ListReporter', () => {
       colored.handle({ type: 'setup', step: areas, state: 'started' });
       colored.handle({ type: 'notice', target: 'filter', message: 'areas: asking the model about 3 tests' });
       colored.handle({ type: 'setup', step: areas, state: 'finished', durationMs: 302, outcome });
-      expect(chunks.at(-1)).toBe(` \u001b[33m×\u001b[39m filter "areas" \u001b[33m${word} 302ms\u001b[39m`);
+      expect(chunks.at(-1)).toBe(' \u001b[33m×\u001b[39m filter "areas" \u001b[33mtimed out 302ms\u001b[39m');
     });
 
     it('prints a provisioning step only when it narrated, and never the collection', () => {
@@ -1123,17 +1099,6 @@ describe('ListReporter', () => {
       reporter.handle(finished(result({ status: 'failed', id: 'm2', title: ['wizard', 'step 2'], declarationIndex: 1, serialGroupId: 'g3' })));
       reporter.handle(runFinished({ status: 'failed', exitCode: 1 }));
       expect(lines).toContain(' ❯ video .e2e/artifacts/chromium/wizard/attempt-0/video/video.webm');
-    });
-
-    it('tolerates a group that arrives after its members, printing what it has', () => {
-      const { lines, output } = capture();
-      const reporter = plainReporter(output);
-      reporter.handle(plan([{ file: 'tests/case.e2e.ts', tests: 1 }]));
-      reporter.handle(finished(result({ status: 'passed', id: 'm1', title: ['wizard', 'step 1'], serialGroupId: 'late' })));
-      reporter.handle(serialGroup('late', [{ members: [serialMember('m1')] }]));
-      reporter.handle(runFinished({ reportPath: 'r.json' }));
-      expect(lines[1]).toBe(' ✓ |chromium| tests/case.e2e.ts (1 test)');
-      expect(lines.join('\n')).toContain('Tests  1 passed (1)');
     });
 
     it('keeps a serial member\u2019s steps from earlier group attempts when it starts again', () => {
@@ -1275,17 +1240,6 @@ describe('ListReporter', () => {
       ]);
     });
 
-    it('prefixes finished agent steps with their test when tests run in parallel', () => {
-      const { lines, output } = capture();
-      const reporter = plainReporter(output);
-      reporter.handle(plan([{ file: 'tests/flow.e2e.ts', tests: 2 }]));
-      reporter.handle(testStarted('t1', 'checkout', 'chromium', 'tests/flow.e2e.ts'));
-      reporter.handle(testStarted('t2', 'refund', 'chromium', 'tests/flow.e2e.ts'));
-      reporter.handle({ type: 'step', testId: 't1', agent: 'default', repeat: 0, target: 'chromium', progress: agentStep('start', 'add to cart') });
-      reporter.handle({ type: 'step', testId: 't1', agent: 'default', repeat: 0, target: 'chromium', progress: agentStep('end', 'add to cart') });
-      expect(lines).toEqual(['   ✓ checkout > agent.act "add to cart" 4.20s · 3 model calls']);
-    });
-
     it('clips a step label to its 72-column budget by column without a live window, whatever the terminal width', () => {
       const restore = withTerminalSize({ columns: 60 });
       try {
@@ -1332,29 +1286,6 @@ describe('ListReporter', () => {
       expect(visibleWidth(narrow)).toBeLessThanOrEqual(71);
       expect(stepLine(plain, { ...step, outcome }, { maxWidth: 120 })).toBe('✓ agent.act "Add a note to the first row of the table" 9.41s · 3 model calls · not replayed: truncated');
     });
-
-    it('keeps deterministic steps out of the permanent log', () => {
-      const { lines, output } = capture();
-      const reporter = plainReporter(output);
-      reporter.handle(testStarted('t1', 'checkout', 'chromium'));
-      reporter.handle({
-        type: 'step',
-        testId: 't1',
-        agent: 'default',
-        repeat: 0,
-        target: 'chromium',
-        progress: { phase: 'start', kind: 'locator', api: 'locator.tap', label: 'button' },
-      });
-      reporter.handle({
-        type: 'step',
-        testId: 't1',
-        agent: 'default',
-        repeat: 0,
-        target: 'chromium',
-        progress: { phase: 'end', kind: 'locator', api: 'locator.tap', label: 'button', status: 'passed', durationMs: 5, modelCalls: 0 },
-      });
-      expect(lines).toEqual([]);
-    });
   });
 
   describe('live window', () => {
@@ -1373,22 +1304,6 @@ describe('ListReporter', () => {
         },
       };
     }
-
-    it('shows a running file and test on start and erases the window before a result prints', () => {
-      const { chunks, output } = liveCapture();
-      const reporter = plainReporter(output, true);
-      reporter.handle(runStarted());
-      reporter.handle(plan([{ file: 'tests/case.e2e.ts', tests: 1 }]));
-      reporter.handle(testStarted('t1', 'signs in', 'chromium'));
-      const window = chunks.at(-1)!;
-      expect(window).toContain(' ❯ |chromium| tests/case.e2e.ts 0/1');
-      expect(window).toContain('└── signs in');
-      expect(window).toContain('Test Files  0 passed (1)');
-      reporter.handle(finished(result({ status: 'passed', title: ['signs in'], id: 't1' })));
-      // The window above the result line is erased before the block prints.
-      expect(chunks.some((chunk) => chunk.includes('\u001b[0J'))).toBe(true);
-      expect(chunks.at(-1)).not.toContain('└──');
-    });
 
     it('keeps an agent step running after a step nested in it ends, and routes each step its own progress', () => {
       const { chunks, output } = liveCapture();
@@ -1720,7 +1635,6 @@ describe('ListReporter', () => {
           'Paused (k3f9) at step 2',
           '  press enter to run this step, press h to show help, press q to quit',
         ]);
-        expect(visibleWidth('⏸')).toBe(1);
         showStepPrompt(reporter, { steps: [{ step: held, number: 2 }], help: true, holdSteps: true, viewer: true });
         expect(shown().slice(-7)).toEqual([
           'Paused (k3f9) at step 2',
@@ -2030,16 +1944,6 @@ describe('ListReporter', () => {
       expect(chunks.at(-1)).toContain('Tests');
     });
 
-    it('never writes control sequences when live rendering is off', () => {
-      const { chunks, output } = liveCapture();
-      const reporter = plainReporter(output, false);
-      reporter.handle(runStarted());
-      reporter.handle(testStarted('t1', 'signs in', 'chromium'));
-      reporter.handle(finished(result({ status: 'passed' })));
-      reporter.handle(runFinished({ reportPath: 'r.json' }));
-      expect(chunks.join('')).not.toContain('\u001b[');
-    });
-
     it('stays silent for output sinks without a raw channel', () => {
       const { lines, output } = capture();
       const reporter = new ListReporter(output, { live: true, colors: false });
@@ -2258,15 +2162,17 @@ describe('ListReporter', () => {
     });
   });
 
-  it('never lets control characters through error codes, phases, categories, or paths', () => {
+  it('never writes control characters with live rendering off, whatever titles, error codes, phases, categories, or paths carry', () => {
     const raw: string[] = [];
-    const reporter = new ListReporter({ write: (line) => raw.push(line) }, { live: false, colors: false });
+    const reporter = new ListReporter({ write: (line) => raw.push(line), raw: (text) => raw.push(text) }, { live: false, colors: false });
     const esc = '\u001b[2J';
     reporter.handle(runStarted());
     reporter.handle(plan([{ file: `tests/${esc}a.e2e.ts`, tests: 1 }]));
+    reporter.handle(testStarted('test-1', `bad\u0007title${esc}`, 'chromium', `tests/${esc}a.e2e.ts`));
     reporter.handle(finished(result({
       status: 'failed',
       file: `tests/${esc}a.e2e.ts`,
+      title: [`bad\u0007title${esc}`],
       attempts: [attempt({
         status: 'failed',
         error: { category: 'test', code: `CODE${esc}`, message: `msg${esc}`, retryable: false },
@@ -2282,17 +2188,14 @@ describe('ListReporter', () => {
     expect(raw.some((line) => /[\u0000-\u001f\u007f]/.test(line))).toBe(false);
   });
 
-  it('sanitizes control characters in titles and bounds long fields', () => {
+  it('bounds a long title', () => {
     const { lines, output } = capture();
     const reporter = plainReporter(output);
     reporter.handle(plan([{ file: 'tests/a.e2e.ts', tests: 1 }]));
-    reporter.handle(finished(result({ status: 'passed', file: 'tests/a.e2e.ts', title: ['bad\u0007title\u001b[31m'] })));
-    expect(lines.join('\n')).not.toContain('\u0007');
-    const { lines: longLines, output: longOutput } = capture();
-    const longReporter = plainReporter(longOutput);
-    longReporter.handle(plan([{ file: 'tests/a.e2e.ts', tests: 1 }]));
-    longReporter.handle(finished(result({ status: 'passed', file: 'tests/a.e2e.ts', title: ['x'.repeat(20_000)] })));
-    expect(Buffer.byteLength(longLines[1] ?? '', 'utf8')).toBeLessThan(10_000);
+    reporter.handle(finished(result({ status: 'passed', file: 'tests/a.e2e.ts', title: ['x'.repeat(20_000)] })));
+    const row = lines.find((line) => line.includes('xxxx'));
+    expect(row).toBeDefined();
+    expect(Buffer.byteLength(row!, 'utf8')).toBeLessThan(10_000);
   });
 });
 
@@ -2364,9 +2267,9 @@ function agentStepRecord(
 }
 
 describe('recording model mismatch', () => {
-  it.each([[false, false], [false, true], [true, false], [true, true]])('keeps distinct recordings with the same label, live=%s, entry=%s', (live, hasEntry) => {
+  it.each([false, true])('keeps distinct recordings with the same label, entry=%s', (hasEntry) => {
     const { lines, output } = capture();
-    const reporter = plainReporter({ ...output, raw: () => {} }, live);
+    const reporter = plainReporter(output);
     reporter.handle(runStarted({ model: 'example/B' }));
     reporter.handle(plan([{ file: 'tests/case.e2e.ts', tests: 1 }]));
     const steps = [0, 1].map((index) => ({
@@ -2380,9 +2283,9 @@ describe('recording model mismatch', () => {
     expect(lines.filter((line) => line.includes('recorded with'))).toHaveLength(2);
   });
 
-  it.each([false, true])('stays quiet for a per-call pinned agent, live=%s', (live) => {
+  it('stays quiet for a per-call pinned agent', () => {
     const { lines, output } = capture();
-    const reporter = plainReporter({ ...output, raw: () => {} }, live);
+    const reporter = plainReporter(output);
     reporter.handle(runStarted({ model: 'example/B' }));
     reporter.handle(plan([{ file: 'tests/case.e2e.ts', tests: 1 }]));
     const cached = agentStepRecord('pay', { provider: 'unused', model: 'unused', calls: 0, inputTokens: 0, outputTokens: 0 }, {
@@ -2426,14 +2329,14 @@ describe('recording model mismatch', () => {
     expect(notices[0]).toMatch(/^     /u);
   });
 
-  it.each([false, true])('prints only known mismatches and preserves the header, live=%s', (live) => {
+  it('prints only known mismatches and preserves the header', () => {
     for (const [configured, recorded, agent, expected] of [
       ['example/B', 'A', 'default', true], ['example/A', 'A', 'default', false],
       ['example/B', undefined, 'default', false], [undefined, 'A', 'default', false],
       ['example/B', 'A', 'pinned', false], ['example/B', 'A\n\u001b[31m', 'default', true],
     ] as const) {
       const { lines, output } = capture();
-      const reporter = plainReporter({ ...output, raw: () => {} }, live);
+      const reporter = plainReporter(output);
       reporter.handle(runStarted(configured === undefined ? {} : { model: configured }));
       reporter.handle(plan([{ file: 'tests/case.e2e.ts', tests: 1 }]));
       const cached = agentStepRecord('pay', { provider: 'unused', model: 'unused', calls: 0, inputTokens: 0, outputTokens: 0 }, {

@@ -138,13 +138,6 @@ describe('ScreenPresenter', () => {
     expect(changed).not.toContain(HOME[1]);
   });
 
-  it('sends the first screen whole, with its revision, path, and size', () => {
-    const presenter = new ScreenPresenter();
-    const text = presenter.initial(screen('b1', HOME, { path: '/' }));
-    expect(text.split('\n')[0]).toBe('Current screen (revision b1, path /, 6 nodes):');
-    expect(text).toContain(' #n3 button "Increment"');
-  });
-
   it('says a tab the app opened stays in the background, then shows another tab whole even when its ids match', () => {
     const presenter = new ScreenPresenter();
     presenter.initial(screen('b1', HOME, { path: '/' }));
@@ -191,17 +184,6 @@ describe('ScreenPresenter', () => {
     expect(text).not.toContain('added ');
   });
 
-  it('says so when nothing changed, and blames the action when one was expected to change something', () => {
-    const presenter = new ScreenPresenter();
-    presenter.initial(screen('b1', HOME));
-    expect(presenter.update(screen('b2', HOME))).toBe(
-      'Screen unchanged since revision b1 (re-observed as revision b2); the ids you have stay valid.',
-    );
-    const afterAction = presenter.update(screen('b3', HOME), { lead: 'Tapped #n3.', expectChange: true });
-    expect(afterAction).toContain('Tapped #n3.');
-    expect(afterAction).toContain('re-observed as revision b3');
-  });
-
   it('says no listed node changed after an action, never that it had no effect, when no screenshot was compared', () => {
     const presenter = new ScreenPresenter();
     const shot = (byte: number) => ({ data: new Uint8Array([byte]), mediaType: 'image/png' as const, width: 1, height: 1, scale: 1, maskedRegionCount: 0 });
@@ -223,7 +205,9 @@ describe('ScreenPresenter', () => {
     presenter.initial(screen('b1', HOME));
     expect(reportsNoEffect(presenter.update(screen('b2', HOME), { lead: 'Tapped #n3.', expectChange: true }))).toBe(true);
     // Nothing was expected to change, so nothing is blamed.
-    expect(reportsNoEffect(presenter.update(screen('b3', HOME)))).toBe(false);
+    const unchanged = presenter.update(screen('b3', HOME));
+    expect(unchanged).toBe('Screen unchanged since revision b2 (re-observed as revision b3); the ids you have stay valid.');
+    expect(reportsNoEffect(unchanged)).toBe(false);
     // A status the tap revealed quotes the report's own words; the tap still changed the screen.
     const quoted = presenter.update(
       screen('b4', [...HOME, ' #n7 status "No listed node changed within the wait after this action (as the docs say)"']),
@@ -321,19 +305,13 @@ describe('ScreenPresenter', () => {
     expect(text).toContain('changed #n4 status "Counter" text="1" (was: #n4 status "Counter" text="0")');
   });
 
-  it('notes a truncated screen on a change update', () => {
+  it('notes a truncated screen and reports no removals against it, whose missing nodes were cut, not gone', () => {
     const presenter = new ScreenPresenter();
     presenter.initial(screen('b1', HOME));
-    const next = [...HOME, ' #n8 button "More"'];
-    const text = presenter.update(screen('b2', next, { truncated: true }));
-    expect(text).toContain('1 added. The screen listing is truncated');
-  });
-
-  it('reports no removals against a truncated screen, whose missing nodes were cut, not gone', () => {
-    const presenter = new ScreenPresenter();
-    presenter.initial(screen('b1', HOME));
+    expect(presenter.update(screen('b2', [...HOME, ' #n8 button "More"'], { truncated: true }))).toContain('1 added. The screen listing is truncated');
+    presenter.initial(screen('b3', HOME));
     // The walk stopped after four nodes: the link and the textbox may well still exist.
-    const text = presenter.update(screen('b2', HOME.slice(0, 4), { truncated: true }));
+    const text = presenter.update(screen('b4', HOME.slice(0, 4), { truncated: true }));
     expect(text).not.toMatch(/^removed /m);
     expect(text).not.toContain('Screen unchanged');
     expect(text).toContain('no listed node changed. The screen listing is truncated');

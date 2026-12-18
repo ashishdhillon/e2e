@@ -47,7 +47,12 @@ function emptyCollection(nearMisses: readonly string[] = []): Collection {
 }
 
 /** The web target's engine: it saves and restores sessions, as the setups these tests select need. */
-const WEB_ENGINE = defineEngine({ name: 'toy', version: '1.0.0', platform: 'web', start: startWith({ storage: { get: async () => ({ data: new Blob() }), set: async () => undefined } }) });
+const WEB_ENGINE = defineEngine({
+  name: 'toy',
+  version: '1.0.0',
+  platform: 'web',
+  start: startWith({ storage: { get: async () => ({ data: new Blob() }), set: async () => undefined } }),
+});
 
 function config(raw: Partial<E2EConfig> = {}, env: NodeJS.ProcessEnv = ENV) {
   return resolveConfig({ targets: [{ name: 'web', engine: WEB_ENGINE }], ...raw }, { projectRoot: ROOT, env });
@@ -76,8 +81,7 @@ describe('resolveOptions', () => {
       test('unpinned', noop);
     });
     const cfg = config(agents);
-    const pins = col.tests.map((entry) => resolveOptions(entry, cfg).agents);
-    expect(pins).toEqual([['buyer'], ['admin'], ['buyer'], ['default']]);
+    expect(col.tests.map((entry) => resolveOptions(entry, cfg).agents)).toEqual([['buyer'], ['admin'], ['buyer'], ['default']]);
 
     const unknown = await collection(() => {
       test('elsewhere', { agent: 'buyr' }, noop);
@@ -105,7 +109,6 @@ describe('resolveOptions', () => {
     });
     const agentsOf = (cfg: ReturnType<typeof config>) => col.tests.map((entry) => resolveOptions(entry, cfg).agents);
 
-    // No flag: the pin as written, and `default` for the rest.
     expect(agentsOf(config(agents))).toEqual([['buyer', 'admin', 'guest'], ['admin'], ['default']]);
     const pairs = select(col, config(agents)).pairs;
     expect(pairs.filter((pair) => pair.test.title === 'checks out').map((pair) => pair.agent)).toEqual(['buyer', 'admin', 'guest']);
@@ -113,7 +116,6 @@ describe('resolveOptions', () => {
 
     // The flag names some of the pin: the pin narrows to those, in pin order.
     expect(agentsOf(configWith(agents, { agents: ['guest', 'admin'] }))).toEqual([['admin', 'guest'], ['admin'], ['guest', 'admin']]);
-
     // The flag names none of the pin: the pin stands, the unpinned test follows the flag.
     expect(agentsOf(configWith(agents, { agents: ['thorough'] }))).toEqual([['buyer', 'admin', 'guest'], ['admin'], ['thorough']]);
   });
@@ -138,8 +140,7 @@ describe('resolveOptions', () => {
         test('step 2', noop);
       });
     });
-    const pairs = select(col, config(agents)).pairs;
-    expect(pairs.map((pair) => [pair.test.title, pair.agent])).toEqual([
+    expect(select(col, config(agents)).pairs.map((pair) => [pair.test.title, pair.agent])).toEqual([
       ['step 1', 'buyer'],
       ['step 1', 'admin'],
       ['step 2', 'buyer'],
@@ -157,103 +158,90 @@ describe('resolveOptions', () => {
     );
   });
 
-  it('resolves precedence: test > inner group > outer group > config', async () => {
+  it('resolves layer precedence (test > inner > outer > config/default), unions tags, and joins agentContext', async () => {
     const col = await collection(() => {
-      test.describe('outer', { timeout: 10_000, retries: 2, tags: ['outer'] }, () => {
-        test.describe('inner', { timeout: 20_000, tags: ['inner'] }, () => {
-          test('leaf', { timeout: 30_000, tags: ['leaf'] }, noop);
-          test('inherits', noop);
-        });
-      });
+      test('plain', noop);
+      test.describe(
+        'outer',
+        {
+          timeout: 10_000,
+          retries: 2,
+          tags: ['outer'],
+          platforms: ['web'],
+          session: 'a',
+          sessions: ['s1'],
+          video: 'on',
+          trace: 'on-all-retries',
+          failOnAppError: true,
+          agentContext: 'outer ctx',
+        },
+        () => {
+          test.describe('inner', { timeout: 20_000, tags: ['inner'], video: 'off', failOnAppError: false }, () => {
+            test('inherits', noop);
+            test(
+              'leaf',
+              {
+                timeout: 30_000,
+                tags: ['leaf'],
+                session: 'b',
+                sessions: ['s2', 's3'],
+                video: 'retain-on-failure',
+                trace: 'off',
+                failOnAppError: true,
+                agentContext: 'leaf ctx',
+              },
+              noop,
+            );
+          });
+        },
+      );
     });
     const cfg = config({ timeout: 5_000 });
-    const leaf = resolveOptions(col.tests[0]!, cfg);
-    expect(leaf.timeout).toBe(30_000);
-    expect(leaf.retries).toBe(2);
-    expect([...col.tests[0]!.tags].toSorted()).toEqual(['inner', 'leaf', 'outer']);
+    const [plain, inherits, leaf] = col.tests;
 
-    const inherits = resolveOptions(col.tests[1]!, cfg);
-    expect(inherits.timeout).toBe(20_000);
-  });
-
-  it("resolves a test's video innermost first, and leaves a test that sets none to its target", async () => {
-    const col = await collection(() => {
-      test('unset', noop);
-      test('off', { video: 'off' }, noop);
-      test.describe('outer', { video: 'on' }, () => {
-        test('inherits', noop);
-        test('on failure', { video: 'retain-on-failure' }, noop);
-        test.describe('inner', { video: 'off' }, () => {
-          test('opted out', noop);
-        });
-      });
+    expect(resolveOptions(plain!, cfg)).toMatchObject({
+      timeout: 5_000,
+      retries: 0,
+      platforms: undefined,
+      session: undefined,
+      sessions: [],
+      video: undefined,
+      trace: undefined,
+      failOnAppError: undefined,
+      agentContext: undefined,
     });
-    const [unset, off, inherits, onFailure, optedOut] = col.tests;
-    const plain = config();
-    expect(resolveOptions(unset!, plain).video).toBeUndefined();
-    expect(resolveOptions(off!, plain).video).toBe('off');
-    expect(resolveOptions(inherits!, plain).video).toBe('on');
-    expect(resolveOptions(onFailure!, plain).video).toBe('retain-on-failure');
-    expect(resolveOptions(optedOut!, plain).video).toBe('off');
-    const target = { ...plain.targets[0]!, video: { mode: 'on-first-retry', source: 'run' } as const };
-    expect(pairRecording({ options: resolveOptions(unset!, plain), target }, 'video')).toEqual({ mode: 'on-first-retry', source: 'run' });
-    expect(pairRecording({ options: resolveOptions(off!, plain), target }, 'video')).toEqual({ mode: 'off', source: 'test' });
-  });
-
-  it("resolves a test's failOnAppError innermost first, keeps each serial member's own, and leaves a test that sets none to its target", async () => {
-    const col = await collection(() => {
-      test('unset', noop);
-      test.describe('outer', { failOnAppError: true }, () => {
-        test('inherits', noop);
-        test('opts out', { failOnAppError: false }, noop);
-        test.describe('inner', { failOnAppError: false }, () => {
-          test('inner opts out', noop);
-          test('opts back in', { failOnAppError: true }, noop);
-        });
-      });
-      test.describe('members', { serial: true, failOnAppError: true }, () => {
-        test('member', noop);
-        test('member that opts out', { failOnAppError: false }, noop);
-      });
+    expect(resolveOptions(inherits!, cfg)).toMatchObject({
+      timeout: 20_000,
+      retries: 2,
+      platforms: ['web'],
+      session: 'a',
+      sessions: ['s1'],
+      video: 'off',
+      trace: 'on-all-retries',
+      failOnAppError: false,
+      agentContext: 'outer ctx',
     });
-    const plain = config();
-    expect(col.tests.map((each) => [each.title, resolveOptions(each, plain).failOnAppError])).toEqual([
-      ['unset', undefined],
-      ['inherits', true],
-      ['opts out', false],
-      ['inner opts out', false],
-      ['opts back in', true],
-      ['member', true],
-      ['member that opts out', false],
-    ]);
-  });
-
-  it("resolves a test's trace on the same terms as its video, the test over its target", async () => {
-    const col = await collection(() => {
-      test('unset', noop);
-      test.describe('outer', { trace: 'on-all-retries' }, () => {
-        test('inherits', noop);
-        test('own', { trace: 'off' }, noop);
-      });
+    expect(resolveOptions(leaf!, cfg)).toMatchObject({
+      timeout: 30_000,
+      retries: 2,
+      platforms: ['web'],
+      session: 'b',
+      sessions: ['s2', 's3'],
+      video: 'retain-on-failure',
+      trace: 'off',
+      failOnAppError: true,
+      agentContext: 'outer ctx\nleaf ctx',
     });
-    const [unset, inherits, own] = col.tests;
-    const plain = config();
-    const target = { ...plain.targets[0]!, trace: { mode: 'retain-on-failure', source: 'target' } as const };
-    expect(resolveOptions(unset!, plain).trace).toBeUndefined();
-    expect(pairRecording({ options: resolveOptions(unset!, plain), target }, 'trace')).toEqual({ mode: 'retain-on-failure', source: 'target' });
-    expect(pairRecording({ options: resolveOptions(inherits!, plain), target }, 'trace')).toEqual({ mode: 'on-all-retries', source: 'test' });
-    expect(pairRecording({ options: resolveOptions(own!, plain), target }, 'trace')).toEqual({ mode: 'off', source: 'test' });
-    const pair = { options: resolveOptions(inherits!, plain), target };
-    expect([0, 1, 2].map((index) => pairRecordings(pair, index).trace)).toEqual([undefined, 'always', 'always']);
-    expect(pairRecordings(pair, 0).video).toBeUndefined();
+    expect([...leaf!.tags].toSorted()).toEqual(['inner', 'leaf', 'outer']);
   });
 
-  it('gives serial members the video and trace of the chain up to the serial root, like retries', async () => {
+  it('scopes serial retries, video, and trace to the chain up to the serial root while keeping each member failOnAppError', async () => {
     const col = await collection(() => {
       test.describe('outer', { video: 'retain-on-failure', trace: 'on-first-retry', retries: 2 }, () => {
-        test.describe('wizard', { serial: true }, () => {
+        test.describe('wizard', { serial: true, failOnAppError: true }, () => {
           test.describe('nested', { retries: 0 }, () => {
-            test('step', noop);
+            test('inherits', noop);
+            test('opts out of app error', { failOnAppError: false }, noop);
           });
         });
         test.describe('recorded wizard', { serial: true, video: 'on' }, () => {
@@ -261,32 +249,39 @@ describe('resolveOptions', () => {
         });
       });
     });
-    const [nested, recorded] = col.tests;
-    const inherited = resolveOptions(nested!, config());
-    expect(inherited.retries).toBe(2);
-    expect(inherited.video).toBe('retain-on-failure');
-    expect(inherited.trace).toBe('on-first-retry');
-    expect(resolveOptions(recorded!, config()).video).toBe('on');
+    const [inherits, optsOut, recorded] = col.tests;
+    const cfg = config();
+    expect(resolveOptions(inherits!, cfg)).toMatchObject({
+      retries: 2,
+      video: 'retain-on-failure',
+      trace: 'on-first-retry',
+      failOnAppError: true,
+    });
+    expect(resolveOptions(optsOut!, cfg).failOnAppError).toBe(false);
+    expect(resolveOptions(recorded!, cfg).video).toBe('on');
   });
 
-  it('concatenates agentContext outer-to-inner with newlines', async () => {
+  it('falls back from unset test video and trace to the target, and computes per-attempt recordings', async () => {
     const col = await collection(() => {
-      test.describe('outer', { agentContext: 'outer ctx' }, () => {
-        test('leaf', { agentContext: 'leaf ctx' }, noop);
-      });
+      test('unset', noop);
+      test('own', { video: 'off', trace: 'on-all-retries' }, noop);
     });
-    expect(resolveOptions(col.tests[0]!, config()).agentContext).toBe('outer ctx\nleaf ctx');
-  });
+    const [unset, own] = col.tests;
+    const plain = config();
+    const target = {
+      ...plain.targets[0]!,
+      video: { mode: 'on-first-retry', source: 'run' } as const,
+      trace: { mode: 'retain-on-failure', source: 'target' } as const,
+    };
 
-  it('replaces platforms and session', async () => {
-    const col = await collection(() => {
-      test.describe('outer', { platforms: ['web'], session: 'a' }, () => {
-        test('leaf', { session: 'b' }, noop);
-      });
-    });
-    const options = resolveOptions(col.tests[0]!, config());
-    expect(options.platforms).toEqual(['web']);
-    expect(options.session).toBe('b');
+    expect(pairRecording({ options: resolveOptions(unset!, plain), target }, 'video')).toEqual({ mode: 'on-first-retry', source: 'run' });
+    expect(pairRecording({ options: resolveOptions(unset!, plain), target }, 'trace')).toEqual({ mode: 'retain-on-failure', source: 'target' });
+    expect(pairRecording({ options: resolveOptions(own!, plain), target }, 'video')).toEqual({ mode: 'off', source: 'test' });
+    expect(pairRecording({ options: resolveOptions(own!, plain), target }, 'trace')).toEqual({ mode: 'on-all-retries', source: 'test' });
+
+    const pair = { options: resolveOptions(own!, plain), target };
+    expect([0, 1, 2].map((index) => pairRecordings(pair, index).trace)).toEqual([undefined, 'always', 'always']);
+    expect(pairRecordings(pair, 0).video).toBeUndefined();
   });
 
   it('expects a test to fail when it or any group marks it, the innermost reason first', async () => {
@@ -320,35 +315,34 @@ describe('resolveOptions', () => {
 });
 
 describe('select', () => {
-  it('marks explicit skips as skipped with cause explicit', async () => {
+  it('classifies explicit skip, fixme, and todo causes, and errors when only todo tests exist', async () => {
     const col = await collection(() => {
       test('runs', noop);
       test.skip('skipped', noop);
-    });
-    const selection = select(col, config());
-    const skipped = selection.pairs.find((pair) => pair.test.title === 'skipped')!;
-    expect(skipped.disposition).toBe('skip');
-    expect(skipped.skip?.cause).toBe('explicit');
-  });
-
-  it('gives a test.fixme registration the cause fixme, and a skip option reading fixme the cause explicit', async () => {
-    const col = await collection(() => {
-      test('runs', noop);
       test.fixme('registered', noop);
       test('by option', { skip: 'fixme' }, noop);
+      test.todo('not yet');
       test.describe('skipped group', { skip: 'tracked in #42' }, () => {
         test.fixme('inside a skipped group', noop);
         test('plain member', noop);
       });
     });
-    const skips = select(col, config()).pairs.map((pair) => [pair.test.title, pair.disposition, pair.skip]);
-    expect(skips).toEqual([
+    expect(select(col, config()).pairs.map((pair) => [pair.test.title, pair.disposition, pair.skip])).toEqual([
       ['runs', 'run', undefined],
+      ['skipped', 'skip', { cause: 'explicit', reason: 'skipped' }],
       ['registered', 'skip', { cause: 'fixme', reason: 'fixme' }],
       ['by option', 'skip', { cause: 'explicit', reason: 'fixme' }],
+      ['not yet', 'skip', { cause: 'todo', reason: 'todo' }],
       ['inside a skipped group', 'skip', { cause: 'fixme', reason: 'fixme' }],
       ['plain member', 'skip', { cause: 'explicit', reason: 'tracked in #42' }],
     ]);
+
+    const todoOnly = await collection(() => {
+      test.todo('not yet');
+    });
+    expect(() => select(todoOnly, config())).toThrow(
+      '1 tests were collected but none is runnable: 1 marked todo; pass --pass-with-no-tests to allow this',
+    );
   });
 
   it('skips only on a truthy skip option, as skipIf reads the same value', async () => {
@@ -366,8 +360,7 @@ describe('select', () => {
       });
       test.skipIf(true)('skipIf with a blank option', { skip: '' }, noop);
     });
-    const skips = select(col, config()).pairs.map((pair) => [pair.test.title, pair.disposition, pair.skip]);
-    expect(skips).toEqual([
+    expect(select(col, config()).pairs.map((pair) => [pair.test.title, pair.disposition, pair.skip])).toEqual([
       ['blank option', 'run', undefined],
       ['member', 'run', undefined],
       ['serial member', 'run', undefined],
@@ -377,36 +370,7 @@ describe('select', () => {
     ]);
   });
 
-  it('gives a test.todo registration the cause and reason todo', async () => {
-    const col = await collection(() => {
-      test('runs', noop);
-      test.todo('not yet');
-    });
-    const todo = select(col, config()).pairs.find((pair) => pair.test.title === 'not yet')!;
-    expect(todo.disposition).toBe('skip');
-    expect(todo.skip).toEqual({ cause: 'todo', reason: 'todo' });
-
-    const todoOnly = await collection(() => {
-      test.todo('not yet');
-    });
-    expect(() => select(todoOnly, config())).toThrow(
-      '1 tests were collected but none is runnable: 1 marked todo; pass --pass-with-no-tests to allow this',
-    );
-  });
-
-  it('focuses .only tests and filters the rest', async () => {
-    const col = await collection(() => {
-      test('normal', noop);
-      test.only('focused', noop);
-    });
-    const selection = select(col, config());
-    const normal = selection.pairs.find((pair) => pair.test.title === 'normal')!;
-    const focused = selection.pairs.find((pair) => pair.test.title === 'focused')!;
-    expect(normal.disposition).toBe('filtered');
-    expect(focused.disposition).toBe('run');
-  });
-
-  it('focuses the tests of a describe.only group, alongside a test.only elsewhere', async () => {
+  it('focuses describe.only, test.only, and serial describe.only groups, and rejects .only in CI', async () => {
     const col = await collection(() => {
       test('outside', noop);
       test.describe.only('checkout', () => {
@@ -417,13 +381,16 @@ describe('select', () => {
         test.todo('todo inside');
       });
       test.describe('profile', { only: true }, () => test('renames', noop));
+      test.describe.only('unit', { serial: true }, () => {
+        test('first', noop);
+        test('second', noop);
+      });
       test.describe('settings', { only: false }, () => {
         test('sibling', noop);
         test.only('focused elsewhere', noop);
       });
     });
-    const selection = select(col, config());
-    expect(selection.pairs.map((pair) => [pair.test.title, pair.disposition, pair.skip?.cause])).toEqual([
+    expect(select(col, config()).pairs.map((pair) => [pair.test.title, pair.disposition, pair.skip?.cause])).toEqual([
       ['outside', 'filtered', 'filtered'],
       ['pays', 'run', undefined],
       ['refunds', 'run', undefined],
@@ -432,6 +399,8 @@ describe('select', () => {
       ['fixme inside', 'skip', 'fixme'],
       ['todo inside', 'skip', 'todo'],
       ['renames', 'run', undefined],
+      ['first', 'run', undefined],
+      ['second', 'run', undefined],
       ['sibling', 'filtered', 'filtered'],
       ['focused elsewhere', 'run', undefined],
     ]);
@@ -485,58 +454,65 @@ describe('select', () => {
     }
   });
 
-  it('focuses a serial group whole', async () => {
-    const col = await collection(() => {
-      test('other', noop);
-      test.describe.only('unit', { serial: true }, () => {
-        test('first', noop);
-        test('second', noop);
-      });
-    });
-    expect(running(select(col, config()))).toEqual(['first', 'second']);
-  });
-
-  it('rejects .only in CI', async () => {
-    const col = await collection(() => {
-      test.only('focused', noop);
-    });
-    expect(() => select(col, config({}, { ...ENV, CI: '1' } as NodeJS.ProcessEnv))).toThrow(
-      /\.only is rejected in CI/,
-    );
-  });
-
-  it('applies tag filters with any/all modes', async () => {
+  it('applies tag (any/all) and excludeTag filters', async () => {
     const col = await collection(() => {
       test('smoke', { tags: ['smoke'] }, noop);
       test('smoke+billing', { tags: ['smoke', 'billing'] }, noop);
-      test('none', noop);
-    });
-    const anyMode = select(col, config(), { tags: ['smoke', 'billing'], tagMode: 'any' });
-    expect(anyMode.pairs.filter((pair) => pair.disposition === 'run')).toHaveLength(2);
-
-    const allMode = select(col, config(), { tags: ['smoke', 'billing'], tagMode: 'all' });
-    const runnable = allMode.pairs.filter((pair) => pair.disposition === 'run');
-    expect(runnable).toHaveLength(1);
-    expect(runnable[0]!.test.title).toBe('smoke+billing');
-  });
-
-  it('leaves out tests carrying an excluded tag, whatever --tag selected', async () => {
-    const col = await collection(() => {
-      test('smoke', { tags: ['smoke'] }, noop);
-      test('smoke but slow', { tags: ['smoke', 'slow'] }, noop);
       test('plain', noop);
     });
-    const excluded = select(col, config(), { excludeTags: ['slow'] });
-    expect(excluded.pairs.filter((pair) => pair.disposition === 'run').map((pair) => pair.test.title)).toEqual(['smoke', 'plain']);
-    const slow = excluded.pairs.find((pair) => pair.test.title === 'smoke but slow')!;
-    expect(slow.disposition).toBe('filtered');
-    expect(slow.skip?.reason).toBe('carries an excluded tag');
+    expect(running(select(col, config(), { tags: ['smoke', 'billing'], tagMode: 'any' }))).toEqual(['smoke', 'smoke+billing']);
+    expect(running(select(col, config(), { tags: ['smoke', 'billing'], tagMode: 'all' }))).toEqual(['smoke+billing']);
 
-    const both = select(col, config(), { tags: ['smoke'], excludeTags: ['slow'] });
-    expect(both.pairs.filter((pair) => pair.disposition === 'run').map((pair) => pair.test.title)).toEqual(['smoke']);
+    const excluded = select(col, config(), { excludeTags: ['billing'] });
+    expect(running(excluded)).toEqual(['smoke', 'plain']);
+    expect(excluded.pairs.find((pair) => pair.test.title === 'smoke+billing')).toMatchObject({
+      disposition: 'filtered',
+      skip: { reason: 'carries an excluded tag' },
+    });
+    expect(running(select(col, config(), { tags: ['smoke'], excludeTags: ['billing'] }))).toEqual(['smoke']);
 
     expect(() => select(col, config(), { tags: ['smoke'], excludeTags: ['smoke', 'nigthly'] })).toThrow(
       '3 tests were collected but none is runnable: 2 carry one of the excluded tags smoke, nigthly (no test declares it), 1 carry none of the tags smoke; pass --pass-with-no-tests to allow this',
+    );
+  });
+
+  it('names the tag filter against declared tags and blames it only for tests it filtered', async () => {
+    const col = await collection(() => {
+      test('smoke', { tags: ['smoke'] }, noop);
+      test('billing', { tags: ['billing'] }, noop);
+    });
+    expect(() => select(col, config(), { tags: ['smok'] })).toThrow(
+      '2 tests were collected but none is runnable: 2 carry none of the tags smok (did you mean smoke?); pass --pass-with-no-tests to allow this',
+    );
+    expect(() => select(col, config(), { tags: ['smoke', 'billing'], tagMode: 'all' })).toThrow(
+      '2 tests were collected but none is runnable: 2 do not carry all of the tags smoke, billing; pass --pass-with-no-tests to allow this',
+    );
+    expect(() => select(col, config(), { tags: ['nightly', 'biling'], tagMode: 'all' })).toThrow(
+      '2 do not carry all of the tags nightly (no test declares it), biling (did you mean billing?); pass',
+    );
+
+    const narrowed = await collectionOf(
+      [
+        { file: 'tests/a.e2e.ts', body: () => { test('a', { tags: ['smoke'] }, noop); } },
+        { file: 'tests/b.e2e.ts', body: () => { test('b', noop); } },
+      ],
+      ['tests/b.e2e.ts'],
+    );
+    expect(() => select(narrowed, config(), { tags: ['smoke'] })).toThrow(
+      '2 tests were collected but none is runnable: 1 file not selected by a positional argument, 1 carry none of the tags smoke; pass --pass-with-no-tests to allow this',
+    );
+    const focused = await collection(() => {
+      test.only('debug', noop);
+      test('pays', { tags: ['billing'] }, noop);
+    });
+    expect(() => select(focused, config(), { tags: ['billing'] })).toThrow(
+      '2 tests were collected but none is runnable: 1 carry none of the tags billing, 1 not focused by .only; pass --pass-with-no-tests to allow this',
+    );
+    const untagged = await collection(() => {
+      test('plain', noop);
+    });
+    expect(() => select(untagged, config(), { tags: ['smoke'] })).toThrow(
+      '1 tests were collected but none is runnable: 1 carry none of the tags smoke (no test declares it); pass --pass-with-no-tests to allow this',
     );
   });
 
@@ -548,16 +524,13 @@ describe('select', () => {
       });
       test('signs in', noop);
     });
-    const titles = (selection: ReturnType<typeof select>) =>
-      selection.pairs.filter((pair) => pair.disposition === 'run').map((pair) => pair.test.title);
-    expect(titles(select(col, config(), { grep: [/^checkout pays$/] }))).toEqual(['pays']);
-    expect(titles(select(col, config(), { grep: [/refund/, /signs/] }))).toEqual(['refunds', 'signs in']);
-    expect(titles(select(col, config(), { grepInvert: [/checkout/] }))).toEqual(['signs in']);
-    expect(titles(select(col, config(), { grep: [/checkout/], grepInvert: [/REFUND/i] }))).toEqual(['pays']);
+    expect(running(select(col, config(), { grep: [/^checkout pays$/] }))).toEqual(['pays']);
+    expect(running(select(col, config(), { grep: [/refund/, /signs/] }))).toEqual(['refunds', 'signs in']);
+    expect(running(select(col, config(), { grepInvert: [/checkout/] }))).toEqual(['signs in']);
+    expect(running(select(col, config(), { grep: [/checkout/], grepInvert: [/REFUND/i] }))).toEqual(['pays']);
     // A global pattern is matched from the start for every test, not from where its last match ended.
-    expect(titles(select(col, config(), { grep: [/checkout/g] }))).toEqual(['pays', 'refunds']);
-    // Empty pattern lists are no filter at all.
-    expect(titles(select(col, config(), { grep: [], grepInvert: [] }))).toEqual(['pays', 'refunds', 'signs in']);
+    expect(running(select(col, config(), { grep: [/checkout/g] }))).toEqual(['pays', 'refunds']);
+    expect(running(select(col, config(), { grep: [], grepInvert: [] }))).toEqual(['pays', 'refunds', 'signs in']);
 
     const filtered = select(col, config(), { grep: [/pays/] }).pairs.find((pair) => pair.test.title === 'refunds')!;
     expect(filtered.skip?.reason).toBe('title does not match --grep');
@@ -597,7 +570,6 @@ describe('select', () => {
     const idOf = (title: string) => resultId(col.tests.find((entry) => entry.title === title)!.id, 'web', 'default');
     const rerun = (lastFailed: ReadonlySet<string>) => running(select(col, config(), { lastFailed }));
     expect(rerun(new Set([idOf('sign in')]))).toEqual(['sign in', 'signed in']);
-    // Control: a failure elsewhere leaves the setup and its consumer out.
     expect(rerun(new Set([idOf('signed out')]))).toEqual(['signed out']);
   });
 
@@ -612,12 +584,10 @@ describe('select', () => {
       test('c', noop);
       test('d', noop);
     });
-    // Five items once `b` is excluded: a, the wizard, c, d. Two shards split them 2 and 2.
     const first = select(col, config(), { excludeTags: ['slow'], shard: { index: 1, total: 2 } });
     expect(running(first)).toEqual(['a', 'step 1', 'step 2']);
     expect(first.pairs.find((pair) => pair.test.title === 'c')!.skip?.reason).toBe('outside the shard');
     expect(running(select(col, config(), { excludeTags: ['slow'], shard: { index: 2, total: 2 } }))).toEqual(['c', 'd']);
-    // Three shards of four items: 2, 1, 1, the first shard taking the remainder, every item in exactly one.
     const shards = [1, 2, 3].map((index) => running(select(col, config(), { excludeTags: ['slow'], shard: { index, total: 3 } })));
     expect(shards).toEqual([['a', 'step 1', 'step 2'], ['c'], ['d']]);
     expect(() => select(col, config(), { grep: [/^a$/], shard: { index: 2, total: 2 } })).toThrow(
@@ -625,44 +595,9 @@ describe('select', () => {
     );
   });
 
-  it('reports a skipped test in one shard only, the shard of the test before it', async () => {
+  it('reports leading, adjacent, after-filtered, and trailing skips in one shard only', async () => {
     const col = await collection(() => {
       test('skipped first', { skip: true }, noop);
-      test('a', noop);
-      test('b', noop);
-      test('skipped middle', { skip: true }, noop);
-      test('c', noop);
-      test('d', noop);
-      test('skipped last', { skip: true }, noop);
-    });
-    const shard = (index: number) =>
-      select(col, config(), { shard: { index, total: 2 } }).pairs.map((pair) => [
-        pair.test.title,
-        pair.disposition,
-        pair.skip?.cause,
-      ]);
-    expect(shard(1)).toEqual([
-      ['skipped first', 'skip', 'explicit'],
-      ['a', 'run', undefined],
-      ['b', 'run', undefined],
-      ['skipped middle', 'skip', 'explicit'],
-      ['c', 'filtered', 'filtered'],
-      ['d', 'filtered', 'filtered'],
-      ['skipped last', 'filtered', 'explicit'],
-    ]);
-    expect(shard(2)).toEqual([
-      ['skipped first', 'filtered', 'explicit'],
-      ['a', 'filtered', 'filtered'],
-      ['b', 'filtered', 'filtered'],
-      ['skipped middle', 'filtered', 'explicit'],
-      ['c', 'run', undefined],
-      ['d', 'run', undefined],
-      ['skipped last', 'skip', 'explicit'],
-    ]);
-  });
-
-  it('reports adjacent skips, and a skip after a filtered test, in the shard of the nearest test before it that runs', async () => {
-    const col = await collection(() => {
       test('a', noop);
       test('b', noop);
       test('skipped one', { skip: true }, noop);
@@ -671,6 +606,7 @@ describe('select', () => {
       test('skipped after left out', { skip: true }, noop);
       test('c', noop);
       test('d', noop);
+      test('skipped last', { skip: true }, noop);
     });
     const shard = (index: number) =>
       select(col, config(), { grepInvert: [/^left out$/], shard: { index, total: 2 } }).pairs.map((pair) => [
@@ -679,6 +615,7 @@ describe('select', () => {
         pair.skip?.cause,
       ]);
     expect(shard(1)).toEqual([
+      ['skipped first', 'skip', 'explicit'],
       ['a', 'run', undefined],
       ['b', 'run', undefined],
       ['skipped one', 'skip', 'explicit'],
@@ -687,8 +624,10 @@ describe('select', () => {
       ['skipped after left out', 'skip', 'explicit'],
       ['c', 'filtered', 'filtered'],
       ['d', 'filtered', 'filtered'],
+      ['skipped last', 'filtered', 'explicit'],
     ]);
     expect(shard(2)).toEqual([
+      ['skipped first', 'filtered', 'explicit'],
       ['a', 'filtered', 'filtered'],
       ['b', 'filtered', 'filtered'],
       ['skipped one', 'filtered', 'explicit'],
@@ -697,6 +636,7 @@ describe('select', () => {
       ['skipped after left out', 'filtered', 'explicit'],
       ['c', 'run', undefined],
       ['d', 'run', undefined],
+      ['skipped last', 'skip', 'explicit'],
     ]);
   });
 
@@ -711,98 +651,53 @@ describe('select', () => {
     expect(setup(select(col, config(), { shard: { index: 2, total: 2 } }))).toBe('run');
   });
 
-  it('names the tag filter against the tags the suite declares', async () => {
-    const col = await collection(() => {
-      test('smoke', { tags: ['smoke'] }, noop);
-      test('billing', { tags: ['billing'] }, noop);
-    });
-    expect(() => select(col, config(), { tags: ['smok'] })).toThrow(
-      '2 tests were collected but none is runnable: 2 carry none of the tags smok (did you mean smoke?); pass --pass-with-no-tests to allow this',
-    );
-    expect(() => select(col, config(), { tags: ['smoke', 'billing'], tagMode: 'all' })).toThrow(
-      '2 tests were collected but none is runnable: 2 do not carry all of the tags smoke, billing; pass --pass-with-no-tests to allow this',
-    );
-    expect(() => select(col, config(), { tags: ['nightly', 'biling'], tagMode: 'all' })).toThrow(
-      '2 do not carry all of the tags nightly (no test declares it), biling (did you mean billing?); pass',
-    );
-  });
-
-  it('blames the tag filter only for the tests it filtered', async () => {
-    const narrowed = await collectionOf(
-      [
-        { file: 'tests/a.e2e.ts', body: () => { test('a', { tags: ['smoke'] }, noop); } },
-        { file: 'tests/b.e2e.ts', body: () => { test('b', noop); } },
-      ],
-      ['tests/b.e2e.ts'],
-    );
-    expect(() => select(narrowed, config(), { tags: ['smoke'] })).toThrow(
-      '2 tests were collected but none is runnable: 1 file not selected by a positional argument, 1 carry none of the tags smoke; pass --pass-with-no-tests to allow this',
-    );
-    const focused = await collection(() => {
-      test.only('debug', noop);
-      test('pays', { tags: ['billing'] }, noop);
-    });
-    expect(() => select(focused, config(), { tags: ['billing'] })).toThrow(
-      '2 tests were collected but none is runnable: 1 carry none of the tags billing, 1 not focused by .only; pass --pass-with-no-tests to allow this',
-    );
-    const untagged = await collection(() => {
-      test('plain', noop);
-    });
-    expect(() => select(untagged, config(), { tags: ['smoke'] })).toThrow(
-      '1 tests were collected but none is runnable: 1 carry none of the tags smoke (no test declares it); pass --pass-with-no-tests to allow this',
-    );
-  });
-
-  it('filters targets by platforms option', async () => {
-    const col = await collection(() => {
-      test('mobile only', { platforms: ['ios'] }, noop);
-      test('web too', { platforms: ['web', 'ios'] }, noop);
-    });
-    const selection = select(col, config());
-    const mobileOnly = selection.pairs.find((pair) => pair.test.title === 'mobile only')!;
-    expect(mobileOnly.disposition).toBe('filtered');
-    expect(mobileOnly.skip?.cause).toBe('platform-unavailable');
-    expect(selection.pairs.find((pair) => pair.test.title === 'web too')!.disposition).toBe('run');
-  });
-
-  it('runs a test only on the targets its targets option names, innermost winning', async () => {
+  it('filters by targets (innermost winning) and platforms, running only where both match', async () => {
     const col = await collection(() => {
       test('clean only', { targets: ['clean'] }, noop);
       test.describe('devtools', { targets: ['devtools'] }, () => {
         test('panel', noop);
         test('both', { targets: ['devtools', 'clean'] }, noop);
       });
-      test('everywhere', noop);
+      test('ios on phone', { targets: ['devtools', 'phone'], platforms: ['ios'] }, noop);
     });
-    const cfg = config({ targets: [{ name: 'devtools', engine: WEB_ENGINE }, { name: 'clean', engine: WEB_ENGINE }] });
+    const cfg = config({
+      targets: [
+        { name: 'devtools', engine: WEB_ENGINE },
+        { name: 'clean', engine: WEB_ENGINE },
+        { name: 'phone', engine: stubEngine('ios') },
+        { name: 'tablet', engine: stubEngine('ios') },
+      ],
+    });
     const selection = select(col, cfg);
-    expect(selection.pairs.map((pair) => [pair.target.name, pair.test.title, pair.disposition, pair.skip?.cause])).toEqual([
+    expect(
+      selection.pairs
+        .filter((pair) => pair.target.name === 'devtools' || pair.target.name === 'clean')
+        .map((pair) => [pair.target.name, pair.test.title, pair.disposition, pair.skip?.cause]),
+    ).toEqual([
       ['devtools', 'clean only', 'filtered', 'target-unavailable'],
       ['devtools', 'panel', 'run', undefined],
       ['devtools', 'both', 'run', undefined],
-      ['devtools', 'everywhere', 'run', undefined],
+      ['devtools', 'ios on phone', 'filtered', 'platform-unavailable'],
       ['clean', 'clean only', 'run', undefined],
       ['clean', 'panel', 'filtered', 'target-unavailable'],
       ['clean', 'both', 'run', undefined],
-      ['clean', 'everywhere', 'run', undefined],
+      ['clean', 'ios on phone', 'filtered', 'platform-unavailable'],
+    ]);
+    expect(
+      selection.pairs
+        .filter((pair) => pair.test.title === 'ios on phone')
+        .map((pair) => [pair.target.name, pair.disposition, pair.skip?.cause]),
+    ).toEqual([
+      ['devtools', 'filtered', 'platform-unavailable'],
+      ['clean', 'filtered', 'platform-unavailable'],
+      ['phone', 'run', undefined],
+      ['tablet', 'filtered', 'target-unavailable'],
     ]);
     expect(selection.pairs[0]!.skip?.reason).toBe('test declares targets [clean]');
     // A test scoped to a target `--target` left out of the run is valid, and nothing runs.
     expect(() => select(col, cfg, { targetIds: ['clean'], grep: [/panel/] })).toThrow(
       /4 tests were collected but none is runnable: 3 have titles matching none of \/panel\/, 1 declare targets other than clean;/,
     );
-  });
-
-  it('runs a test with targets and platforms only where both match', async () => {
-    const col = await collection(() => {
-      test('both', { targets: ['web', 'phone'], platforms: ['ios'] }, noop);
-    });
-    const cfg = config({ targets: [{ name: 'web', engine: WEB_ENGINE }, { name: 'phone', engine: stubEngine('ios') }, { name: 'tablet', engine: stubEngine('ios') }] });
-    expect(select(col, cfg).pairs.map((pair) => [pair.target.name, pair.disposition, pair.skip?.cause])).toEqual([
-      ['web', 'filtered', 'platform-unavailable'],
-      ['phone', 'run', undefined],
-      ['tablet', 'filtered', 'target-unavailable'],
-    ]);
   });
 
   it('keeps the reason of a long targets list inside the report limit', async () => {
@@ -816,16 +711,14 @@ describe('select', () => {
     expect(Buffer.byteLength(reason)).toBe(8192);
   });
 
-  it('rejects a targets option naming a target the config does not declare', async () => {
-    const col = await collection(() => {
+  it('rejects unknown, malformed, or serial-overridden targets and sessions options', async () => {
+    const unknownTarget = await collection(() => {
       test('typo', { targets: ['wbe'] }, noop);
     });
-    expect(() => select(col, config())).toThrow(
+    expect(() => select(unknownTarget, config())).toThrow(
       /test "typo" in tests\/a\.e2e\.ts names target "wbe", which targets does not define; configured: web; did you mean "web"\?/,
     );
-  });
 
-  it('rejects a targets option that is not a list of distinct names', async () => {
     await expect(collection(() => { test('x', { targets: [] }, noop); })).rejects.toThrow(/targets must be a non-empty list of target names/);
     await expect(collection(() => { test('x', { targets: 'web' as never }, noop); })).rejects.toThrow(/targets must be a non-empty list of target names/);
     await expect(collection(() => { test('x', { targets: ['web', 'web'] }, noop); })).rejects.toThrow(/targets lists each name once/);
@@ -850,41 +743,15 @@ describe('select', () => {
         });
       }),
     ).rejects.toThrow(/describe option "sessions" cannot be set inside a serial group/);
-    await expect(
-      collection(() => {
-        test.describe('flow', { serial: true, sessions: ['reviewer'] }, () => { test('x', noop); });
-      }),
-    ).resolves.toBeDefined();
+
+    await expect(collection(() => { test('x', { sessions: 'reviewer' as never }, noop); })).rejects.toThrow(/test options: sessions must be a list of session names/);
+    await expect(collection(() => { test('x', { sessions: ['a b'] }, noop); })).rejects.toThrow(/every entry of sessions must be the name of a session a setup test saves/);
+    await expect(collection(() => { test('x', { sessions: [7 as never] }, noop); })).rejects.toThrow(/every entry of sessions must be the name of a session a setup test saves/);
+    await expect(collection(() => { test('x', { sessions: ['a', 'a'] }, noop); })).rejects.toThrow(/sessions lists each name once/);
+    await expect(collection(() => { test.describe('g', { sessions: [''] }, () => { test('x', noop); }); })).rejects.toThrow(/describe options: every entry of sessions/);
   });
 
-  it('fails when the consumed session\'s producer is kept off the target by its targets list', async () => {
-    const col = await collection(() => {
-      test.setup('auth', { sessions: ['member'], targets: ['other'] }, noop);
-      test('uses session', { session: 'member' }, noop);
-    });
-    const cfg = config({ targets: [{ name: 'web', engine: WEB_ENGINE }, { name: 'other', engine: WEB_ENGINE }] });
-    expect(() => select(col, cfg)).toThrow(/cannot run on target "web": test declares targets \[other\]/);
-  });
-
-  it('selects the session producer for consumers regardless of filters', async () => {
-    const col = await collection(() => {
-      test.setup('auth', { sessions: ['member'] }, noop);
-      test('uses session', { session: 'member', tags: ['smoke'] }, noop);
-    });
-    const selection = select(col, config(), { tags: ['smoke'] });
-    const setup = selection.pairs.find((pair) => pair.test.kind === 'setup')!;
-    expect(setup.disposition).toBe('run');
-  });
-
-  it('fails when the consumed session\'s producer is filtered by its platform list', async () => {
-    const col = await collection(() => {
-      test.setup('auth', { sessions: ['member'], platforms: ['ios'] }, noop);
-      test('uses session', { session: 'member' }, noop);
-    });
-    expect(() => select(col, config())).toThrow(/cannot run on target "web"/);
-  });
-
-  it('selects the setup of every session a test lists in sessions, beside the one of its session', async () => {
+  it('selects the setup of every session a test consumes (session and sessions) regardless of filters', async () => {
     const col = await collection(() => {
       test.setup('author signs in', { sessions: ['author'] }, noop);
       test.setup('reviewer signs in', { sessions: ['reviewer'] }, noop);
@@ -898,60 +765,47 @@ describe('select', () => {
     expect(selection.pairs.find((pair) => pair.test.title === 'two users')!.options).toMatchObject({ session: 'author', sessions: ['reviewer'] });
   });
 
-  it('takes the innermost sessions list, and none when no layer names one', async () => {
-    const col = await collection(() => {
-      test.describe('outer', { sessions: ['a'] }, () => {
-        test('inherits', noop);
-        test('replaces', { sessions: ['b', 'c'] }, noop);
-      });
-      test('plain', noop);
+  it("fails when a consumed session's producer is kept off-target by targets or platforms", async () => {
+    const byTarget = await collection(() => {
+      test.setup('auth', { sessions: ['member'], targets: ['other'] }, noop);
+      test('uses session', { session: 'member' }, noop);
     });
-    expect(col.tests.map((each) => resolveOptions(each, config()).sessions)).toEqual([['a'], ['b', 'c'], []]);
+    const cfg = config({ targets: [{ name: 'web', engine: WEB_ENGINE }, { name: 'other', engine: WEB_ENGINE }] });
+    expect(() => select(byTarget, cfg)).toThrow(/cannot run on target "web": test declares targets \[other\]/);
+
+    const byPlatform = await collection(() => {
+      test.setup('auth', { sessions: ['member'], platforms: ['ios'] }, noop);
+      test('uses session', { session: 'member' }, noop);
+    });
+    expect(() => select(byPlatform, config())).toThrow(/cannot run on target "web"/);
   });
 
-  it('fails when a session a test lists in sessions has no producer', async () => {
-    const col = await collection(() => {
+  it('fails on missing or duplicate session producers, naming declared setups or uncollected files', async () => {
+    const typo = await collection(() => {
       test.setup('author signs in', { sessions: ['author'] }, noop);
       test('two users', { session: 'author', sessions: ['reviwer'] }, noop);
     });
-    expect(() => select(col, config())).toThrow(/consumes session "reviwer" but no setup test produces it; setup tests declare "author"/);
-  });
+    expect(() => select(typo, config())).toThrow(/consumes session "reviwer" but no setup test produces it; setup tests declare "author"/);
 
-  it('rejects a sessions option that is not a list of distinct session names', async () => {
-    await expect(collection(() => { test('x', { sessions: 'reviewer' as never }, noop); })).rejects.toThrow(/test options: sessions must be a list of session names/);
-    await expect(collection(() => { test('x', { sessions: ['a b'] }, noop); })).rejects.toThrow(/every entry of sessions must be the name of a session a setup test saves/);
-    await expect(collection(() => { test('x', { sessions: [7 as never] }, noop); })).rejects.toThrow(/every entry of sessions must be the name of a session a setup test saves/);
-    await expect(collection(() => { test('x', { sessions: ['a', 'a'] }, noop); })).rejects.toThrow(/sessions lists each name once/);
-    await expect(collection(() => { test.describe('g', { sessions: [''] }, () => { test('x', noop); }); })).rejects.toThrow(/describe options: every entry of sessions/);
-  });
-
-  it('fails when a consumed session has no producer', async () => {
-    const col = await collection(() => {
+    const none = await collection(() => {
       test('uses session', { session: 'missing' }, noop);
     });
-    expect(() => select(col, config())).toThrow(/no setup test produces it; no collected setup test declares a session$/);
-  });
+    expect(() => select(none, config())).toThrow(/no setup test produces it; no collected setup test declares a session$/);
 
-  it('names a file a narrowed run could not collect as where a missing producer may live', async () => {
-    const col = await collection(() => {
-      test('uses session', { session: 'member' }, noop);
-    });
-    const narrowed = { ...col, uncollected: [{ file: 'tests/auth.setup.e2e.ts', reason: 'boom' }] };
+    const narrowed = { ...none, uncollected: [{ file: 'tests/auth.setup.e2e.ts', reason: 'boom' }] };
     expect(() => select(narrowed, config())).toThrow(
       /no setup test produces it; no collected setup test declares a session; it may be declared in a file that failed to collect: tests\/auth\.setup\.e2e\.ts \(boom\)$/,
     );
-  });
 
-  it('fails on duplicate session producers', async () => {
-    const col = await collection(() => {
+    const duplicate = await collection(() => {
       test.setup('one', { sessions: ['member'] }, noop);
       test.setup('two', { sessions: ['member'] }, noop);
       test('t', noop);
     });
-    expect(() => select(col, config())).toThrow(/duplicate producers/);
+    expect(() => select(duplicate, config())).toThrow(/duplicate producers/);
   });
 
-  it('selects a complete serial group atomically under tag filters', async () => {
+  it('selects a complete serial group atomically under tag and grep filters', async () => {
     const col = await collection(() => {
       test.describe('wizard', { serial: true }, () => {
         test('step 1', { tags: ['smoke'] }, noop);
@@ -966,37 +820,52 @@ describe('select', () => {
     // A member another filter left out still runs with its group: the group is one unit.
     const grepped = select(col, config(), { grep: [/step 1/], excludeTags: ['slow'] });
     expect(grepped.pairs.map((pair) => pair.disposition)).toEqual(['run', 'run']);
-    // Excluding every member (a tag on the serial describe reaches them all) leaves the group out.
     expect(() => select(col, config(), { excludeTags: ['smoke', 'slow'] })).toThrow(/2 carry one of the excluded tags smoke, slow/);
   });
 
-  it('errors on zero runnable ordinary pairs unless passWithNoTests', async () => {
-    const col = await collection(() => {
+  it('reports NO_TESTS with per-cause counts unless passWithNoTests', async () => {
+    const skipped = await collection(() => {
       test.skip('skipped', noop);
     });
-    expect(() => select(col, config())).toThrow(
+    expect(() => select(skipped, config())).toThrow(
       '1 tests were collected but none is runnable: 1 skipped explicitly; pass --pass-with-no-tests to allow this',
     );
-    expect(() => select(col, config(), {}, { passWithNoTests: true })).not.toThrow();
+    expect(() => select(skipped, config(), {}, { passWithNoTests: true })).not.toThrow();
+
     const fixme = await collection(() => {
       test.fixme('not yet', noop);
     });
     expect(() => select(fixme, config())).toThrow(
       '1 tests were collected but none is runnable: 1 marked fixme; pass --pass-with-no-tests to allow this',
     );
+
+    const mixed = await collection(() => {
+      test('mobile only', { platforms: ['ios'] }, noop);
+      test.skip('later', noop);
+      test.setup('login', { sessions: ['user'] }, noop);
+    });
+    expect(() => select(mixed, config())).toThrow(
+      '3 tests were collected but none is runnable: 1 declare platforms other than web, 1 skipped explicitly, 1 setup tests, which run only for the sessions selected tests need; pass --pass-with-no-tests to allow this',
+    );
+    // The tag filter is applied first, so under --tag it is the one reason.
+    const tagged = await collection(() => {
+      test('smoke', { tags: ['smoke'] }, noop);
+      test('mobile only', { platforms: ['ios'] }, noop);
+    });
+    expect(() => select(tagged, config(), { tags: ['billing'] })).toThrow(
+      '2 tests were collected but none is runnable: 2 carry none of the tags billing (no test declares it); pass --pass-with-no-tests to allow this',
+    );
   });
 
-  it('names the positionals that matched no file in the NO_TESTS message, with the nearest discovered file', async () => {
-    const col = await collection(() => {}, 'tests/agent.e2e.ts', ['tests/agnet.e2e.ts', 'tests/*.spec.ts']);
-    expect(() => select(col, config())).toThrow(
+  it('names unmatched positionals in NO_TESTS with the nearest discovered file or excluding ! entry', async () => {
+    const typo = await collection(() => {}, 'tests/agent.e2e.ts', ['tests/agnet.e2e.ts', 'tests/*.spec.ts']);
+    expect(() => select(typo, config())).toThrow(
       'no test file matched tests/agnet.e2e.ts (did you mean tests/agent.e2e.ts?), tests/*.spec.ts; the config globs discovered tests/agent.e2e.ts; pass --pass-with-no-tests to allow this',
     );
-    expect(() => select(col, config(), {}, { passWithNoTests: true })).not.toThrow();
-  });
+    expect(() => select(typo, config(), {}, { passWithNoTests: true })).not.toThrow();
 
-  it('names the ! entry that takes out a file a positional names, not a look-alike', async () => {
-    const col = await collection(() => {}, 'tests/wip/b.e2e.ts', ['tests/wip/a.e2e.ts']);
-    expect(() => select(col, config({ tests: ['tests/**/*.e2e.ts', '!tests/wip/a.e2e.ts', '!tests/wip/c*'] }))).toThrow(
+    const excluded = await collection(() => {}, 'tests/wip/b.e2e.ts', ['tests/wip/a.e2e.ts']);
+    expect(() => select(excluded, config({ tests: ['tests/**/*.e2e.ts', '!tests/wip/a.e2e.ts', '!tests/wip/c*'] }))).toThrow(
       'no test file matched tests/wip/a.e2e.ts (excluded by the tests entry "!tests/wip/a.e2e.ts"); the config globs discovered tests/wip/b.e2e.ts; pass --pass-with-no-tests to allow this',
     );
   });
@@ -1021,25 +890,6 @@ describe('select', () => {
     const col = await collection(() => {});
     expect(() => select(col, config())).toThrow(
       "tests/a.e2e.ts registered no tests; import { test } from 'e2e' (or from the engine package) and call test() at the top level of the module",
-    );
-  });
-
-  it('counts why collected tests are not runnable', async () => {
-    const col = await collection(() => {
-      test('mobile only', { platforms: ['ios'] }, noop);
-      test.skip('later', noop);
-      test.setup('login', { sessions: ['user'] }, noop);
-    });
-    expect(() => select(col, config())).toThrow(
-      '3 tests were collected but none is runnable: 1 declare platforms other than web, 1 skipped explicitly, 1 setup tests, which run only for the sessions selected tests need; pass --pass-with-no-tests to allow this',
-    );
-    // The tag filter is applied first, so under --tag it is the one reason.
-    const tagged = await collection(() => {
-      test('smoke', { tags: ['smoke'] }, noop);
-      test('mobile only', { platforms: ['ios'] }, noop);
-    });
-    expect(() => select(tagged, config(), { tags: ['billing'] })).toThrow(
-      '2 tests were collected but none is runnable: 2 carry none of the tags billing (no test declares it); pass --pass-with-no-tests to allow this',
     );
   });
 });
@@ -1106,18 +956,16 @@ describe('select with what the test filters left out', () => {
     expect(running(consumerKept)).toEqual(['sign in', 'signed in']);
   });
 
-  it('cuts --shard on the unfiltered selection, then leaves out only this shard\'s pairs', async () => {
+  it("cuts --shard on the unfiltered selection, then leaves out only this shard's pairs", async () => {
     const col = await collection(() => {
       test('a', noop);
       test('b', noop);
       test('c', noop);
       test('d', noop);
     });
-    /** The pair of the test titled `title` in `selection`. */
     const pair = (selection: ReturnType<typeof select>, title: string) => selection.pairs.find((entry) => entry.test.title === title)!;
     const outside = { cause: 'filtered', reason: 'outside the shard', otherShard: true };
     const unaffected = { cause: 'filtered', reason: 'unaffected', filter: 'areas' };
-    // Leaving b out does not move the cut: shard 1 is still a and b, shard 2 still c and d.
     const excluded = leftOut(col, [['b', 'areas', 'unaffected']]);
     const first = select(col, config(), { excluded, shard: { index: 1, total: 2 } });
     expect(running(first)).toEqual(['a']);
@@ -1137,7 +985,6 @@ describe('select with what the test filters left out', () => {
     });
     const cfg = config({ targets: [{ name: 'web', engine: stubEngine('web', 'toy') }, { name: 'ios', engine: stubEngine('ios') }] });
     const filtered = select(col, cfg, { excluded: leftOut(col, [['web only', 'areas', 'unaffected']]) });
-    /** The pair of the test titled `title` on `target`. */
     const pair = (title: string, target: string) => filtered.pairs.find((entry) => entry.test.title === title && entry.target.name === target)!;
     expect(pair('web only', 'web').skip).toEqual({ cause: 'filtered', reason: 'unaffected', filter: 'areas' });
     expect(pair('web only', 'ios').skip?.cause).toBe('platform-unavailable');
@@ -1168,9 +1015,6 @@ describe('repeatEach', () => {
 });
 
 describe('positional file selection', () => {
-  /** A file collected as `file:line` named it: only the tests declared at `lines` are selected. */
-  // The tests are declared in this very file, which is what a line names, so
-  // the collected module is this file under the `tests/` root.
   const THIS_FILE = fileURLToPath(import.meta.url);
   const TESTS_ROOT = path.dirname(path.dirname(THIS_FILE));
   const THIS_RELATIVE = 'unit/select.test.ts';
@@ -1181,22 +1025,8 @@ describe('positional file selection', () => {
     return { files: [collected], tests: collected.tests, nearMisses: [], unmatchedPositionals: [], uncollected: [] };
   }
 
-  it('ignores a line that matches a test declared in a module the file imports', async () => {
-    const registration = await collectModule(async () => {
-      test('declared elsewhere', noop);
-    });
-    const line = registration.tests[0]!.source!.line;
-    const importer = collectFromRegistration(TESTS_ROOT, path.join(TESTS_ROOT, 'unit', 'importer.e2e.ts'), registration, true, [line]);
-    expect(importer.tests[0]!.selected).toBe(false);
-    expect(importer.declaredLines).toEqual([]);
-    const col: Collection = { files: [importer], tests: importer.tests, nearMisses: [], unmatchedPositionals: [], uncollected: [] };
-    expect(() => select(col, config())).toThrow(
-      `1 not declared at a line a positional named: unit/importer.e2e.ts:${line} names no test (the file declares no test itself)`,
-    );
-  });
-
-  it('selects only the tests declared at the lines a file:line positional named', async () => {
-    const col = await collectionAtLines(
+  it('selects only tests declared at named file:line positions and pulls serial groups in whole', async () => {
+    const plain = await collectionAtLines(
       () => {
         test('first', noop);
         test('second', noop);
@@ -1204,13 +1034,51 @@ describe('positional file selection', () => {
       },
       (declared) => [declared[1]!],
     );
-    const selection = select(col, config());
+    const selection = select(plain, config());
     expect(selection.pairs.map((pair) => [pair.test.title, pair.disposition])).toEqual([
       ['first', 'filtered'],
       ['second', 'run'],
       ['third', 'filtered'],
     ]);
     expect(selection.pairs[0]!.skip?.reason).toBe('not declared at a line a positional named');
+
+    const serial = await collectionAtLines(
+      () => {
+        test.describe('wizard', { serial: true }, () => {
+          test('step 1', noop);
+          test('step 2', noop);
+        });
+        test('other', noop);
+      },
+      (declared) => [declared[1]!],
+    );
+    expect(select(serial, config()).pairs.map((pair) => pair.disposition)).toEqual(['run', 'run', 'filtered']);
+  });
+
+  it('names unmatched file:line positions with declared lines, and ignores imported declarations', async () => {
+    const registration = await collectModule(async () => {
+      test('declared elsewhere', noop);
+    });
+    const line = registration.tests[0]!.source!.line;
+    const importer = collectFromRegistration(TESTS_ROOT, path.join(TESTS_ROOT, 'unit', 'importer.e2e.ts'), registration, true, [line]);
+    expect(importer.tests[0]!.selected).toBe(false);
+    expect(importer.declaredLines).toEqual([]);
+    const importedCol: Collection = { files: [importer], tests: importer.tests, nearMisses: [], unmatchedPositionals: [], uncollected: [] };
+    expect(() => select(importedCol, config())).toThrow(
+      `1 not declared at a line a positional named: unit/importer.e2e.ts:${line} names no test (the file declares no test itself)`,
+    );
+
+    const col = await collectionAtLines(
+      () => {
+        test('first', noop);
+        test('second', noop);
+      },
+      (declared) => [declared[0]! - 1, declared[1]! + 1],
+    );
+    const [first, second] = col.tests.map((entry) => entry.source!.line);
+    expect(() => select(col, config())).toThrow(
+      `2 tests were collected but none is runnable: 2 not declared at a line a positional named: ${THIS_RELATIVE}:${first! - 1}, ${THIS_RELATIVE}:${second! + 1} name no test (declared at lines ${first}, ${second}); pass --pass-with-no-tests to allow this`,
+    );
   });
 
   it('decides focus after the lines, so a test.only they leave out does not narrow its group', async () => {
@@ -1232,35 +1100,7 @@ describe('positional file selection', () => {
     expect(() => select(col, config({}, { ...ENV, CI: '1' } as NodeJS.ProcessEnv))).toThrow(/\.only is rejected in CI/);
   });
 
-  it('names the file:line that found no test and the lines the file declares tests at', async () => {
-    const col = await collectionAtLines(
-      () => {
-        test('first', noop);
-        test('second', noop);
-      },
-      (declared) => [declared[0]! - 1, declared[1]! + 1],
-    );
-    const [first, second] = col.tests.map((entry) => entry.source!.line);
-    expect(() => select(col, config())).toThrow(
-      `2 tests were collected but none is runnable: 2 not declared at a line a positional named: ${THIS_RELATIVE}:${first! - 1}, ${THIS_RELATIVE}:${second! + 1} name no test (declared at lines ${first}, ${second}); pass --pass-with-no-tests to allow this`,
-    );
-  });
-
-  it('pulls a serial group in whole when a file:line names one member', async () => {
-    const col = await collectionAtLines(
-      () => {
-        test.describe('wizard', { serial: true }, () => {
-          test('step 1', noop);
-          test('step 2', noop);
-        });
-        test('other', noop);
-      },
-      (declared) => [declared[1]!],
-    );
-    expect(select(col, config()).pairs.map((pair) => pair.disposition)).toEqual(['run', 'run', 'filtered']);
-  });
-
-  it('runs the setup a selected test needs from a file no positional named, and leaves that file\'s tests unselected', async () => {
+  it("runs the setup a selected test needs from a file no positional named, and leaves that file's tests unselected", async () => {
     const col = await collectionOf(
       [
         {
@@ -1304,34 +1144,17 @@ describe('positional file selection', () => {
     expect(() => select(narrowed, ci)).not.toThrow();
     expect(() => select(whole, ci)).toThrow(/\.only is rejected in CI/);
   });
-
-  it('reports NO_TESTS when the only selected file holds nothing runnable', async () => {
-    const col = await collectionOf(
-      [
-        { file: 'tests/a.e2e.ts', body: () => { test('a', noop); } },
-        { file: 'tests/b.e2e.ts', body: () => { test.skip('b', noop); } },
-      ],
-      ['tests/b.e2e.ts'],
-    );
-    expect(() => select(col, config())).toThrow(/none is runnable: 1 file not selected by a positional argument, 1 skipped explicitly/);
-  });
 });
 
 describe('consumesSession', () => {
   const consumes = async (body: () => void): Promise<boolean> => consumesSession(await collectModule(async () => body()));
 
-  it('is true for a session a test names in its own options, and false with none', async () => {
+  it('detects session or sessions from the test or surrounding groups, following the innermost override', async () => {
     expect(await consumes(() => test('a', noop))).toBe(false);
     expect(await consumes(() => test('a', { session: 'user' }, noop))).toBe(true);
     expect(await consumes(() => test('a', { sessions: ['user'] }, noop))).toBe(true);
-  });
-
-  it('is true for a session a group around the test gives it, however deep', async () => {
     expect(await consumes(() => test.describe('group', { sessions: ['user'] }, () => test.describe('inner', () => test('a', noop))))).toBe(true);
     expect(await consumes(() => test.describe('group', { session: 'user' }, () => test('a', noop)))).toBe(true);
-  });
-
-  it('follows the nearest layer, so a test that empties its group\'s sessions consumes none', async () => {
     expect(await consumes(() => test.describe('group', { sessions: ['user'] }, () => test('a', { sessions: [] }, noop)))).toBe(false);
   });
 });

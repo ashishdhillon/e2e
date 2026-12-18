@@ -409,4 +409,81 @@ describe('initializing standalone projects', () => {
     });
   });
 
+  it('scaffolds into an empty subdirectory of a workspace package under npx and npm exec without touching the parent package', async () => {
+    const parentManifest = `${JSON.stringify({ name: 'rn-tester', private: true }, null, 2)}\n`;
+    writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'workspace-root', private: true, workspaces: ['packages/*'] }));
+    const pkgDir = path.join(dir, 'packages', 'rn-tester');
+    const subDir = path.join(pkgDir, 'e2e');
+    mkdirSync(subDir, { recursive: true });
+    writeFileSync(path.join(pkgDir, 'package.json'), parentManifest);
+
+    // Install a local e2e bin shim at the workspace root so real npx/npm exec runs the built CLI offline.
+    linkPackages('e2e');
+    const binDir = path.join(dir, 'node_modules', '.bin');
+    mkdirSync(binDir, { recursive: true });
+    writeFileSync(
+      path.join(binDir, process.platform === 'win32' ? 'e2e.cmd' : 'e2e'),
+      process.platform === 'win32'
+        ? `@"${process.execPath}" "${CLI}" %*\r\n`
+        : `#!/bin/sh\nexec "${process.execPath}" "${CLI}" "$@"\n`,
+      { mode: 0o755 },
+    );
+
+    const execEnv: NodeJS.ProcessEnv = {
+      ...process.env,
+      E2E_TELEMETRY_DISABLED: '1',
+      npm_config_offline: 'true',
+      npm_config_cache: path.join(dir, 'npm-cache'),
+    };
+    const execOptions = { cwd: subDir, env: execEnv, shell: process.platform === 'win32' };
+
+    // Explicit relative directory argument resolves against INIT_CWD while e2e/ is still empty.
+    await execFileAsync(
+      'npm',
+      ['exec', '--no', '--', 'e2e', 'init', 'nested', '--yes', '--gateway', 'none', '--skills', 'none', '--mcp', 'none', '--no-install'],
+      execOptions,
+    );
+    expect(existsSync(path.join(subDir, 'nested', 'e2e.config.ts'))).toBe(true);
+    expect(existsSync(path.join(pkgDir, 'nested'))).toBe(false);
+    expect(readFileSync(path.join(pkgDir, 'package.json'), 'utf8')).toBe(parentManifest);
+
+    // Bare `npx e2e init` inside the subdirectory scaffolds into subDir, not the parent workspace package.
+    rmSync(path.join(subDir, 'nested'), { recursive: true, force: true });
+    await execFileAsync(
+      'npx',
+      ['--no-install', 'e2e', 'init', '--yes', '--gateway', 'none', '--skills', '.agents/skills', '--mcp', 'none', '--no-install'],
+      execOptions,
+    );
+    expect(existsSync(path.join(subDir, 'e2e.config.ts'))).toBe(true);
+    expect(existsSync(path.join(subDir, 'package.json'))).toBe(true);
+    expect(existsSync(path.join(subDir, 'tests', 'example.e2e.ts'))).toBe(true);
+    expect(existsSync(path.join(subDir, '.agents', 'skills', 'e2e', 'SKILL.md'))).toBe(true);
+    expect(existsSync(path.join(pkgDir, 'e2e.config.ts'))).toBe(false);
+    expect(existsSync(path.join(pkgDir, 'tests'))).toBe(false);
+    expect(existsSync(path.join(pkgDir, '.agents'))).toBe(false);
+    expect(readFileSync(path.join(pkgDir, 'package.json'), 'utf8')).toBe(parentManifest);
+  });
+
+  it('ignores inherited INIT_CWD when invoked as an npm run script rather than npx/npm exec', async () => {
+    const pkgDir = path.join(dir, 'pkg');
+    const subDir = path.join(pkgDir, 'e2e');
+    mkdirSync(subDir, { recursive: true });
+    await execFileAsync(
+      process.execPath,
+      [CLI, 'init', '--yes', '--gateway', 'none', '--skills', 'none', '--mcp', 'none', '--no-install'],
+      {
+        cwd: pkgDir,
+        env: {
+          ...NPM_ENV,
+          E2E_TELEMETRY_DISABLED: '1',
+          INIT_CWD: subDir,
+          npm_command: 'run-script',
+          npm_lifecycle_event: 'init',
+        },
+      },
+    );
+    expect(existsSync(path.join(pkgDir, 'e2e.config.ts'))).toBe(true);
+    expect(existsSync(path.join(subDir, 'e2e.config.ts'))).toBe(false);
+  });
+
 });

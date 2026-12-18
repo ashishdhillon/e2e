@@ -21,7 +21,7 @@
 
 import path from 'node:path';
 import { collapseText } from '@e2e-dev/core/lib/internal/text';
-import { builtin } from './builtin-id.ts';
+import { builtinFile } from './builtin-id.ts';
 import type { Report1Document, ReportChanges, ReportError, ReportExplore, ReportExploreFinding, ReportFilter, ReportResult, ReportStep, ReportTarget } from './build.ts';
 import { ENDED_TEXT, orderFindings, SEVERITY_WORDS, stepCountParts } from './explore-text.ts';
 import { filterDecision, formatCost, formatTokens, repeatSuffix, shortCommit, statusBucket, tally, type Counters } from './format.ts';
@@ -731,17 +731,9 @@ export interface MarkdownReporterOptions {
  * written.
  */
 export function markdown(options: MarkdownReporterOptions = {}): Reporter {
-  return builtin('markdown', {
-    name: 'markdown',
-    reportFiles: (run) =>
-      run.reportPath === undefined
-        ? []
-        : [
-            {
-              path: options.outputFile ?? path.join(run.outputDir, 'summary.md'),
-              content: renderMarkdownReport(run.report, { artifactsDir: posixRelative(run.projectRoot, run.artifactsRoot), traces: run.traces }),
-              label: 'Markdown',
-            },
-          ],
-  });
+  return builtinFile('markdown', (run) => ({
+    path: options.outputFile ?? path.join(run.outputDir, 'summary.md'),
+    content: renderMarkdownReport(run.report, { artifactsDir: posixRelative(run.projectRoot, run.artifactsRoot), traces: run.traces }),
+    label: 'Markdown',
+  }));
 }

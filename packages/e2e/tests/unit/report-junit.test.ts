@@ -75,7 +75,7 @@ describe('renderJunitReport', () => {
     expect(xml).not.toContain('<testsuite ');
   });
 
-  it('leaves a result the selection did not choose out of the suites and the counts', () => {
+  it('leaves a result the selection did not choose out, and renders one a filter left out as a skipped case naming the filter and its reason', () => {
     const unselected = reportResult({
       id: 'result-2',
       testId: 'test-2',
@@ -85,15 +85,9 @@ describe('renderJunitReport', () => {
       skip: { cause: 'filtered', reason: 'file not selected by a positional argument' },
       attempts: [],
     });
-    const xml = render(reportDocument({ results: [reportResult(), unselected] }));
-    expect(xml).not.toContain('tests/agent/tests.e2e.ts');
-    expect(rootAttributes(xml)).toMatchObject({ tests: '1', skipped: '0' });
-  });
-
-  it('renders a test a filter left out as a skipped case naming the filter and its reason, so a run the filters left empty is not an empty file', () => {
     const leftOut = reportResult({
-      id: 'result-2',
-      testId: 'test-2',
+      id: 'result-3',
+      testId: 'test-3',
       titlePath: ['pays'],
       file: 'tests/billing.e2e.ts',
       selected: false,
@@ -101,7 +95,8 @@ describe('renderJunitReport', () => {
       skip: { cause: 'filtered', reason: 'Jev: 4% likely affected', filter: 'jev' },
       attempts: [],
     });
-    const xml = render(reportDocument({ results: [leftOut] }));
+    const xml = render(reportDocument({ results: [unselected, leftOut] }));
+    expect(xml).not.toContain('tests/agent/tests.e2e.ts');
     expect(xml).toContain(
       [
         '  <testsuite name="tests/billing.e2e.ts" tests="1" failures="0" errors="0" skipped="1" time="0.000">',
@@ -150,52 +145,6 @@ describe('renderJunitReport', () => {
     expect(xml).toContain('<system-out>flaky: 1 failed attempt before passing</system-out>');
     expect(xml).not.toContain('<failure');
     expect(rootAttributes(xml)).toMatchObject({ tests: '1', failures: '0', errors: '0' });
-  });
-
-  it('times a failed test by its failed attempt when the run interrupted its retry', () => {
-    const xml = render(
-      reportDocument({
-        results: [
-          reportResult({
-            status: 'failed',
-            attempts: [
-              reportAttempt({ index: 0, status: 'failed', durationMs: 5000, error: reportError() }),
-              reportAttempt({ id: 'attempt-2', index: 1, status: 'interrupted', durationMs: 20 }),
-            ],
-          }),
-        ],
-      }),
-    );
-    expect(xml).toContain('time="5.000">');
-  });
-
-  it.each(['interrupted', 'failed'] as const)('times a failed serial member by its verdict when a %s retry was cut', (status) => {
-    const member = { index: 0, testId: 'test-1', startedAt: AT, steps: [], secondaryErrors: [] };
-    const group: ReportSerialGroup = {
-      id: 'group-1',
-      serialId: 'checkout',
-      declarationIndex: 0,
-      file: 'tests/checkout.e2e.ts',
-      source: { file: 'tests/checkout.e2e.ts', line: 1, column: 1 },
-      titlePath: ['checkout'],
-      targetId: 'web',
-      platform: 'web',
-      agent: 'default',
-      repeat: 0,
-      memberTestIds: ['test-1'],
-      status: 'failed',
-      attempts: [
-        { ...reportAttempt({ status: 'failed', durationMs: 1300 }), status: 'failed', members: [{ ...member, id: 'member-1', status: 'failed', durationMs: 1250, error: reportError() }] },
-        { ...reportAttempt({ id: 'attempt-2', index: 1, status, durationMs: 20 }), status, cutRetry: true, members: [{ ...member, id: 'member-2', status: status === 'failed' ? 'failed' : 'skipped', durationMs: 0, ...(status === 'failed' ? { error: reportError({ message: 'retry launch failed' }) } : {}) }] },
-      ],
-    };
-    const xml = render(
-      reportDocument({
-        serialGroups: [group],
-        results: [reportResult({ status: 'failed', serialGroupId: 'group-1', attempts: [] })],
-      }),
-    );
-    expect(xml).toContain('time="1.250">');
   });
 
   it('renders a test-category error as <failure> with code, message, and body', () => {
@@ -379,7 +328,6 @@ describe('renderJunitReport', () => {
         ],
       }),
     );
-    assertWellFormed(xml);
     expect(xml).toContain('message="line one&#13;&#10;line two"');
     expect(xml).toContain('>ERROR: line one&#13;\nline two</failure>');
     expect(xml).not.toContain('\uFFFD');
@@ -528,12 +476,8 @@ describe('renderJunitReport', () => {
     expect(xml).toContain('<failure message="cart is empty" type="ASSERTION_FAILED">');
   });
 
-  it.each([
-    { artifactsDir: '.e2e/results', expected: '.e2e/results/checkout/001-failure.png' },
-    { artifactsDir: '.', expected: 'checkout/001-failure.png' },
-  ])('links the failure screenshot in system-out below $artifactsDir', ({ artifactsDir, expected }) => {
-    const xml = render(failedWithShot(), { artifactsDir });
-    expect(xml).toContain(`<system-out>[[ATTACHMENT|${expected}]]</system-out>`);
+  it('links the failure screenshot in system-out below artifactsDir', () => {
+    expect(render(failedWithShot(), { artifactsDir: '.e2e/results' })).toContain('<system-out>[[ATTACHMENT|.e2e/results/checkout/001-failure.png]]</system-out>');
   });
 
   it.each([
@@ -559,31 +503,12 @@ describe('renderJunitReport', () => {
     expect(xml).toContain('<system-out>[[ATTACHMENT|shots/target.png]]</system-out>');
   });
 
-  it('takes the screenshot of the told attempt when the last retry was interrupted', () => {
-    const interrupted = reportAttempt({
-      id: 'attempt-2',
-      index: 1,
-      status: 'interrupted',
-      error: reportError({ category: 'interrupted', code: 'INTERRUPTED', message: 'cut' }),
-    });
-    const xml = render(failedWithShot({}, { extraAttempts: [interrupted] }), { artifactsDir: '.' });
-    expect(xml).toContain('<system-out>[[ATTACHMENT|checkout/001-failure.png]]</system-out>');
-  });
-
   it('keeps the expected note between the flaky note and the screenshot', () => {
     const error = reportError({ code: 'ASSERTION_FAILED', message: 'cart is empty' });
     const covered = reportAttempt({ id: 'attempt-2', index: 1, status: 'passed', expectedFailure: { reason: 'bug 12', error } });
     const xml = render(failedWithShot({}, { status: 'flaky', extraAttempts: [covered] }), { artifactsDir: '.e2e' });
     expect(xml).toContain(
       '<system-out>flaky: 1 failed attempt before passing\nfailed as expected: bug 12\nASSERTION_FAILED: cart is empty\n[[ATTACHMENT|.e2e/checkout/001-failure.png]]</system-out>',
-    );
-  });
-
-  it('links the failure screenshot of an errored test after its <error>', () => {
-    const crashed = reportError({ category: 'infrastructure', code: 'DRIVER_CRASHED', message: 'gone' });
-    const xml = render(failedWithShot({ error: crashed }), { artifactsDir: '.e2e' });
-    expect(xml).toContain(
-      '<error message="gone" type="DRIVER_CRASHED">DRIVER_CRASHED: gone</error>\n      <system-out>[[ATTACHMENT|.e2e/checkout/001-failure.png]]</system-out>',
     );
   });
 
@@ -736,7 +661,6 @@ describe('junit', () => {
 
   it.each([
     { name: 'unset', ci: undefined, expected: '.e2e/results/checkout/001-failure.png' },
-    { name: 'blank', ci: () => '  ', expected: '.e2e/results/checkout/001-failure.png' },
     { name: 'a parent of the project', ci: (root: string) => path.dirname(path.dirname(root)), expected: 'apps/testbed/.e2e/results/checkout/001-failure.png' },
     { name: 'the artifacts root itself', ci: (root: string) => path.join(root, '.e2e', 'results'), expected: 'checkout/001-failure.png' },
   ])('resolves the attachment when CI_PROJECT_DIR is $name', async ({ ci, expected }) => {

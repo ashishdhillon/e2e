@@ -13,7 +13,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { promisify, stripVTControlCharacters } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { createTypeScriptProject, PACKAGE_ROOT, writeFiles } from '../helpers/typescript-project.ts';
+import { createTypeScriptProject, LOCAL_ENGINE, PACKAGE_ROOT, writeFiles } from '../helpers/typescript-project.ts';
 
 // The built loader, as a project's CLI runs it.
 const loaderModule = '../../dist/config/load.js';
@@ -205,6 +205,21 @@ describe('the TypeScript loader', () => {
       code: 'CONFIG_LOAD_FAILED',
       message: `failed to load config ${path.join(dir, 'e2e.config.ts')}: ${path.join(realpathSync(dir), 'e2e.config.ts')}:1:15: Unexpected token`,
     });
+  });
+
+  it('reloads an edited config dependency with a user-written e2e-graph parameter', async () => {
+    createProject({ type: 'module' });
+    write({
+      'e2e.config.ts': `${LOCAL_ENGINE}
+import { name } from './name.mjs?e2e-graph=app';
+export default { targets: [{ name, engine }] };`,
+      'name.mjs': "export const name = 'first-' + new URL(import.meta.url).searchParams.get('e2e-graph');",
+    });
+    const target = async (graph: string) => (await loadConfigModule(path.join(dir, 'e2e.config.ts'), { graph })).targets?.[0]?.name;
+    expect(await target('first')).toBe('first-app');
+    write({ 'name.mjs': "export const name = 'edited-' + new URL(import.meta.url).searchParams.get('e2e-graph');" });
+    expect(await target('first')).toBe('first-app');
+    expect(await target('next')).toBe('edited-app');
   });
 
   it('reloads an edited config graph and tsconfig.json on a graph load, and only the config file otherwise', async () => {

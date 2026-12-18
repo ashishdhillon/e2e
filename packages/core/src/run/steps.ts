@@ -578,8 +578,10 @@ export class StepRecorder {
   /** The promises of abandoned steps, for the wait before teardown. */
   private readonly abandonedPromises: Promise<unknown>[] = [];
   /** Latest verification boundary, or -1 when no check has passed. */
+  // oxlint-disable-next-line no-unused-private-class-members -- read and written through `this.report`, another StepRecorder
   private lastVerified = -1;
   /** A failure and an action can finish in either order without another step starting between them. */
+  // oxlint-disable-next-line no-unused-private-class-members -- read and written through `this.report`, another StepRecorder
   private completedAgents = 0;
   /** What the app logged this attempt, within `APP_LOG_LIMITS`: redacted when it arrived, and cut only to `KEPT_APP_LOG_CHARS`, so `appLog` can redact it again before its own cut. */
   private readonly logged: AppLogRecord[] = [];
@@ -601,6 +603,7 @@ export class StepRecorder {
   private readonly redactThrown: boolean;
   private retainSteps: number | undefined;
   /** Steps opened so far, the next step's index: `steps` may have dropped its oldest. */
+  // oxlint-disable-next-line no-unused-private-class-members -- read and written through `this.report`, another StepRecorder
   private opened = 0;
   private readonly hold: RecorderHold | undefined;
   /** The recorder whose record this one files its steps in: itself, but for a context's (`forContext`). */

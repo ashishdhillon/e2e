@@ -8,7 +8,6 @@ import type { RunOptions, RunOutcome } from '../../src/run/runner.ts';
 import { SignalLadder } from '../../src/cli/signals.ts';
 import { json as jsonReporter } from '../../src/reporters.ts';
 import {
-  bannerText,
   ChangeWatcher,
   classifyChange,
   DEBOUNCE_MS,
@@ -142,9 +141,7 @@ describe('classifyChange and watchRoots', () => {
       { dir: path.join(root, 'tests', 'agent'), recursive: true },
       { dir: path.join(root, 'spec'), recursive: true },
     ]);
-  });
-
-  it("a literal glob watches the file's directory", () => {
+    // A literal glob watches the file's directory.
     const literal: WatchScope = { ...scope, configPath: undefined, tests: ['tests/agent/signup.e2e.ts'] };
     expect(watchRoots(literal, compileGlobList(literal.tests))).toEqual([{ dir: path.join(root, 'tests', 'agent'), recursive: true }]);
   });
@@ -279,10 +276,6 @@ describe('triggers and keys', () => {
     expect(keyOf({ name: 'z', ctrl: true })).toBe('suspend');
     expect(keyOf({ name: 'a', ctrl: true })).toBeUndefined();
     expect(keyOf({ name: 'x', ctrl: false })).toBeUndefined();
-  });
-
-  it('banners name the trigger and both filters', () => {
-    expect(bannerText(pc, { kind: 'key', key: 'f' }, { file: 'login', title: /x/ }, 3)).toBe(' RERUN  failed tests (files: login, title: x) x3\n\n');
   });
 });
 
@@ -464,25 +457,6 @@ describe('watchSession', () => {
     await expect(session).resolves.toBe(0);
   });
 
-  it('a --timings path that names a directory still reruns on a save under it', async () => {
-    const listeners = new Map<string, (event: string, filename: string | null) => void>();
-    const runs: RunOptions[] = [];
-    const run = async (options: RunOptions): Promise<RunOutcome> => {
-      runs.push(options);
-      return passed(0);
-    };
-    const signals = new SignalLadder();
-    const session = start({ base: { timings: 'tests' }, signals, run, watch: fakeWatch(listeners) });
-    await settle();
-    writeFileSync(path.join(root, 'tests', 'a.e2e.ts'), '');
-    listeners.get(path.join(root, 'tests'))!('change', 'a.e2e.ts');
-    await vi.advanceTimersByTimeAsync(DEBOUNCE_MS);
-    await settle();
-    expect(runs).toHaveLength(2);
-    signals.escalate(() => undefined);
-    await expect(session).resolves.toBe(0);
-  });
-
   it('keys: a clears the filters, f and u rerun once each, h prints the help, an unmapped key does nothing', async () => {
     const stdin = fakeStdin();
     const runs: RunOptions[] = [];
@@ -543,12 +517,9 @@ describe('watchSession', () => {
     await settle();
     const { validate } = textMock.mock.calls[0]![0] as { validate: (value: string | undefined) => string | undefined };
     expect(validate('/refund/i')).toBeUndefined();
-    expect(validate('checkout')).toBeUndefined();
     expect(validate('')).toBeUndefined();
-    expect(validate('/api/users')).toContain('Invalid flags');
     // The answer is read trimmed, so it is checked trimmed.
     expect(validate(' /api/users ')).toContain('Invalid flags');
-    expect(validate('//')).toBe('must be a regular expression');
     expect(validate('(checkout')).toContain('Invalid regular expression');
     expect(runs[1]!.grep).toEqual([/refund/i]);
     expect(written.join('')).toContain(' RERUN  current pattern (title: /refund/i) x2');

@@ -12,7 +12,7 @@ import { CallBudget, ConfigurationError, EngineError, raceAbort, TestError, with
 import { CLOSED_SHADOW_ROOTS_KEY, placeMasks, removeMasks, SECURE_FIELD_SELECTOR, type MaskState } from '@e2e-dev/dom';
 import type { Session } from './cdp/connection.ts';
 import { translateCdpError } from './errors.ts';
-import { newObjectGroup, type CdpFrame, type CdpPage } from './page.ts';
+import { newObjectGroup, paintsWithoutWorld, type CdpPage } from './page.ts';
 
 /** Budget for one masked capture of an observation, still capped by its call: a heavy page costs the observation a moment, not the step. */
 const PIXEL_CAPTURE_TIMEOUT_MS = 10_000;
@@ -302,11 +302,6 @@ async function removeFromFrame(page: CdpPage, frameId: string, selector: string,
   const guard = await inFrame<FrameMasks>(page, frameId, 'isolated', UNGUARD, [SECURE_FIELD_SELECTOR, watch]);
   const own = await inFrame<FrameMasks>(page, frameId, 'main', REMOVE, [selector]);
   return { own, guard };
-}
-
-/** Whether a frame with no world yet has a document that would paint: one that committed anything but an empty `about:blank`. */
-function paintsWithoutWorld(frame: CdpFrame): boolean {
-  return frame.mainWorldId === undefined && frame.url !== '' && frame.url !== 'about:blank';
 }
 
 /** The selector every mask covers: the secure fields, and any the caller adds. */

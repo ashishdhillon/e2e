@@ -10,7 +10,7 @@
  */
 
 import { E2EError, serializeError } from '@e2e-dev/core/lib/internal/errors';
-import { UNDELIVERED_SKIPS } from '../run/last-run.ts';
+import { isUnreached } from '../run/last-run.ts';
 import type { Report1Document as Report, ReportError } from './build.ts';
 import { outcome } from './outcome.ts';
 import { summarizeResults } from './summary.ts';
@@ -22,11 +22,6 @@ type ReportSerialGroup = ReportRun['serialGroups'][number];
 /** Statuses that count as a failure of the run. `--last-failed` also runs an interrupted test again, but that one reached no verdict. */
 const FAILED_STATUSES = new Set<ReportResult['status']>(['failed', 'timed-out']);
 
-/** Whether the run reached no verdict of its own for a result: it was interrupted, or skipped before it could run. */
-function unreached(result: ReportResult): boolean {
-  return result.status === 'interrupted' || (result.status === 'skipped' && result.skip !== undefined && UNDELIVERED_SKIPS.has(result.skip.cause));
-}
-
 /**
  * A test per target and agent, whatever its `--repeat-each` run: the identity
  * `--last-failed` selects by, so a rerun without the flag runs once a test any
@@ -34,6 +29,22 @@ function unreached(result: ReportResult): boolean {
  */
 export function testKey(result: ReportResult): string {
   return JSON.stringify([result.testId, result.targetId, result.agent]);
+}
+
+/** Resolves the folded status of a rerun result from its prior repeats. */
+function foldedStatus(current: ReportResult, before: readonly ReportResult[], unreached: boolean): ReportResult['status'] {
+  if (current.status !== 'passed' && !unreached) return current.status;
+
+  const priorFailure = before.findLast((result) => FAILED_STATUSES.has(result.status));
+  const wasFlaky = before.some((result) => result.status === 'flaky');
+
+  if (current.status === 'passed') {
+    return priorFailure !== undefined || wasFlaky ? 'flaky' : 'passed';
+  }
+  if (priorFailure !== undefined) return priorFailure.status;
+  if (wasFlaky) return 'flaky';
+  if (before.some((result) => result.status === 'passed')) return 'passed';
+  return current.status;
 }
 
 /**
@@ -50,19 +61,27 @@ export function testKey(result: ReportResult): string {
  */
 function foldRerun(current: ReportResult, history: readonly ReportResult[]): ReportResult {
   if (history.length === 0 || current.skip?.cause === 'todo') return current;
+
   const before = history.toSorted((a, b) => a.repeat - b.repeat);
-  const failure = before.findLast((result) => FAILED_STATUSES.has(result.status));
-  const wasFlaky = before.some((result) => result.status === 'flaky');
-  const failedBefore = failure !== undefined || wasFlaky;
-  const kept = failure?.status ?? (wasFlaky ? 'flaky' : before.some((result) => result.status === 'passed') ? 'passed' : undefined);
-  const status = current.status === 'passed' && failedBefore ? 'flaky' : unreached(current) && kept !== undefined ? kept : current.status;
-  const serialGroupId = current.serialGroupId ?? (unreached(current) ? before.findLast((result) => result.serialGroupId !== undefined)?.serialGroupId : undefined);
+  const unreached = isUnreached(current);
+  const status = foldedStatus(current, before, unreached);
+  let serialGroupId = current.serialGroupId;
+  if (serialGroupId === undefined && unreached) {
+    serialGroupId = before.findLast((result) => result.serialGroupId !== undefined)?.serialGroupId;
+  }
   const attempts =
     serialGroupId === undefined
       ? [...before.flatMap((result) => result.attempts), ...current.attempts].map((attempt, index) => ({ ...attempt, index }))
       : [];
+
   const { skip, ...row } = current;
-  return { ...row, status, attempts, ...(status === 'skipped' && skip !== undefined ? { skip } : {}), ...(serialGroupId === undefined ? {} : { serialGroupId }) };
+  return {
+    ...row,
+    status,
+    attempts,
+    ...(status === 'skipped' && skip !== undefined ? { skip } : {}),
+    ...(serialGroupId === undefined ? {} : { serialGroupId }),
+  };
 }
 
 /**

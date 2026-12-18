@@ -11,7 +11,7 @@ You are reviewing a change in `e2e-inc/e2e` before it becomes a PR. Zero finding
 3. Check the diff against the recurring bug patterns in `.dev/skills/babysit/references/review-triage.md`.
 4. Check contracts that apply to this diff: public types (`.d.ts`, `sdk-types.ts`), wire schemas + fixtures, error codes (`docs/reference/errors.mdx`), docs (flag pure implementation details or unimportant bugfix caveats added to `docs/`), `skills/e2e/` (only update if existing skill guidance became false or a top-level workflow/doc route changed; flag bugfix caveats, edge cases, platform quirks, or API specs added to `skills/e2e/`), and changeset (`.dev/skills/writing-changesets/SKILL.md`).
 5. Check for agent artifacts: narrating comments, unneeded defensive checks or try/catch, `as`/`any` casts, dead code, duplicate patterns, hand-rolled retry/sleep, missing `.ts` extensions on relative imports, and drive-by edits.
-6. Check tests: would they fail if the change were reverted? Tests should assert user-visible behavior, not private helpers; agentic assertions need a paired deterministic check.
+6. Check tests against `.dev/skills/writing-tests/SKILL.md`: would they fail if the change were reverted? Flag and cut tests for unreachable/synthetic inputs, TS/schema-guaranteed invariants, internal mock call lists, redundant same-branch variations, or caller replays of unchanged core logic. Tests should assert user-visible behavior at the owning boundary, not private helpers; agentic assertions need a paired deterministic check.
 7. If a PR body exists, flag only factual mismatches (omitted public API / engine contract changes or direct contradictions), never formatting or word count.
 
 Scope rules:

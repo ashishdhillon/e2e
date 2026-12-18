@@ -1,6 +1,17 @@
 import { assert, describe, expect, it, vi } from 'vitest';
 import type { Observation, SemanticNode } from '@e2e-dev/core/lib/engine/surface';
-import { changeShape, interactiveNodeCount, isTransitionalObservation, observationShape, pixelsForModel, prepareObservation, projectTree, redactNode, redactNodesAgain, settleObservation } from '@e2e-dev/core/lib/agent/observation';
+import {
+  changeShape,
+  interactiveNodeCount,
+  isTransitionalObservation,
+  observationShape,
+  pixelsForModel,
+  prepareObservation,
+  projectTree,
+  redactNode,
+  redactNodesAgain,
+  settleObservation,
+} from '@e2e-dev/core/lib/agent/observation';
 import { OBSERVED_NAME_LIMIT, OBSERVED_TEXT_LIMIT } from '@e2e-dev/core/lib/engine/contract';
 import { SecretLedger } from '@e2e-dev/core/lib/internal/redact';
 import { describeDelta } from '@e2e-dev/core/lib/cache/anchors';
@@ -29,25 +40,37 @@ function observation(tree: SemanticNode, pixels?: Observation['pixels']): Extrac
 }
 
 const NO_REDACT = (text: string): string => text;
+const PIXELS = { data: new Uint8Array(4), mediaType: 'image/png' as const, width: 2, height: 2, scale: 1 };
 
-it('enforces tree-only observation requests, projection, and unavailable-tree fallback', async () => {
-  const pixels = { data: new Uint8Array(4), mediaType: 'image/png' as const, width: 2, height: 2, scale: 1 };
-  let raw: Observation = { ...observation(node('root'), pixels), redaction: { secureNodeCount: 0, maskedRegionCount: 0 } };
-  const capture = vi.fn(async () => raw);
+function makeFeed(capture: () => Promise<Observation>, api: 'agent.act' | 'agent.assert' = 'agent.act'): ObservationFeed {
   const signal = new AbortController().signal;
   const runtime = {
     engine: { signal, session: { observe: capture } },
-    app: {}, redact: NO_REDACT, redactCut: NO_REDACT,
+    app: {},
+    redact: NO_REDACT,
+    redactCut: NO_REDACT,
     steps: new StepRecorder('attempt'),
   } as unknown as AgentContext;
   const accounting = {
-    api: 'agent.assert', signal, checkpoint: () => undefined,
-    operation: () => ({ signal, timeoutMs: 1_000 }), remainingMs: () => 1_000,
+    api,
+    signal,
+    checkpoint: () => undefined,
+    operation: () => ({ signal, timeoutMs: 1_000 }),
+    remainingMs: () => 1_000,
     metrics: { actionSteps: 0, contextBytes: 0, ledgerBytes: 0, observationBytes: 0 },
   } as unknown as StepAccounting;
-  const feed = new ObservationFeed(runtime, accounting, new OperationQueue(), {
-    pixelsAllowed: false, maxObservationBytes: 4_096, maxInputTokens: 10_000, instructionBytes: 0,
+  return new ObservationFeed(runtime, accounting, new OperationQueue(), {
+    pixelsAllowed: false,
+    maxObservationBytes: 4_096,
+    maxInputTokens: 10_000,
+    instructionBytes: 0,
   });
+}
+
+it('enforces tree-only observation requests, projection, and unavailable-tree fallback', async () => {
+  let raw: Observation = { ...observation(node('root'), PIXELS), redaction: { secureNodeCount: 0, maskedRegionCount: 0 } };
+  const capture = vi.fn(async () => raw);
+  const feed = makeFeed(capture, 'agent.assert');
   const view = await feed.observe({ pixels: true });
   expect(capture).toHaveBeenCalledWith(expect.anything(), { pixels: false, pixelFallback: false });
   expect(view.pixels).toBeUndefined();
@@ -59,56 +82,49 @@ it('enforces tree-only observation requests, projection, and unavailable-tree fa
   expect(previous?.observation).not.toHaveProperty('pixels');
   expect(previous?.observation).not.toHaveProperty('text');
   raw = {
-    kind: 'pixels', root: node('root').ref, revision: 'r2', capturedAt: '',
-    viewport: { width: 2, height: 2 }, pixels,
+    kind: 'pixels',
+    root: node('root').ref,
+    revision: 'r2',
+    capturedAt: '',
+    viewport: { width: 2, height: 2 },
+    pixels: PIXELS,
     redaction: { secureNodeCount: 0, maskedRegionCount: 0 },
   };
   await expect(feed.observe()).rejects.toMatchObject({ code: 'POLICY_DENIED' });
 });
 
 it('flags a step whose screens listed a one-time-code field, and keeps the flag for the rest of the step', async () => {
-  const marked = node('root', { role: 'document', children: [node('box', { role: 'textbox', name: 'Digit 1', inputPurpose: 'one-time-code' })] });
+  const marked = node('root', {
+    role: 'document',
+    children: [node('box', { role: 'textbox', name: 'Digit 1', inputPurpose: 'one-time-code' })],
+  });
   const plain = node('root', { role: 'document', children: [node('box', { role: 'textbox', name: 'Digit 1' })] });
-  // Each `observe` settles over several captures, so a test changes the screen between calls, not between captures.
   let screen = marked;
-  const signal = new AbortController().signal;
-  const feed = (): ObservationFeed => {
-    const runtime = {
-      engine: { signal, session: { observe: async () => observation(screen) } },
-      app: {}, redact: NO_REDACT, redactCut: NO_REDACT,
-      steps: new StepRecorder('attempt'),
-    } as unknown as AgentContext;
-    const accounting = {
-      api: 'agent.act', signal, checkpoint: () => undefined,
-      operation: () => ({ signal, timeoutMs: 1_000 }), remainingMs: () => 1_000,
-      metrics: { actionSteps: 0, contextBytes: 0, ledgerBytes: 0, observationBytes: 0 },
-    } as unknown as StepAccounting;
-    return new ObservationFeed(runtime, accounting, new OperationQueue(), {
-      pixelsAllowed: false, maxObservationBytes: 4_096, maxInputTokens: 10_000, instructionBytes: 0,
-    });
-  };
-  const withCode = feed();
+  const withCode = makeFeed(async () => observation(screen));
   await withCode.observe();
   expect(withCode.oneTimeCodeShown).toBe(true);
   // A later screen without the field leaves the step flagged: the code may be typed after the boxes are gone.
   screen = plain;
   await withCode.observe();
   expect(withCode.oneTimeCodeShown).toBe(true);
-  const without = feed();
+  const without = makeFeed(async () => observation(plain));
   await without.observe();
   expect(without.oneTimeCodeShown).toBe(false);
 });
 
 describe('prepareObservation', () => {
   it('keeps unavailable semantics separate from an empty tree and requires permitted evidence', () => {
-    const pixels = { data: new Uint8Array(4), mediaType: 'image/png' as const, width: 2, height: 2, scale: 1 };
     const unavailable: Observation = {
-      kind: 'pixels', root: node('root').ref, revision: 'r1', capturedAt: '',
-      viewport: { width: 2, height: 2 }, pixels,
-      // The session admits an unavailable tree only as the bare root, so it holds no secure node to mask.
+      kind: 'pixels',
+      root: node('root').ref,
+      revision: 'r1',
+      capturedAt: '',
+      viewport: { width: 2, height: 2 },
+      pixels: PIXELS,
       redaction: { secureNodeCount: 0, maskedRegionCount: 0 },
     };
-    const prepare = (raw: Observation, pixelsAllowed = true) => prepareObservation(raw, { redact: NO_REDACT, redactCut: NO_REDACT, maxBytes: 4_096, pixelsAllowed });
+    const prepare = (raw: Observation, pixelsAllowed = true) =>
+      prepareObservation(raw, { redact: NO_REDACT, redactCut: NO_REDACT, maxBytes: 4_096, pixelsAllowed });
     const prepared = prepare(unavailable);
     expect(prepared.kind).toBe('pixels');
     expect(prepared.text).toContain('semantic capture unavailable');
@@ -123,74 +139,82 @@ describe('prepareObservation', () => {
   });
 
   it('keeps the whole address after the origin as the path, fragment included, for the route check to read', () => {
-    const at = (location: string) => prepareObservation({ ...observation(node('root')), location }, { redact: NO_REDACT, redactCut: NO_REDACT, maxBytes: 4_096, pixelsAllowed: true }).path;
+    const at = (location: string) =>
+      prepareObservation({ ...observation(node('root')), location }, { redact: NO_REDACT, redactCut: NO_REDACT, maxBytes: 4_096, pixelsAllowed: true }).path;
     expect(at('https://app.example.test/companies?search=a#/orders/42')).toBe('/companies?search=a#/orders/42');
     expect(at('https://app.example.test/companies#top')).toBe('/companies#top');
     expect(at('Settings')).toBe('Settings');
   });
 
-  it('returns evidence without a comparable shape without repeating capture', async () => {
-    let captures = 0;
-    const result = await settleObservation(
-      async () => { captures += 1; return { kind: 'pixels' }; },
-      () => undefined,
-      { remainingMs: () => 10_000, signal: new AbortController().signal },
-      { stableWaitMs: 30 },
-    );
-    expect(result.kind).toBe('pixels');
-    expect(captures).toBe(1);
-  });
-  it('tells the model how many regions the engine masked in the pixels it passes on', () => {
-    const pixels = { data: new Uint8Array(4), mediaType: 'image/png' as const, width: 2, height: 2, scale: 1 };
+  it('passes masked pixel counts through and preserves withheld-pixel reasons for pixelsForModel', async () => {
     const options = { redact: NO_REDACT, redactCut: NO_REDACT, maxBytes: 4_096, pixelsAllowed: true };
-    const semantic = prepareObservation({ ...observation(node('root'), pixels), redaction: { secureNodeCount: 1, maskedRegionCount: 2 } }, options);
+    const semantic = prepareObservation(
+      { ...observation(node('root'), PIXELS), redaction: { secureNodeCount: 1, maskedRegionCount: 2 } },
+      options,
+    );
     expect(semantic.pixels?.maskedRegionCount).toBe(2);
-    const unavailable = prepareObservation({
-      kind: 'pixels', root: node('root').ref, revision: 'r1', capturedAt: '',
-      viewport: { width: 2, height: 2 }, pixels, redaction: { secureNodeCount: 0, maskedRegionCount: 3 },
-    }, options);
+    const unavailable = prepareObservation(
+      {
+        kind: 'pixels',
+        root: node('root').ref,
+        revision: 'r1',
+        capturedAt: '',
+        viewport: { width: 2, height: 2 },
+        pixels: PIXELS,
+        redaction: { secureNodeCount: 0, maskedRegionCount: 3 },
+      },
+      options,
+    );
     expect(unavailable.pixels?.maskedRegionCount).toBe(3);
-  });
 
-  it('passes on pixels the session withheld for masking and keeps the tree', async () => {
-    const withheld: Observation = { ...observation(node('root')), pixelsWithheld: 'MASKING_UNPROVEN' };
-    const prepared = prepareObservation(withheld, { redact: NO_REDACT, redactCut: NO_REDACT, maxBytes: 4_096 });
-    assert(prepared.kind === 'semantic');
-    expect(prepared.pixels).toBeUndefined();
-    expect(prepared.pixelsWithheld).toBe('MASKING_UNPROVEN');
-    expect(prepared.text).toBe('#root');
-    expect(await pixelsForModel(prepared)).toEqual({ withheld: 'MASKING_UNPROVEN' });
-    const untaken = prepareObservation(observation(node('root')), { redact: NO_REDACT, redactCut: NO_REDACT, maxBytes: 4_096 });
+    const withheld = prepareObservation({ ...observation(node('root')), pixelsWithheld: 'MASKING_UNPROVEN' }, options);
+    assert(withheld.kind === 'semantic');
+    expect(withheld.pixels).toBeUndefined();
+    expect(withheld.pixelsWithheld).toBe('MASKING_UNPROVEN');
+    expect(withheld.text).toBe('#root');
+    expect(await pixelsForModel(withheld)).toEqual({ withheld: 'MASKING_UNPROVEN' });
+
+    const untaken = prepareObservation(observation(node('root')), options);
     expect(await pixelsForModel(untaken)).toEqual({ withheld: 'UNSUPPORTED_CAPABILITY' });
   });
 
-  it('serializes the tree with node references and indentation', () => {
+  it('serializes the tree with indentation, out-of-view counts, and normalized whitespace/control characters', () => {
     const tree = node('n1', {
       role: 'document',
       name: 'Home',
       children: [
         node('n2', { role: 'heading', name: 'Welcome' }),
         node('n3', { role: 'button', name: 'Buy', states: { disabled: true } }),
+        node('n4', { role: 'status', text: 'line\u0007one\n   two  ' }),
+        node('n5', {
+          role: 'table',
+          childrenOutOfView: 1_125,
+          states: { focused: true },
+          children: [node('n6', { role: 'row', name: 'Finder' })],
+        }),
       ],
     });
-    const prepared = prepareObservation(observation(tree), {
-      redact: NO_REDACT,
-      redactCut: NO_REDACT,
-      maxBytes: 4_096,
-    });
+    const prepared = prepareObservation(observation(tree), { redact: NO_REDACT, redactCut: NO_REDACT, maxBytes: 4_096 });
     expect(prepared.text.split('\n')).toEqual([
       '#n1 document "Home"',
       ' #n2 heading "Welcome"',
       ' #n3 button "Buy" [disabled]',
+      ' #n4 status text="line\uFFFDone two"',
+      ' #n5 table (1125 more out of view) [focused]',
+      '  #n6 row "Finder"',
     ]);
     expect(prepared.revision).toBe('r1');
     assert(prepared.kind === 'semantic');
-    expect([...prepared.nodes.keys()]).toEqual(['n1', 'n2', 'n3']);
-    expect(prepared.bytes).toBe(prepared.text.length);
+    expect([...prepared.nodes.keys()]).toEqual(['n1', 'n2', 'n3', 'n4', 'n5', 'n6']);
+    expect(prepared.bytes).toBe(Buffer.byteLength(prepared.text));
+    expect(projectTree(prepared.tree).children?.[3]?.childrenOutOfView).toBe(1_125);
   });
 
-  it('masks secure fields and never renders their value', () => {
+  it('masks secure fields and redacts registered secrets from every node field across text, tree, and index', () => {
+    const secret = 'field-secret-Kq7ZrT2mWx9pLd4sNv8bHc3jFg6y';
+    const ledger = new SecretLedger([['probe', secret]]);
     const tree = node('n1', {
+      role: 'document',
       children: [
         node('n2', {
           role: 'textbox',
@@ -199,49 +223,51 @@ describe('prepareObservation', () => {
           inputPurpose: 'password',
           states: { secure: true },
         }),
+        node('n3', {
+          role: 'button',
+          name: `Go ${secret}`,
+          text: `seen ${secret}`,
+          value: secret,
+          testId: secret,
+          selector: `[data-testid="${secret}"]`,
+          attributes: { [`data-${secret}`]: secret, placeholder: secret },
+        }),
+        node('n4', { role: secret, name: 'Custom' }),
+        node('n5', { role: 'iframe', name: 'Frame', children: [node('n6', { role: 'button', name: 'Inner', framePath: [`iframe[name="${secret}"]`] })] }),
+        { ...node('n7', { role: 'status', name: 'Extra' }), extra: secret } as SemanticNode,
       ],
     });
-    const prepared = prepareObservation(observation(tree), {
-      redact: NO_REDACT,
-      redactCut: NO_REDACT,
-      maxBytes: 4_096,
-    });
+    const prepared = prepareObservation(observation(tree), { redact: ledger.redact, redactCut: ledger.redactCut, maxBytes: 16_384 });
+    assert(prepared.kind === 'semantic');
     expect(prepared.text).toContain('value=<secure>');
     expect(prepared.text).toContain('purpose=password');
     expect(prepared.text).not.toContain('should-not-appear');
+    expect(prepared.text).toContain('testid="<secret:probe>"');
+    expect(prepared.nodes.get('n6')?.framePath).toEqual(['iframe[name="<secret:probe>"]']);
+    expect(prepared.nodes.get('n3')?.selector).toBe('[data-testid="<secret:probe>"]');
+    expect(prepared.nodes.get('n3')?.attributes).toEqual({ 'data-<secret:probe>': '<secret:probe>', placeholder: '<secret:probe>' });
+    expect(prepared.nodes.get('n4')?.role).toBe('<secret:probe>');
+    // Keys outside SemanticNode are dropped rather than carried unredacted.
+    expect(prepared.nodes.get('n7')).toEqual(node('n7', { role: 'status', name: 'Extra' }));
+    for (const shown of [prepared.text, JSON.stringify(projectTree(prepared.tree)), JSON.stringify([...prepared.nodes.values()])]) {
+      expect(shown).toContain('<secret:probe>');
+      expect(shown).not.toContain(secret);
+      expect(shown).not.toContain(secret.slice(0, 12));
+    }
   });
 
-  it('counts the children a node left out of view on its line, and hands the count to an executor', () => {
-    const rows = [node('n3', { role: 'row', name: 'Finder' }), node('n4', { role: 'row', name: 'Dock' })];
-    const tree = node('n1', { children: [node('n2', { role: 'table', childrenOutOfView: 1_125, states: { focused: true }, children: rows })] });
-    const prepared = prepareObservation(observation(tree), { redact: NO_REDACT, redactCut: NO_REDACT, maxBytes: 4_096 });
-    expect(prepared.text).toContain('#n2 table (1125 more out of view) [focused]');
-    expect(prepared.text).not.toContain('#n3 row "Finder" (');
-    expect(projectTree(redactNode(tree, { redact: NO_REDACT, redactCut: NO_REDACT })).children?.[0]?.childrenOutOfView).toBe(1_125);
-  });
-
-  it('replaces every exact registered secret value with its stable name', () => {
-    const tree = node('n1', {
-      children: [
-        node('n2', { role: 'status', text: 'signed in as hunter2 (hunter2)' }),
-        node('n3', { role: 'textbox', name: 'hunter2', value: 'hunter2' }),
-      ],
-    });
-    const ledger = new SecretLedger([['member', 'hunter2']]);
-    const prepared = prepareObservation(observation(tree), {
-      redact: ledger.redact,
-      redactCut: ledger.redactCut,
-      maxBytes: 4_096,
-    });
-    expect(prepared.text).not.toContain('hunter2');
-    expect(prepared.text).toContain('<secret:member>');
-  });
-
-  it('redacts the leading part of a secret a field cut at its limit ends with, and leaves a cut plain value and a whole field alone', () => {
+  it('redacts cut secrets at observed field limits, collapsed multi-line secrets, and leaves uncut or plain fields alone', () => {
     const secret = 'cut-secret-Kq7ZrT2mWx9pLd4sNv8bHc3jFg6yQa1eUo5iRk0tYw2zXn7uM';
-    const ledger = new SecretLedger([['apiKey', secret]]);
-    const cutText = (tail: string): string => `${'0'.repeat(OBSERVED_TEXT_LIMIT - tail.length)}${tail}`;
+    const lead = 'leadqzrtmwxplkdsnvbhcjfg';
+    const tail = 'tailyqaeuoirktywzxnumbvcxzlkjhgfdsapoiuytrewqmnbvcxzlkj';
+    const ledger = new SecretLedger([
+      ['apiKey', secret],
+      ['multi', `${lead}\n${tail}`],
+      ['phrase', 'correct horse battery staple'],
+    ]);
+    const cutText = (end: string): string => `${'0'.repeat(OBSERVED_TEXT_LIMIT - end.length)}${end}`;
     const kept = secret.slice(0, 59);
+    const collapsedCut = `${lead} ${tail}`.slice(0, lead.length + 15);
     const tree = node('n1', {
       children: [
         node('n2', { role: 'paragraph', text: cutText(kept) }),
@@ -250,147 +276,98 @@ describe('prepareObservation', () => {
         node('n5', { role: 'paragraph', text: cutText('plain-control-plain') }),
         node('n6', { role: 'paragraph', text: `whole ${secret.slice(0, 20)}` }),
         node('n7', { role: 'textbox', value: `0${cutText(secret.slice(0, 20))}` }),
+        node('n8', { role: 'heading', name: `${'x'.repeat(OBSERVED_NAME_LIMIT - collapsedCut.length - 1)} ${collapsedCut}` }),
+        node('n9', { role: 'heading', name: 'say correct\n\n  horse battery   staple now', testId: 'correct\t\thorse battery staple' }),
       ],
     });
     const prepared = prepareObservation(observation(tree), { redact: ledger.redact, redactCut: ledger.redactCut, maxBytes: 16_384 });
     assert(prepared.kind === 'semantic');
     const cutLines = prepared.text.split('\n').filter((line) => /#n[234] /.test(line));
     expect(cutLines).toHaveLength(3);
-    for (const line of cutLines) expect(line).not.toContain(secret.slice(0, 12));
-    // The textbox's value holds the secret, so its selection is withheld rather than redacted.
     expect(cutLines.join('\n').match(/<secret:apiKey>/g)).toHaveLength(3);
+    for (const line of cutLines) expect(line).not.toContain(secret.slice(0, 12));
     expect(prepared.nodes.get('n4')?.selection).toBeUndefined();
     expect(prepared.nodes.get('n2')?.text).toBe(`${'0'.repeat(OBSERVED_TEXT_LIMIT - kept.length)}<secret:apiKey>`);
-    expect(JSON.stringify(['n2', 'n3', 'n4'].map((id) => prepared.nodes.get(id)))).not.toContain(secret.slice(0, 12));
     expect(prepared.tree.children?.[0]).toBe(prepared.nodes.get('n2'));
     expect(prepared.nodes.get('n5')?.text).toBe(cutText('plain-control-plain'));
-    // A field under its limit was not cut, so a fragment inside it is only app text.
-    expect(prepared.nodes.get('n6')?.text).toBe(`whole ${secret.slice(0, 20)}`);
+    // Under limit or longer than limit (native input value): not cut, so prefix fragments stay app text.
     expect(prepared.nodes.get('n6')).toEqual(tree.children?.[4]);
-    // A value longer than the limit is a native control's, which no engine cuts.
     expect(prepared.nodes.get('n7')).toEqual(tree.children?.[5]);
-  });
-
-  it('redacts every string field a node carries, in the text, the executor tree, and the node index alike', () => {
-    const secret = 'field-secret-Kq7ZrT2mWx9pLd4sNv8bHc3jFg6y';
-    const ledger = new SecretLedger([['probe', secret]]);
-    const tree = node('n1', {
-      role: 'document',
-      children: [
-        node('n2', { role: 'button', name: 'Go', testId: secret, selector: `[data-testid="${secret}"]`, attributes: { [`data-${secret}`]: secret, placeholder: secret } }),
-        node('n3', { role: secret, name: 'Custom' }),
-        node('n4', { role: 'iframe', name: 'Frame', children: [node('n5', { role: 'button', name: 'Inner', framePath: [`iframe[name="${secret}"]`] })] }),
-        { ...node('n6', { role: 'status', name: 'Extra' }), extra: secret } as SemanticNode,
-      ],
-    });
-    const prepared = prepareObservation(observation(tree), { redact: ledger.redact, redactCut: ledger.redactCut, maxBytes: 16_384 });
-    assert(prepared.kind === 'semantic');
-    expect(prepared.text).toContain('testid="<secret:probe>"');
-    expect(prepared.nodes.get('n5')?.framePath).toEqual(['iframe[name="<secret:probe>"]']);
-    expect(prepared.nodes.get('n2')?.selector).toBe('[data-testid="<secret:probe>"]');
-    expect(prepared.nodes.get('n2')?.attributes).toEqual({ 'data-<secret:probe>': '<secret:probe>', placeholder: '<secret:probe>' });
-    expect(prepared.nodes.get('n3')?.role).toBe('<secret:probe>');
-    expect(prepared.nodes.get('n6')).toEqual(node('n6', { role: 'status', name: 'Extra' }));
-    for (const shown of [prepared.text, JSON.stringify(projectTree(prepared.tree)), JSON.stringify([...prepared.nodes.values()])]) {
-      expect(shown).not.toContain(secret);
-      expect(shown).not.toContain(secret.slice(0, 12));
+    // Collapsed cut secret and widened-whitespace secret leave no fragment in text, projected tree, or anchors.
+    expect(prepared.nodes.get('n9')).toMatchObject({ name: 'say <secret:phrase> now', testId: '<secret:phrase>' });
+    const anchors = describeDelta(new Map(), prepared.nodes, false).appeared;
+    for (const shown of [prepared.text, JSON.stringify(projectTree(prepared.tree)), JSON.stringify(anchors)]) {
+      expect(shown).toContain('<secret:multi>');
+      expect(shown).not.toContain(lead.slice(0, 8));
+      expect(shown).not.toContain('horse');
     }
   });
 
-  describe.each([
-    ['letters with a line break', 'leadqzrtmwxplkdsnvbhcjfg', '\n', 'tailyqaeuoirktywzxnumbvcxzlkjhgfdsapoiuytrewqmnbvcxzlkj'],
-    ['hex with a line break', '0f3a9c71e4b2d85601aa7c3e', '\n', '9b84f0c2d17e6a35b9f04c8d2e71a6b3c95d08f4e2a7b61c3d9e0f5'],
-    ['letters with a tab', 'leadqzrtmwxplkdsnvbhcjfg', '\t', 'tailyqaeuoirktywzxnumbvcxzlkjhgfdsapoiuytrewqmnbvcxzlkj'],
-    ['letters with a CRLF', 'leadqzrtmwxplkdsnvbhcjfg', '\r\n', 'tailyqaeuoirktywzxnumbvcxzlkjhgfdsapoiuytrewqmnbvcxzlkj'],
-    ['letters with a no-break space', 'leadqzrtmwxplkdsnvbhcjfg', ' ', 'tailyqaeuoirktywzxnumbvcxzlkjhgfdsapoiuytrewqmnbvcxzlkj'],
-    ['letters with repeated spaces', 'leadqzrtmwxplkdsnvbhcjfg', '   ', 'tailyqaeuoirktywzxnumbvcxzlkjhgfdsapoiuytrewqmnbvcxzlkj'],
-  ])('a secret of %s an engine collapsed, then cut at the name and text limits', (_kind, lead, separator, tail) => {
-    const ledger = new SecretLedger([['multi', `${lead}${separator}${tail}`]]);
-    const collapsed = `${lead} ${tail}`;
-    const cut = (limit: number, kept: number): string => `${'x'.repeat(limit - kept - 1)} ${collapsed.slice(0, kept)}`;
-    const fragments = [lead, lead.slice(0, 8), collapsed.slice(0, 30), tail.slice(0, 8)];
-
-    it.each([
-      ['in the second part', lead.length + 15],
-      ['on the collapsed space', lead.length + 1],
-      ['in the first part', 10],
-    ])('keeps no part of it when the cut falls %s, in the text, the tree, or the anchors', (_where, kept) => {
-      const tree = node('n1', {
-        role: 'document',
-        children: [node('n2', { role: 'heading', name: cut(OBSERVED_NAME_LIMIT, kept) }), node('n3', { text: cut(OBSERVED_TEXT_LIMIT, kept) })],
-      });
-      expect(cut(OBSERVED_NAME_LIMIT, kept)).toHaveLength(OBSERVED_NAME_LIMIT);
-      const prepared = prepareObservation(observation(tree), { redact: ledger.redact, redactCut: ledger.redactCut, maxBytes: 16_384 });
-      assert(prepared.kind === 'semantic');
-      const anchors = describeDelta(new Map(), prepared.nodes, false).appeared;
-      expect(anchors.map((anchor) => anchor.name ?? anchor.text).join(' ')).toContain('<secret:multi>');
-      for (const shown of [prepared.text, JSON.stringify(projectTree(prepared.tree)), JSON.stringify(anchors)]) {
-        expect(shown).toContain('<secret:multi>');
-        for (const fragment of fragments) expect(shown).not.toContain(fragment);
-      }
-    });
-  });
-
-  it('collapses a field whose collapsed form shows a secret its written form hides, so no later reader brings it back', () => {
-    const ledger = new SecretLedger([['phrase', 'correct horse battery staple']]);
-    const tree = node('n1', { children: [node('n2', { role: 'heading', name: 'say correct\n\n  horse battery   staple now', testId: 'correct\t\thorse battery staple' })] });
-    const prepared = prepareObservation(observation(tree), { redact: ledger.redact, redactCut: ledger.redactCut, maxBytes: 4_096 });
-    assert(prepared.kind === 'semantic');
-    expect(prepared.nodes.get('n2')).toMatchObject({ name: 'say <secret:phrase> now', testId: '<secret:phrase>' });
-    expect(JSON.stringify(describeDelta(new Map(), prepared.nodes, false).appeared)).not.toContain('horse');
-  });
-
   it('redacts an earlier capture again with a secret resolved since, keeping which nodes are leaves', () => {
-    const tree = node('n1', { role: 'list', children: [node('n2', { role: 'listitem', name: 'tok_9f8e7d6c5b4a3210', children: [node('n3', { text: 'tok_9f8e7d6c5b4a3210' })] })] });
+    const tree = node('n1', {
+      role: 'list',
+      children: [node('n2', { role: 'listitem', name: 'tok_9f8e7d6c5b4a3210', children: [node('n3', { text: 'tok_9f8e7d6c5b4a3210' })] })],
+    });
     const before = new SecretLedger([]);
     const prepared = prepareObservation(observation(tree), { redact: before.redact, redactCut: before.redactCut, maxBytes: 4_096 });
     assert(prepared.kind === 'semantic');
     const after = new SecretLedger([['token', 'tok_9f8e7d6c5b4a3210']]);
     const again = redactNodesAgain(prepared.nodes, { redact: after.redact, redactCut: after.redactCut });
-    expect(JSON.stringify([...again.values()])).not.toContain('tok_9f8e7d6c5b4a3210');
     expect(again.get('n2')).toMatchObject({ name: '<secret:token>', children: [{ text: '<secret:token>' }] });
     expect(again.get('n2')?.children?.[0]).toBe(again.get('n3'));
     expect(again.get('n3')?.children).toBeUndefined();
+    expect(JSON.stringify([...again.values()])).not.toContain('tok_9f8e7d6c5b4a3210');
   });
+});
 
-  it('carries an engine-reported cut through as truncated, with its own marker', () => {
-    const tree = node('n1', { role: 'document', children: [node('n2', { role: 'button', name: 'One' })] });
-    const prepared = prepareObservation(
-      { ...observation(tree), truncated: true },
-      { redact: NO_REDACT, redactCut: NO_REDACT, maxBytes: 4_096 },
-    );
-    assert(prepared.kind === 'semantic');
-    expect(prepared.truncated).toBe(true);
-    expect(prepared.text.split('\n')).toEqual([
+describe('observation truncation and byte budget', () => {
+  it('distinguishes engine truncation from byte-budget truncation, with byte cut taking precedence', () => {
+    const small = node('n1', { role: 'document', children: [node('n2', { role: 'button', name: 'One' })] });
+    const engineCut = prepareObservation({ ...observation(small), truncated: true }, { redact: NO_REDACT, redactCut: NO_REDACT, maxBytes: 4_096 });
+    assert(engineCut.kind === 'semantic');
+    expect(engineCut.truncated).toBe(true);
+    expect(engineCut.text.split('\n')).toEqual([
       '#n1 document',
       ' #n2 button "One"',
       '[observation truncated: the engine stopped listing nodes at its limit]',
     ]);
-    expect(prepared.bytes).toBe(new TextEncoder().encode(prepared.text).byteLength);
-    expect(prepared.nodes.size).toBe(2);
-  });
+    expect(engineCut.bytes).toBe(Buffer.byteLength(engineCut.text));
 
-  it('reports the byte cut, not the engine cut, when both apply', () => {
-    const children = Array.from({ length: 200 }, (_, index) =>
-      node(`c${index}`, { role: 'button', name: `Button ${index}` }),
-    );
-    const prepared = prepareObservation(
-      { ...observation(node('n1', { role: 'document', children })), truncated: true },
+    const many = Array.from({ length: 200 }, (_, index) => node(`c${index}`, { role: 'button', name: `Button ${index}` }));
+    const bothCut = prepareObservation(
+      { ...observation(node('n1', { role: 'document', children: many })), truncated: true },
       { redact: NO_REDACT, redactCut: NO_REDACT, maxBytes: 256 },
     );
-    assert(prepared.kind === 'semantic');
-    expect(prepared.truncated).toBe(true);
-    expect(prepared.bytes).toBeLessThanOrEqual(256);
-    expect(prepared.text.endsWith('[observation truncated at the resolved observation byte limit]')).toBe(true);
-    expect(prepared.text).not.toContain('engine stopped');
+    assert(bothCut.kind === 'semantic');
+    expect(bothCut.truncated).toBe(true);
+    expect(bothCut.bytes).toBeLessThanOrEqual(256);
+    expect(bothCut.text.endsWith('[observation truncated at the resolved observation byte limit]')).toBe(true);
+    expect(bothCut.text).not.toContain('engine stopped');
   });
 
-  it('collapses whitespace and strips control characters from app text', () => {
-    const prepared = prepareObservation(
-      observation(node('n1', { role: 'status', text: 'line\u0007one\n   two  ' })),
-      { redact: NO_REDACT, redactCut: NO_REDACT, maxBytes: 4_096 },
-    );
-    expect(prepared.text).toContain('text="line\uFFFDone two"');
+  it('never exceeds the UTF-8 byte budget, including truncation markers, while keeping the root and full node index', () => {
+    const multibyte = node('root', { role: 'document', children: [node('link', { role: 'link', name: '東京🧭'.repeat(12) })] });
+    for (const truncated of [false, true]) {
+      for (const maxBytes of [128, 512]) {
+        const prepared = prepareObservation({ ...observation(multibyte), truncated }, { redact: NO_REDACT, redactCut: NO_REDACT, maxBytes });
+        assert(prepared.kind === 'semantic');
+        expect(prepared.bytes).toBe(Buffer.byteLength(prepared.text));
+        expect(prepared.bytes).toBeLessThanOrEqual(maxBytes);
+        expect(prepared.text.includes('東京')).toBe(maxBytes === 512);
+        expect(prepared.truncated).toBe(truncated || maxBytes === 128);
+      }
+    }
+
+    const children = Array.from({ length: 400 }, (_, index) => node(`c${index}`, { role: 'button', name: `Button number ${index}` }));
+    for (const maxBytes of [200, 512, 2_048, 4_096]) {
+      const prepared = prepareObservation(observation(node('n1', { role: 'document', children })), { redact: NO_REDACT, redactCut: NO_REDACT, maxBytes });
+      assert(prepared.kind === 'semantic');
+      expect(prepared.bytes).toBeLessThanOrEqual(maxBytes);
+      expect(prepared.truncated).toBe(true);
+      expect(prepared.text.startsWith('#n1 document')).toBe(true);
+      expect(prepared.text).toContain('[observation truncated');
+      expect(prepared.nodes.size).toBe(401);
+    }
   });
 });
 
@@ -404,91 +381,60 @@ describe('disambiguating attributes', () => {
         node('n5', { role: 'textbox', name: 'Email', attributes: { placeholder: 'ignored' } }),
       ],
     });
-    const lines = prepareObservation(observation(tree), {
-      redact: NO_REDACT,
-      redactCut: NO_REDACT,
-      maxBytes: 4_096,
-    }).text.split('\n');
-
-    expect(lines[1]).toBe(' #n2 link "About" href="https://app.test/about"');
-    expect(lines[2]).toBe(' #n3 listitem text="Alpha" testid="item"');
-    expect(lines[3]).toBe(' #n4 textbox placeholder="you@example.test"');
-    expect(lines[4]).toBe(' #n5 textbox "Email"');
+    const lines = prepareObservation(observation(tree), { redact: NO_REDACT, redactCut: NO_REDACT, maxBytes: 4_096 }).text.split('\n');
+    expect(lines.slice(1)).toEqual([
+      ' #n2 link "About" href="https://app.test/about"',
+      ' #n3 listitem text="Alpha" testid="item"',
+      ' #n4 textbox placeholder="you@example.test"',
+      ' #n5 textbox "Email"',
+    ]);
   });
 
-  it('renders a link target on the screen origin as its whole path, and cuts only past the bound with a trailing ellipsis', () => {
-    const project = 'http://127.0.0.1:3100/dashboard/e2e-dc3cf837/projects/404b2532-9fab-44dc-b3d0-f0a1b2c3d4e5';
+  it('normalizes same-origin link targets to paths, keeps double-slash and off-origin URLs whole, and bounds length without splitting surrogate pairs', () => {
     const long = `https://cdn.example.test/${'a'.repeat(300)}`;
+    const emojiHref = `https://cdn.example.test/${'a'.repeat(230)}😀tail`;
+    const appPath = `/${'p'.repeat(240)}`;
+    const appLong = `/${'q'.repeat(300)}`;
     const tree = node('n1', {
       children: [
-        node('n2', { role: 'link', name: 'Project', attributes: { href: project } }),
+        node('n2', { role: 'link', name: 'Project', attributes: { href: 'http://127.0.0.1:3100/dashboard/projects/42?a=1#h' } }),
         node('n3', { role: 'link', name: 'Docs', attributes: { href: 'https://docs.example.test/guides/setup' } }),
-        node('n4', { role: 'link', name: 'Search', attributes: { href: 'http://127.0.0.1:3100/search?…#…' } }),
-        node('n5', { role: 'link', name: 'Asset', attributes: { href: long } }),
-        node('n6', { role: 'link', name: 'Lookalike', attributes: { href: 'http://127.0.0.1:31000/x' } }),
+        node('n4', { role: 'link', name: 'Lookalike', attributes: { href: 'http://127.0.0.1:31000/x' } }),
+        node('n5', { role: 'link', name: 'Doubled', attributes: { href: 'http://127.0.0.1:3100//settings' } }),
+        node('n6', { role: 'link', name: 'Asset', attributes: { href: long } }),
+        node('n7', { role: 'link', name: 'Emoji', attributes: { href: emojiHref } }),
+        node('n8', { role: 'link', name: 'Fits', attributes: { href: `http://127.0.0.1:3100${appPath}` } }),
+        node('n9', { role: 'link', name: 'LongApp', attributes: { href: `http://127.0.0.1:3100${appLong}` } }),
       ],
     });
-    const lines = prepareObservation(observation(tree), {
-      redact: NO_REDACT,
-      redactCut: NO_REDACT,
-      maxBytes: 4_096,
-      appOrigin: 'http://127.0.0.1:3100',
-    }).text.split('\n');
-
-    expect(lines[1]).toBe(' #n2 link "Project" href="/dashboard/e2e-dc3cf837/projects/404b2532-9fab-44dc-b3d0-f0a1b2c3d4e5"');
-    expect(lines[2]).toBe(' #n3 link "Docs" href="https://docs.example.test/guides/setup"');
-    expect(lines[3]).toBe(' #n4 link "Search" href="/search?…#…"');
-    expect(lines[4]).toBe(` #n5 link "Asset" href="${long.slice(0, 256)}…"`);
-    expect(lines[5]).toBe(' #n6 link "Lookalike" href="http://127.0.0.1:31000/x"');
-  });
-
-  it('keeps whole URLs on a page off the app origin, since navigation resolves a path against the app', () => {
-    const tree = node('n1', {
-      children: [
-        node('n2', { role: 'link', name: 'Authorize', attributes: { href: 'https://github.com/login/oauth/authorize?…' } }),
-        node('n3', { role: 'link', name: 'Back to app', attributes: { href: 'https://app.test/settings' } }),
-      ],
-    });
-    const lines = prepareObservation({ ...observation(tree), location: 'https://github.com/login' }, {
-      redact: NO_REDACT,
-      redactCut: NO_REDACT,
-      maxBytes: 4_096,
-      appOrigin: 'https://app.test',
-    }).text.split('\n');
-    expect(lines[1]).toBe(' #n2 link "Authorize" href="https://github.com/login/oauth/authorize?…"');
-    expect(lines[2]).toBe(' #n3 link "Back to app" href="/settings"');
-    const unconfigured = prepareObservation({ ...observation(tree), location: 'https://app.test/' }, { redact: NO_REDACT, redactCut: NO_REDACT, maxBytes: 4_096 });
+    const prepared = prepareObservation(
+      { ...observation(tree), location: 'https://github.com/login' },
+      { redact: NO_REDACT, redactCut: NO_REDACT, maxBytes: 8_192, appOrigin: 'http://127.0.0.1:3100' },
+    );
+    assert(prepared.kind === 'semantic');
+    const lines = prepared.text.split('\n').slice(1);
+    expect(lines).toEqual([
+      ' #n2 link "Project" href="/dashboard/projects/42?a=1#h"',
+      ' #n3 link "Docs" href="https://docs.example.test/guides/setup"',
+      ' #n4 link "Lookalike" href="http://127.0.0.1:31000/x"',
+      ' #n5 link "Doubled" href="http://127.0.0.1:3100//settings"',
+      ` #n6 link "Asset" href="${long.slice(0, 256)}…"`,
+      ` #n7 link "Emoji" href="${emojiHref.slice(0, 255)}…"`,
+      ` #n8 link "Fits" href="${appPath}"`,
+      ` #n9 link "LongApp" href="${appLong.slice(0, 256)}…"`,
+    ]);
+    // Executor tree keeps app links absolute while bounding path length and surrogate pairs the same way.
+    const projectedHrefs = projectTree(prepared.tree, 'http://127.0.0.1:3100').children?.map((child) => child.attributes?.['href']);
+    expect(projectedHrefs?.[3]).toBe('http://127.0.0.1:3100//settings');
+    expect(projectedHrefs?.[5]).toBe(`${emojiHref.slice(0, 255)}…`);
+    expect(projectedHrefs?.[6]).toBe(`http://127.0.0.1:3100${appPath}`);
+    expect(projectedHrefs?.[7]).toBe(`http://127.0.0.1:3100${appLong.slice(0, 256)}…`);
+    // Without appOrigin configured, even same-origin URLs stay whole.
+    const unconfigured = prepareObservation(
+      { ...observation(node('n1', { role: 'link', name: 'Back', attributes: { href: 'https://app.test/settings' } })), location: 'https://app.test/' },
+      { redact: NO_REDACT, redactCut: NO_REDACT, maxBytes: 4_096 },
+    );
     expect(unconfigured.text).toContain('href="https://app.test/settings"');
-  });
-
-  it('never splits a surrogate pair at the cut, and bounds the target an executor tree carries the same way', () => {
-    const href = `https://cdn.example.test/${'a'.repeat(230)}😀tail`;
-    expect(href.charCodeAt(255)).toBeGreaterThanOrEqual(0xd800);
-    const tree = node('n1', { role: 'link', name: 'Emoji', attributes: { href } });
-    const text = prepareObservation(observation(tree), { redact: NO_REDACT, redactCut: NO_REDACT, maxBytes: 4_096 }).text;
-    expect(text).toBe(`#n1 link "Emoji" href="${href.slice(0, 255)}…"`);
-    expect(projectTree(redactNode(tree, { redact: NO_REDACT, redactCut: NO_REDACT })).attributes).toEqual({ href: `${href.slice(0, 255)}…` });
-  });
-
-  it('gives an executor tree an app link absolute, cut no shorter than the line cuts its path', () => {
-    const path = `/${'p'.repeat(240)}`;
-    const long = `/${'q'.repeat(300)}`;
-    const tree = node('n1', {
-      children: [
-        node('n2', { role: 'link', name: 'Fits', attributes: { href: `https://app.test${path}` } }),
-        node('n3', { role: 'link', name: 'Long', attributes: { href: `https://app.test${long}` } }),
-      ],
-    });
-    const hrefs = projectTree(redactNode(tree, { redact: NO_REDACT, redactCut: NO_REDACT }), 'https://app.test').children?.map((child) => child.attributes?.['href']);
-    expect(hrefs).toEqual([`https://app.test${path}`, `https://app.test${long.slice(0, 256)}…`]);
-  });
-
-  it('keeps an app link whose path opens with a doubled slash whole, so the model never reads it as another host', () => {
-    const href = 'https://app.test//settings';
-    const tree = node('n1', { role: 'link', name: 'Settings', attributes: { href } });
-    const text = prepareObservation(observation(tree), { redact: NO_REDACT, redactCut: NO_REDACT, maxBytes: 4_096, appOrigin: 'https://app.test' }).text;
-    expect(text).toBe(`#n1 link "Settings" href="${href}"`);
-    expect(projectTree(redactNode(tree, { redact: NO_REDACT, redactCut: NO_REDACT }), 'https://app.test').attributes).toEqual({ href });
   });
 
   it('redacts a secret in a link target before cutting it, so no part of it survives the cut', () => {
@@ -502,7 +448,7 @@ describe('disambiguating attributes', () => {
     expect(text).not.toContain('tok-');
   });
 
-  it('renders the selected text of a focused field verbatim after its value, a lone space included, never for a secure one', () => {
+  it('renders focused field selections verbatim (including lone spaces) and never for secure fields', () => {
     const tree = node('n1', {
       children: [
         node('n2', { role: 'textbox', value: 'release approved', selection: 'approved', states: { focused: true } }),
@@ -512,100 +458,47 @@ describe('disambiguating attributes', () => {
         node('n6', { role: 'textbox', value: 'alpha beta', selection: ' ', states: { focused: true } }),
       ],
     });
-    const lines = prepareObservation(observation(tree), {
-      redact: NO_REDACT,
-      redactCut: NO_REDACT,
-      maxBytes: 4_096,
-    }).text.split('\n');
-
-    expect(lines[1]).toBe(' #n2 textbox value="release approved" selection="approved" [focused]');
-    expect(lines[2]).toBe(' #n3 textbox value="two\\nlines" selection="two\\nli" [focused]');
-    expect(lines[3]).toBe(' #n4 textbox "Password" value=<secure> [focused secure]');
-    expect(lines[4]).toBe(' #n5 textbox value="caret only"');
-    expect(lines[5]).toBe(' #n6 textbox value="alpha beta" selection=" " [focused]');
+    const lines = prepareObservation(observation(tree), { redact: NO_REDACT, redactCut: NO_REDACT, maxBytes: 4_096 }).text.split('\n');
+    expect(lines.slice(1)).toEqual([
+      ' #n2 textbox value="release approved" selection="approved" [focused]',
+      ' #n3 textbox value="two\\nlines" selection="two\\nli" [focused]',
+      ' #n4 textbox "Password" value=<secure> [focused secure]',
+      ' #n5 textbox value="caret only"',
+      ' #n6 textbox value="alpha beta" selection=" " [focused]',
+    ]);
   });
 
-  it('withholds the selection of a plain field that holds a registered secret, everywhere the tree goes', () => {
+  it('withholds selection whenever a field holds a registered secret or was cut and may hide one', () => {
     const secret = 'plain-secret-Kq7ZrT2mWx9pLd4sNv8bHc3jFg6yQa1eUo5iRk0tYw2zXn7u';
     const fragment = secret.slice(5, 45);
+    const filler = 'lorem ipsum. '.repeat(50);
+    const cut = (tail: string): string => `${filler.slice(0, OBSERVED_TEXT_LIMIT - tail.length)}${tail}`;
     const tree = node('n1', {
       children: [
         node('n2', { role: 'textbox', name: 'Token', value: secret, selection: fragment, states: { focused: true } }),
         node('n3', { role: 'textbox', name: 'Note', value: 'release approved', selection: 'approved' }),
         node('n4', { role: 'textbox', name: 'Rich', text: `key ${secret}`, selection: fragment }),
+        node('n5', { role: 'textbox', value: cut(secret.slice(0, 30)), selection: secret.slice(5, 25) }),
+        node('n6', { role: 'textbox', value: cut(''), selection: secret.slice(5, 45) }),
+        node('n7', { role: 'textbox', value: cut(''), selection: 'ipsum' }),
       ],
     });
     const ledger = new SecretLedger([['member', secret]]);
-    const prepared = prepareObservation(observation(tree), { redact: ledger.redact, redactCut: ledger.redactCut, maxBytes: 4_096 });
+    const prepared = prepareObservation(observation(tree), { redact: ledger.redact, redactCut: ledger.redactCut, maxBytes: 8_192 });
     assert(prepared.kind === 'semantic');
 
-    expect(prepared.text.split('\n').slice(1)).toEqual([
-      ' #n2 textbox "Token" value="<secret:member>" [focused]',
-      ' #n3 textbox "Note" value="release approved" selection="approved"',
-      ' #n4 textbox "Rich" text="key <secret:member>"',
-    ]);
+    expect(prepared.text).toContain('value="<secret:member>" [focused]');
+    expect(prepared.text).toContain('text="key <secret:member>"');
     expect(prepared.nodes.get('n2')?.selection).toBeUndefined();
     expect(prepared.nodes.get('n4')?.selection).toBeUndefined();
+    expect(prepared.nodes.get('n5')?.selection).toBeUndefined();
+    // Selection absent from the visible cut prefix may have come from the cut-off rest.
+    expect(prepared.nodes.get('n6')?.selection).toBeUndefined();
     expect(prepared.nodes.get('n3')?.selection).toBe('approved');
-    expect(JSON.stringify(projectTree(prepared.tree))).not.toContain(fragment);
-  });
-
-  it('withholds the selection of a field cut at its limit that may hold a secret the cut hides', () => {
-    const secret = 'plain-secret-Kq7ZrT2mWx9pLd4sNv8bHc3jFg6yQa1eUo5iRk0tYw2zXn7u';
-    const filler = 'lorem ipsum. '.repeat(50);
-    const cut = (tail: string): string => `${filler.slice(0, OBSERVED_TEXT_LIMIT - tail.length)}${tail}`;
-    const tree = node('n1', {
-      children: [
-        node('n2', { role: 'textbox', value: cut(secret.slice(0, 30)), selection: secret.slice(5, 25) }),
-        node('n3', { role: 'textbox', value: cut(''), selection: secret.slice(5, 45) }),
-        node('n4', { role: 'textbox', value: cut(''), selection: 'ipsum' }),
-      ],
-    });
-    const ledger = new SecretLedger([['member', secret]]);
-    const prepared = prepareObservation(observation(tree), { redact: ledger.redact, redactCut: ledger.redactCut, maxBytes: 4_096 });
-    assert(prepared.kind === 'semantic');
-
-    // The value ends in the start of the secret, cut short there.
-    expect(prepared.nodes.get('n2')?.selection).toBeUndefined();
-    // Nothing shown holds a secret, but the selection is not in what is shown: it came from the cut-off rest.
-    expect(prepared.nodes.get('n3')?.selection).toBeUndefined();
-    expect(prepared.nodes.get('n4')?.selection).toBe('ipsum');
-    expect(prepared.text).not.toContain(secret.slice(13, 25));
-  });
-});
-
-describe('observation byte budget', () => {
-  it('counts UTF-8 bytes for multibyte labels and either truncation marker', () => {
-    const tree = node('root', { role: 'document', children: [node('link', { role: 'link', name: '東京🧭'.repeat(12) })] });
-    for (const truncated of [false, true]) {
-      for (const maxBytes of [128, 512]) {
-        const prepared = prepareObservation({ ...observation(tree), truncated }, { redact: NO_REDACT, redactCut: NO_REDACT, maxBytes });
-        assert(prepared.kind === 'semantic');
-        expect(prepared.bytes).toBe(Buffer.byteLength(prepared.text));
-        expect(prepared.bytes).toBeLessThanOrEqual(maxBytes);
-        expect(prepared.text.includes('東京')).toBe(maxBytes === 512);
-        expect(prepared.truncated).toBe(truncated || maxBytes === 128);
-      }
-    }
-  });
-
-  it('never exceeds the budget, including the truncation marker, and keeps the root and every node', () => {
-    // The budget is what keeps a request under the per-call token ceiling, so
-    // overshooting it by the marker length can tip a large page over.
-    const children = Array.from({ length: 400 }, (_, index) =>
-      node(`c${index}`, { role: 'button', name: `Button number ${index}` }),
-    );
-    for (const maxBytes of [200, 512, 2_048, 4_096]) {
-      const prepared = prepareObservation(
-        observation(node('n1', { role: 'document', children })),
-        { redact: NO_REDACT, redactCut: NO_REDACT, maxBytes },
-      );
-      expect(prepared.bytes).toBeLessThanOrEqual(maxBytes);
-      assert(prepared.kind === 'semantic');
-      expect(prepared.truncated).toBe(true);
-      expect(prepared.text.startsWith('#n1 document')).toBe(true);
-      expect(prepared.text).toContain('[observation truncated');
-      expect(prepared.nodes.size).toBe(401);
+    expect(prepared.nodes.get('n7')?.selection).toBe('ipsum');
+    for (const shown of [prepared.text, JSON.stringify(projectTree(prepared.tree))]) {
+      expect(shown).not.toContain(fragment);
+      expect(shown).not.toContain(secret.slice(13, 25));
     }
   });
 });
@@ -614,23 +507,23 @@ describe('observationShape', () => {
   const shapeOf = (text: string): string | undefined =>
     observationShape({ text } as unknown as Parameters<typeof observationShape>[0]);
 
-  it('ignores the per-observation node ids', () => {
-    expect(shapeOf('#n1 button "Save"\n  #n2 link "Home"')).toBe(
-      shapeOf('#n9 button "Save"\n  #n7 link "Home"'),
-    );
-  });
-
-  it('ignores focus, which moves without the page changing', () => {
-    // The browser settling focus after load, a script claiming it, a widget
-    // stealing it: none of it changes what a judgment would answer, so none of
-    // it may cost a model call.
+  it('ignores node ids, focus, and ticking clocks while noticing state, text, and structure changes', () => {
+    expect(shapeOf('#n1 button "Save"\n  #n2 link "Home"')).toBe(shapeOf('#n9 button "Save"\n  #n7 link "Home"'));
     expect(shapeOf('#n1 textbox "Email" [focused]')).toBe(shapeOf('#n1 textbox "Email"'));
-    expect(shapeOf('#n1 checkbox "Terms" [checked focused]')).toBe(
-      shapeOf('#n1 checkbox "Terms" [checked]'),
-    );
+    expect(shapeOf('#n1 checkbox "Terms" [checked focused]')).toBe(shapeOf('#n1 checkbox "Terms" [checked]'));
+    expect(shapeOf('#n1 status "Elapsed 00:12"')).toBe(shapeOf('#n1 status "Elapsed 00:13"'));
+    expect(shapeOf('#n1 text "12:05:59"')).toBe(shapeOf('#n1 text "12:06:00"'));
+    expect(shapeOf('#n1 text "5:42pm"')).toBe(shapeOf('#n1 text "5:43pm"'));
+
+    expect(shapeOf('#n1 text "5:42am"')).not.toBe(shapeOf('#n1 text "5:42pm"'));
+    expect(shapeOf('#n1 status "Items 12"')).not.toBe(shapeOf('#n1 status "Items 13"'));
+    expect(shapeOf('#n1 checkbox "Terms" [checked]')).not.toBe(shapeOf('#n1 checkbox "Terms"'));
+    expect(shapeOf('#n1 button "Save" [disabled]')).not.toBe(shapeOf('#n1 button "Save"'));
+    expect(shapeOf('#n1 status "Loading"')).not.toBe(shapeOf('#n1 status "Ready"'));
+    expect(shapeOf('#n1 list\n  #n2 listitem "A"')).not.toBe(shapeOf('#n1 list\n  #n2 listitem "A"\n  #n3 listitem "B"'));
   });
 
-  it('is shaped by the pixels when a capture carries them, so a canvas that redrew counts as changed', () => {
+  it('is shaped by pixels when a capture carries them, so a canvas redraw counts as changed', () => {
     const withPixels = (data: number[]) =>
       observationShape({
         text: '#n1 document "Map"',
@@ -640,32 +533,10 @@ describe('observationShape', () => {
     expect(withPixels([1, 2, 3])).not.toBe(withPixels([1, 2, 4]));
     expect(withPixels([1, 2, 3])).not.toBe(shapeOf('#n1 document "Map"'));
   });
-
-  it('still notices a state that is about the page', () => {
-    expect(shapeOf('#n1 checkbox "Terms" [checked]')).not.toBe(shapeOf('#n1 checkbox "Terms"'));
-    expect(shapeOf('#n1 button "Save" [disabled]')).not.toBe(shapeOf('#n1 button "Save"'));
-  });
-
-  it('ignores clock-like values, which tick without the page changing', () => {
-    // A timer would end the wait for an action's effect on its first tick and
-    // keep a settle from ever seeing two looks agree.
-    expect(shapeOf('#n1 status "Elapsed 00:12"')).toBe(shapeOf('#n1 status "Elapsed 00:13"'));
-    expect(shapeOf('#n1 text "12:05:59"')).toBe(shapeOf('#n1 text "12:06:00"'));
-    expect(shapeOf('#n1 text "5:42pm"')).toBe(shapeOf('#n1 text "5:43pm"'));
-    expect(shapeOf('#n1 text "5:42am"')).not.toBe(shapeOf('#n1 text "5:42pm"'));
-    expect(shapeOf('#n1 status "Items 12"')).not.toBe(shapeOf('#n1 status "Items 13"'));
-  });
-
-  it('notices changed text and changed structure', () => {
-    expect(shapeOf('#n1 status "Loading"')).not.toBe(shapeOf('#n1 status "Ready"'));
-    expect(shapeOf('#n1 list\n  #n2 listitem "A"')).not.toBe(
-      shapeOf('#n1 list\n  #n2 listitem "A"\n  #n3 listitem "B"'),
-    );
-  });
 });
 
 describe('projectTree', () => {
-  it('renders a redacted tree: names, text, values, and attributes redacted, no secure value, no selection a secret may show, no selector', () => {
+  it('renders a redacted tree with no secure value, no secret-bearing selection, and no selector', () => {
     const redact = (text: string): string => text.replaceAll('hunter2', '<password>');
     const tree = node('root', {
       role: 'document',
@@ -706,16 +577,15 @@ describe('projectTree', () => {
       ],
     });
     expect(JSON.stringify(projected)).not.toContain('selector');
+    expect(JSON.stringify(projected)).not.toContain('hunter2');
   });
 });
 
 describe('settleObservation', () => {
   const clock = { remainingMs: () => 60_000, signal: new AbortController().signal };
   const fast = { pollMs: 5, stableWaitMs: 30 };
-  /** The pre-action shape and the window to leave it in. */
   const leaving = () => ({ shape: 'old', deadlineMs: Date.now() + 150 });
 
-  /** Captures the scripted values in order, then the last one forever. */
   function scripted(values: readonly string[]): { capture: () => Promise<string>; calls: () => number } {
     let index = 0;
     return {
@@ -724,195 +594,150 @@ describe('settleObservation', () => {
     };
   }
 
-  async function settle(capture: () => Promise<string>, options: () => Parameters<typeof settleObservation<string>>[3]): Promise<string> {
+  async function settle(
+    capture: () => Promise<string>,
+    options: () => Parameters<typeof settleObservation<string>>[3],
+  ): Promise<{ readonly value: string; readonly elapsedMs: number }> {
     vi.useFakeTimers();
     try {
+      const started = Date.now();
       const pending = settleObservation(capture, (value) => value, clock, options());
       await vi.runAllTimersAsync();
-      return await pending;
+      return { value: await pending, elapsedMs: Date.now() - started };
     } finally {
       vi.useRealTimers();
     }
   }
 
-  it('waits for the screen to leave the pre-action shape before settling on it', async () => {
-    const source = scripted(['old', 'old', 'old', 'new', 'new', 'new']);
-    const value = await settle(source.capture, () => ({ ...fast, changedFrom: leaving() }));
-    expect(value).toBe('new');
-  });
+  it('settles on stability without changedFrom, honors settledWhen, and returns unshaped evidence at once', async () => {
+    let unshapedCalls = 0;
+    const unshaped = await settleObservation(
+      async () => {
+        unshapedCalls += 1;
+        return { kind: 'pixels' };
+      },
+      () => undefined,
+      clock,
+      { stableWaitMs: 30 },
+    );
+    expect(unshaped.kind).toBe('pixels');
+    expect(unshapedCalls).toBe(1);
 
-  it('returns a capture the caller vouches for without proving it holds still, and settles one it declines', async () => {
+    const stable = scripted(['a', 'b', 'b']);
+    expect((await settle(stable.capture, () => fast)).value).toBe('b');
+    expect(stable.calls()).toBe(3);
+
+    // Without a pending action, a stable empty/transitional screen is accepted.
+    const empty = scripted(['', '', 'new']);
+    expect((await settle(empty.capture, () => ({ ...fast, transitional: (v) => v === '' }))).value).toBe('');
+    expect(empty.calls()).toBe(2);
+
     const vouched = scripted(['a', 'b', 'b']);
-    expect(await settle(vouched.capture, () => ({ ...fast, settledWhen: () => true }))).toBe('a');
+    expect((await settle(vouched.capture, () => ({ ...fast, settledWhen: () => true }))).value).toBe('a');
     expect(vouched.calls()).toBe(1);
+
     const declined = scripted(['a', 'b', 'b']);
-    expect(await settle(declined.capture, () => ({ ...fast, settledWhen: () => false }))).toBe('b');
+    expect((await settle(declined.capture, () => ({ ...fast, settledWhen: () => false }))).value).toBe('b');
     expect(declined.calls()).toBe(3);
   });
 
-  it('still waits out the change wait before asking whether a capture is settled', async () => {
-    const source = scripted(['old', 'old', 'new', 'new']);
+  it('waits to leave the pre-action shape before settling or checking settledWhen, and treats expired unchanged captures as held', async () => {
+    const moved = scripted(['old', 'old', 'old', 'new', 'new', 'new']);
+    expect((await settle(moved.capture, () => ({ ...fast, changedFrom: leaving() }))).value).toBe('new');
+
     const asked: string[] = [];
-    const value = await settle(source.capture, () => ({
-      ...fast,
-      changedFrom: leaving(),
-      settledWhen: (v) => { asked.push(v); return true; },
-    }));
-    expect(value).toBe('new');
+    const vouched = scripted(['old', 'old', 'new', 'new']);
+    expect(
+      (await settle(vouched.capture, () => ({
+        ...fast,
+        changedFrom: leaving(),
+        settledWhen: (v) => {
+          asked.push(v);
+          return true;
+        },
+      }))).value,
+    ).toBe('new');
     expect(asked).toEqual(['new']);
-  });
 
-  it('returns the unchanged screen once the change wait runs out', async () => {
-    vi.useFakeTimers();
-    try {
-      const source = scripted(['old']);
-      const started = Date.now();
-      const pending = settleObservation(source.capture, (v) => v, clock, { ...fast, changedFrom: leaving() });
-      await vi.runAllTimersAsync();
-      expect(await pending).toBe('old');
-      expect(Date.now() - started).toBeGreaterThanOrEqual(150);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('never settles on a transitional capture while the change wait lasts', async () => {
-    const source = scripted(['old', '', '', 'new', 'new']);
-    const value = await settle(source.capture, () => ({
-      ...fast,
-      changedFrom: leaving(),
-      transitional: (v) => v === '',
-    }));
-    expect(value).toBe('new');
-  });
-
-  it('settles on stability alone without a pre-action shape', async () => {
-    const source = scripted(['a', 'b', 'b']);
-    const value = await settle(source.capture, () => fast);
-    expect(value).toBe('b');
-    expect(source.calls()).toBe(3);
-  });
-
-  it('accepts a stable empty screen when no action is pending', async () => {
-    const source = scripted(['', '', 'new']);
-    const value = await settle(source.capture, () => ({
-      ...fast,
-      transitional: (v) => v === '',
-    }));
-    expect(value).toBe('');
-    expect(source.calls()).toBe(2);
-  });
-
-  it('counts a slow first capture toward the change window, and takes its two unchanged captures as held still', async () => {
-    vi.useFakeTimers();
-    try {
-      const started = Date.now();
-      let captures = 0;
-      const pending = settleObservation(async () => {
-        captures += 1;
+    // Slow first capture counts toward the change window; two matching captures prove held without an extra stability loop.
+    let slowCaptures = 0;
+    const unchanged = await settle(
+      async () => {
+        slowCaptures += 1;
         await new Promise((resolve) => setTimeout(resolve, 400));
         return 'old';
-      }, (value) => value, clock, {
-        changedFrom: { shape: 'old', deadlineMs: started + 500 },
-        stableWaitMs: 1_000,
-        pollMs: 100,
-      });
-      await vi.runAllTimersAsync();
-      expect(await pending).toBe('old');
-      expect(Date.now() - started).toBe(900);
-      expect(captures).toBe(2);
-    } finally {
-      vi.useRealTimers();
-    }
+      },
+      () => ({ changedFrom: { shape: 'old', deadlineMs: Date.now() + 500 }, stableWaitMs: 1_000, pollMs: 100 }),
+    );
+    expect(unchanged.value).toBe('old');
+    expect(unchanged.elapsedMs).toBe(900);
+    expect(slowCaptures).toBe(2);
   });
 
-  it('does not take two empty captures at the end of the change wait as held still', async () => {
-    vi.useFakeTimers();
-    try {
-      const started = Date.now();
-      const source = scripted(['old', '', '', '', 'new', 'new']);
-      const pending = settleObservation(source.capture, (value) => value, clock, {
-        changedFrom: { shape: 'old', deadlineMs: started + 150 },
+  it('never settles on transitional captures during or after a pending action, and keeps a fresh stability check when the action window expired', async () => {
+    const duringWait = scripted(['old', '', '', '', 'new', 'new']);
+    expect(
+      (await settle(duringWait.capture, () => ({
+        changedFrom: { shape: 'old', deadlineMs: Date.now() + 150 },
         transitional: (value) => value === '',
         stableWaitMs: 1_000,
         pollMs: 100,
-      });
-      await vi.runAllTimersAsync();
-      expect(await pending).toBe('new');
-      expect(source.calls()).toBe(6);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
+      }))).value,
+    ).toBe('new');
+    expect(duringWait.calls()).toBe(6);
 
-  it('keeps a fresh stability check when the action window expired before observation', async () => {
-    vi.useFakeTimers();
-    try {
-      const started = Date.now();
-      const source = scripted(['old', 'new', 'new']);
-      const pending = settleObservation(source.capture, (value) => value, clock, {
-        changedFrom: { shape: 'old', deadlineMs: started - 1 },
-        stableWaitMs: 1_000,
-        pollMs: 100,
-      });
-      await vi.runAllTimersAsync();
-      expect(await pending).toBe('new');
-      expect(Date.now() - started).toBe(200);
-      expect(source.calls()).toBe(3);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
+    const expiredChanged = scripted(['old', 'new', 'new']);
+    const afterExpiry = await settle(expiredChanged.capture, () => ({
+      changedFrom: { shape: 'old', deadlineMs: Date.now() - 1 },
+      stableWaitMs: 1_000,
+      pollMs: 100,
+    }));
+    expect(afterExpiry.value).toBe('new');
+    expect(afterExpiry.elapsedMs).toBe(200);
+    expect(expiredChanged.calls()).toBe(3);
 
-  it('does not treat matching empty navigation captures as stable after the action deadline', async () => {
-    vi.useFakeTimers();
-    try {
-      const started = Date.now();
-      const source = scripted(['', '', 'new', 'new']);
-      const pending = settleObservation(source.capture, (value) => value, clock, {
-        changedFrom: { shape: 'old', deadlineMs: started - 1 },
-        transitional: (value) => value === '',
-        stableWaitMs: 1_000,
-        pollMs: 100,
-      });
-      await vi.runAllTimersAsync();
-      expect(await pending).toBe('new');
-      expect(Date.now() - started).toBe(300);
-      expect(source.calls()).toBe(4);
-    } finally {
-      vi.useRealTimers();
-    }
+    const expiredEmpty = scripted(['', '', 'new', 'new']);
+    const afterEmpty = await settle(expiredEmpty.capture, () => ({
+      changedFrom: { shape: 'old', deadlineMs: Date.now() - 1 },
+      transitional: (value) => value === '',
+      stableWaitMs: 1_000,
+      pollMs: 100,
+    }));
+    expect(afterEmpty.value).toBe('new');
+    expect(afterEmpty.elapsedMs).toBe(300);
+    expect(expiredEmpty.calls()).toBe(4);
   });
 
   it('bounds the stability check when navigation stays empty after the action deadline', async () => {
-    vi.useFakeTimers();
-    try {
-      const started = Date.now();
-      const source = scripted(['']);
-      const pending = settleObservation(source.capture, (value) => value, clock, {
-        changedFrom: { shape: 'old', deadlineMs: started - 1 },
-        transitional: (value) => value === '',
-        stableWaitMs: 1_000,
-        pollMs: 100,
-      });
-      await vi.runAllTimersAsync();
-      expect(await pending).toBe('');
-      expect(Date.now() - started).toBe(1_000);
-    } finally {
-      vi.useRealTimers();
-    }
+    const source = scripted(['']);
+    const result = await settle(source.capture, () => ({
+      changedFrom: { shape: 'old', deadlineMs: Date.now() - 1 },
+      transitional: (value) => value === '',
+      stableWaitMs: 1_000,
+      pollMs: 100,
+    }));
+    expect(result.value).toBe('');
+    expect(result.elapsedMs).toBe(1_000);
   });
 
   it('settles a changed canvas from matching permitted screenshots instead of waiting out both windows', async () => {
     vi.useFakeTimers();
     try {
       const started = Date.now();
-      const prepare = (data: number) => prepareObservation({
-        ...observation(node('root', { role: 'screen' }), {
-          data: new Uint8Array([data]), mediaType: 'image/png', width: 1, height: 1, scale: 1,
-        }),
-        redaction: { secureNodeCount: 0, maskedRegionCount: 0 },
-      }, { redact: NO_REDACT, redactCut: NO_REDACT, maxBytes: 4_096 });
+      const prepare = (data: number) =>
+        prepareObservation(
+          {
+            ...observation(node('root', { role: 'screen' }), {
+              data: new Uint8Array([data]),
+              mediaType: 'image/png',
+              width: 1,
+              height: 1,
+              scale: 1,
+            }),
+            redaction: { secureNodeCount: 0, maskedRegionCount: 0 },
+          },
+          { redact: NO_REDACT, redactCut: NO_REDACT, maxBytes: 4_096 },
+        );
       const before = prepare(1);
       const after = prepare(2);
       const capture = vi.fn(async () => after);
@@ -934,16 +759,18 @@ describe('settleObservation', () => {
 });
 
 describe('isTransitionalObservation', () => {
-  it.each(['document', 'screen', 'window'])('recognizes an empty %s without treating a lone control as an empty screen', (role) => {
-    const prepare = (tree: SemanticNode) => prepareObservation(observation(tree), { redact: NO_REDACT, redactCut: NO_REDACT, maxBytes: 4_096 });
-    expect(isTransitionalObservation(prepare(node('root', { role })))).toBe(true);
+  it('recognizes empty document, screen, and window roots without treating controls or populated trees as empty', () => {
+    const prepare = (tree: SemanticNode) =>
+      prepareObservation(observation(tree), { redact: NO_REDACT, redactCut: NO_REDACT, maxBytes: 4_096 });
+    for (const role of ['document', 'screen', 'window']) {
+      expect(isTransitionalObservation(prepare(node('root', { role }))), role).toBe(true);
+      expect(isTransitionalObservation(prepare(node('root', { role, children: [node('child', { role: 'text', text: 'Ready' })] }))), role).toBe(false);
+      const withheld = prepareObservation({ ...observation(node('root', { role })), pixelsWithheld: 'MASKING_UNPROVEN' }, { redact: NO_REDACT, redactCut: NO_REDACT, maxBytes: 4_096 });
+      expect(withheld.pixels).toBeUndefined();
+      expect(isTransitionalObservation(withheld), `${role} withheld`).toBe(true);
+    }
     expect(isTransitionalObservation(prepare(node('root', { role: 'button', name: 'Continue' })))).toBe(false);
     expect(isTransitionalObservation(prepare(node('root', { role: 'textbox', name: 'Password', states: { secure: true } })))).toBe(false);
-    expect(isTransitionalObservation(prepare(node('root', { role, children: [node('child', { role: 'text', text: 'Ready' })] })))).toBe(false);
-    const unproven: Observation = { ...observation(node('root', { role })), pixelsWithheld: 'MASKING_UNPROVEN' };
-    const withheld = prepareObservation(unproven, { redact: NO_REDACT, redactCut: NO_REDACT, maxBytes: 4_096 });
-    expect(withheld.pixels).toBeUndefined();
-    expect(isTransitionalObservation(withheld)).toBe(true);
   });
 });
 

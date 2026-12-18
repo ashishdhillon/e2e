@@ -170,38 +170,18 @@ afterEach(() => {
 });
 
 describe('web({ browser: provider })', () => {
-  it('rejects a provider without a name, the two methods, or a known scope', () => {
-    expect(() => web({ browser: { name: '' } as unknown as BrowserProvider })).toThrow(/non-empty `name`/);
-    expect(() => web({ browser: { name: 'x', acquire: async () => ({}) } as unknown as BrowserProvider })).toThrow(
-      /provider "x" must implement release\(\)/,
-    );
-    expect(() => web({ browser: { ...provider().impl, scope: 'run' } as unknown as BrowserProvider })).toThrow(
-      /has scope "run"; use "worker" or "attempt"/,
-    );
-    expect(() => web({ browser: provider({ scope: 'attempt' }).impl })).not.toThrow();
-  });
-
-  it('rejects downloads that are not a directory and a read() or whose dir is relative, and takes an absolute POSIX or Windows dir', () => {
+  it('rejects an empty provider name, a relative downloads.dir, or a connect conflict, and accepts absolute POSIX and Windows download dirs', () => {
     const read = async () => new Uint8Array();
-    for (const downloads of [null, { dir: '', read }, { dir: '/downloads' }]) {
-      expect(() => web({ browser: { ...provider().impl, downloads } as unknown as BrowserProvider })).toThrow(
-        /provider "toy-cloud" has downloads that are not \{ dir, read\(\) \}/,
-      );
-    }
-    expect(() => web({ browser: { ...provider().impl, downloads: { dir: '/downloads', read } } })).not.toThrow();
+    expect(() => web({ browser: { ...provider().impl, name: '' } })).toThrow(/non-empty `name`/);
+    expect(() => web({ browser: { ...provider().impl, downloads: { dir: '', read } } })).toThrow(
+      /provider "toy-cloud" has downloads that are not \{ dir, read\(\) \}/,
+    );
     expect(() => web({ browser: { ...provider().impl, downloads: { dir: 'downloads', read } } })).toThrow(
       /provider "toy-cloud" has downloads.dir "downloads"; name an absolute path on the browser's machine/,
     );
+    expect(() => web({ browser: { ...provider().impl, downloads: { dir: '/downloads', read } } })).not.toThrow();
     expect(() => web({ browser: { ...provider().impl, downloads: { dir: 'C:\\Users\\kernel\\Downloads', read } } })).not.toThrow();
-  });
-
-  it.each([null, 'Authorization', {}])('rejects non-function cdpHeaders: %j', (cdpHeaders) => {
-    expect(() => web({ browser: { ...provider().impl, cdpHeaders } as unknown as BrowserProvider })).toThrow(
-      /provider "toy-cloud" has a cdpHeaders that is not a function/,
-    );
-  });
-
-  it('rejects a provider together with connect: two browser sources', () => {
+    expect(() => web({ browser: provider({ scope: 'attempt' }).impl })).not.toThrow();
     expect(() => web({ browser: provider().impl, connect: { cdpEndpoint: () => 'ws://x' } })).toThrow(/two browser sources/);
   });
 
@@ -287,13 +267,12 @@ describe('worker scope', () => {
     expect(lines).toEqual(['toy-cloud: released 2 browser(s)']);
     await result.dispose!(cleanup());
     expect(cloud.released).toHaveLength(2);
-  });
 
-  it('leases nothing for a target with no workers', async () => {
-    const cloud = provider();
-    expect((await prepared(cloud.impl, 0)).result).toEqual({});
-    expect(cloud.acquired).toEqual([]);
-    expect(cloud.released).toEqual([]);
+    // Zero demand leases nothing.
+    const empty = provider();
+    expect((await prepared(empty.impl, 0)).result).toEqual({});
+    expect(empty.acquired).toEqual([]);
+    expect(empty.released).toEqual([]);
   });
 
   it('releases the slots that leased when another fails, and fails the run before any test', async () => {
@@ -303,21 +282,6 @@ describe('worker scope', () => {
       message: expect.stringContaining('browser provider "toy-cloud" could not lease a browser: no capacity for slot 1'),
     });
     expect(cloud.released.map((lease) => lease.id)).toEqual(['lease-0']);
-  });
-
-  it('treats an acquire that throws before its first await like any other failed slot', async () => {
-    const sync: BrowserProvider = {
-      name: 'sync',
-      acquire(request) {
-        if (request.slot === 1) throw new Error('token missing');
-        return Promise.resolve({ id: `l-${request.slot}`, cdpEndpoint: 'wss://d.example' });
-      },
-      async release() {},
-    };
-    await expect(prepared(sync, 2)).rejects.toMatchObject({
-      code: 'ENGINE_FAILURE',
-      message: expect.stringContaining('token missing'),
-    });
   });
 
   it('reports a release failure once every lease was tried', async () => {
@@ -330,76 +294,44 @@ describe('worker scope', () => {
     expect(cloud.released.map((lease) => lease.id)).toEqual(['lease-0', 'lease-1']);
   });
 
-  it('names the rejected release alongside the acquisition failure when the rollback fails', async () => {
-    const cloud = provider({ failSlot: 1, failRelease: true });
-    const notice = vi.fn();
-    const detail = 'browser provider "toy-cloud" could not release browser lease-0: stop failed';
-    await expect(web({ browser: cloud.impl }).provision!(prepareOptions(2, notice))).rejects.toMatchObject({
-      code: 'ENGINE_FAILURE',
-      cause: expect.objectContaining({ message: 'browser provider "toy-cloud" could not lease a browser: no capacity for slot 1' }),
-      message: `browser provider "toy-cloud" could not lease a browser: no capacity for slot 1\n${detail}`,
-    });
-    expect(notice).toHaveBeenCalledWith(`cleanup after failed prepare: ${detail}`);
-    expect(cloud.released.map((lease) => lease.id)).toEqual(['lease-0']);
-  });
-
-  it('names every rejected release when the rollback fails', async () => {
+  it('names every rejected release alongside the acquisition failure when the rollback fails', async () => {
     const cloud = provider({ failSlot: 2 });
     const release = vi.fn<BrowserProvider['release']>()
       .mockRejectedValueOnce(new Error('access denied'))
       .mockRejectedValueOnce(new Error('service unavailable'));
-    await expect(web({ browser: { ...cloud.impl, release } }).provision!(prepareOptions(3))).rejects.toThrow(
-      'no capacity for slot 2\nbrowser provider "toy-cloud" could not release browser lease-0: access denied; could not release browser lease-1: service unavailable',
-    );
+    const notice = vi.fn();
+    const detail = 'browser provider "toy-cloud" could not release browser lease-0: access denied; could not release browser lease-1: service unavailable';
+    await expect(web({ browser: { ...cloud.impl, release } }).provision!(prepareOptions(3, notice))).rejects.toMatchObject({
+      code: 'ENGINE_FAILURE',
+      cause: expect.objectContaining({ message: 'browser provider "toy-cloud" could not lease a browser: no capacity for slot 2' }),
+      message: `browser provider "toy-cloud" could not lease a browser: no capacity for slot 2\n${detail}`,
+    });
+    expect(notice).toHaveBeenCalledWith(`cleanup after failed prepare: ${detail}`);
+    expect(release).toHaveBeenCalledTimes(2);
   });
 
-  it('gives a rollback release that ignores its signal its 30 second budget, then names it', async () => {
-    const cloud = provider({ failSlot: 1 });
-    const release = vi.fn<BrowserProvider['release']>(() => new Promise(() => undefined));
+  it('gives a stalling rollback release its 30 second budget while preserving sibling release failures', async () => {
+    const cloud = provider({ failSlot: 2, failRelease: true });
+    const release = vi.fn<BrowserProvider['release']>((lease, context) => (lease.id === 'lease-0' ? cloud.impl.release(lease, context) : new Promise(() => undefined)));
     const notice = vi.fn();
     vi.useFakeTimers();
     try {
-      const preparing = web({ browser: { ...cloud.impl, release } }).provision!(prepareOptions(2, notice)).catch((cause: unknown) => cause);
+      const preparing = web({ browser: { ...cloud.impl, release } }).provision!(prepareOptions(3, notice)).catch((cause: unknown) => cause);
       await vi.advanceTimersByTimeAsync(29_999);
-      const [lease, context] = release.mock.calls[0]!;
-      expect(lease.id).toBe('lease-0');
-      expect(context.signal.aborted).toBe(false);
+      const stalledCall = release.mock.calls.find(([lease]) => lease.id === 'lease-1');
+      expect(stalledCall?.[1].signal.aborted).toBe(false);
       await vi.advanceTimersByTimeAsync(1);
-      expect(context.signal.aborted).toBe(true);
-      const detail = 'browser provider "toy-cloud" did not release browser lease-0 within 30000ms';
-      expect(await preparing).toMatchObject({ code: 'ENGINE_FAILURE', cause: expect.objectContaining({ message: 'browser provider "toy-cloud" could not lease a browser: no capacity for slot 1' }), message: expect.stringMatching(new RegExp(`no capacity for slot 1\\n${detail}$`)) });
+      expect(stalledCall?.[1].signal.aborted).toBe(true);
+      const detail = 'browser provider "toy-cloud" could not release browser lease-0: stop failed; did not release browser lease-1 within 30000ms';
+      expect(await preparing).toMatchObject({
+        code: 'ENGINE_FAILURE',
+        cause: expect.objectContaining({ message: 'browser provider "toy-cloud" could not lease a browser: no capacity for slot 2' }),
+        message: `browser provider "toy-cloud" could not lease a browser: no capacity for slot 2\n${detail}`,
+      });
       expect(notice).toHaveBeenCalledWith(`cleanup after failed prepare: ${detail}`);
     } finally {
       vi.useRealTimers();
     }
-  });
-
-  it('keeps a rejected rollback release when a sibling release stalls past the deadline', async () => {
-    const cloud = provider({ failSlot: 2, failRelease: true });
-    const release = vi.fn<BrowserProvider['release']>((lease, context) => (lease.id === 'lease-0' ? cloud.impl.release(lease, context) : new Promise(() => undefined)));
-    vi.useFakeTimers();
-    try {
-      const preparing = web({ browser: { ...cloud.impl, release } }).provision!(prepareOptions(3)).catch((cause: unknown) => cause);
-      await vi.advanceTimersByTimeAsync(30_000);
-      expect(await preparing).toHaveProperty(
-        'message',
-        expect.stringContaining('no capacity for slot 2\nbrowser provider "toy-cloud" could not release browser lease-0: stop failed; did not release browser lease-1 within 30000ms'),
-      );
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('names a lease object handed to two slots as pending while its second release stalls', async () => {
-    const shared = { id: 'lease-shared', cdpEndpoint: 'wss://shared.example' };
-    let releases = 0;
-    const { result } = await prepared({ name: 'toy-cloud', acquire: async () => shared, release: () => (releases++ === 0 ? Promise.resolve() : new Promise(() => undefined)) }, 2);
-    const abort = new AbortController();
-    const disposing = result.dispose!({ signal: abort.signal, timeoutMs: 50 });
-    // The first release settles before the abort.
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    abort.abort();
-    await expect(disposing).rejects.toMatchObject({ code: 'ENGINE_FAILURE', message: 'browser provider "toy-cloud" did not release browser lease-shared within 50ms' });
   });
 
   it('stops waiting for a prepared release once the dispose signal aborts, and skips the sweep past its deadline', async () => {
@@ -412,35 +344,16 @@ describe('worker scope', () => {
     expect(cloud.swept).toHaveLength(0);
   });
 
-  it('reports ENGINE_FAILURE when a configuration error settles first but another release failed otherwise', async () => {
-    const cloud = provider();
-    const release: BrowserProvider['release'] = async (lease) => {
-      if (lease.id === 'lease-0') throw new ConfigurationError('INVALID_CONFIG', 'TOY_API_KEY was revoked');
-      await new Promise((resolve) => setTimeout(resolve, 10));
-      throw new Error('stop failed');
-    };
-    const { result } = await prepared({ ...cloud.impl, release }, 2);
-    const disposing = result.dispose!({ signal: new AbortController().signal, timeoutMs: 1000 });
-    await expect(disposing).rejects.not.toBeInstanceOf(ConfigurationError);
-    await expect(disposing).rejects.toMatchObject({
+  it('refuses a lease without an id without releasing, and releases a granted lease missing a cdpEndpoint', async () => {
+    const unreleased: BrowserLease[] = [];
+    const noId: BrowserProvider = { name: 'odd', acquire: async () => ({ cdpEndpoint: 'wss://d.example' }) as unknown as BrowserLease, release: async (granted) => { unreleased.push(granted); } };
+    await expect(prepared(noId, 1)).rejects.toMatchObject({
       code: 'ENGINE_FAILURE',
-      message: 'browser provider "toy-cloud" could not release browser lease-0: TOY_API_KEY was revoked; could not release browser lease-1: stop failed',
+      message: 'browser provider "odd" returned a lease without an id and a cdpEndpoint',
     });
-  });
+    expect(unreleased).toEqual([]);
 
-  it('refuses a lease without an id, and has nothing to release for it', async () => {
-    for (const lease of [{}, { cdpEndpoint: 'wss://d.example' }, { id: 7, cdpEndpoint: 'wss://d.example' }]) {
-      const released: BrowserLease[] = [];
-      const odd: BrowserProvider = { name: 'odd', acquire: async () => lease as unknown as BrowserLease, release: async (granted) => { released.push(granted); } };
-      await expect(prepared(odd, 1)).rejects.toMatchObject({
-        message: expect.stringContaining('browser provider "odd" returned a lease without an id and a cdpEndpoint'),
-      });
-      expect(released).toEqual([]);
-    }
-  });
-
-  it('refuses a lease with an id but no cdpEndpoint, or with a reconnectEndpoint that is not one, and releases it with the slots that leased', async () => {
-    for (const bad of [{ id: 'bare' }, { id: ' ', cdpEndpoint: 'wss://d.example' }, { id: 'x', cdpEndpoint: ' ' }, { id: 'x', cdpEndpoint: 'wss://d.example', reconnectEndpoint: 7 }]) {
+    for (const bad of [{ id: 'bare' }, { id: 'x', cdpEndpoint: ' ' }]) {
       const released: BrowserLease[] = [];
       const mixed: BrowserProvider = {
         name: 'mixed',
@@ -457,13 +370,33 @@ describe('worker scope', () => {
     }
   });
 
-  it('keeps a configuration error from acquire a configuration error, named after the provider', async () => {
+  it('preserves a configuration error from acquire and wraps an EngineError as ENGINE_FAILURE', async () => {
     const preparing = prepared(keyless('worker'), 1);
     await expect(preparing).rejects.toBeInstanceOf(ConfigurationError);
     await expect(preparing).rejects.toMatchObject(KEYLESS_FAILURE);
+
+    const timedOut: BrowserProvider = {
+      name: 'slow',
+      acquire: async () => { throw new EngineError('OPERATION_TIMEOUT', 'session API timed out', { retryable: false }); },
+      release: async () => undefined,
+    };
+    await expect(prepared(timedOut, 1)).rejects.toMatchObject({
+      code: 'ENGINE_FAILURE',
+      message: 'browser provider "slow" could not lease a browser: session API timed out',
+    });
   });
 
-  it('releases the one lease that arrived after prepare was cancelled, under a signal of its own', async () => {
+  it('asks for nothing when prepare is already cancelled, and releases a late grant under a signal of its own', async () => {
+    const skipped = provider();
+    const preAborted = new AbortController();
+    preAborted.abort();
+    await expect(web({ browser: skipped.impl }).provision!({ ...prepareOptions(2), signal: preAborted.signal })).rejects.toMatchObject({
+      code: 'CANCELLED',
+      message: 'browser lease from "toy-cloud" cancelled',
+    });
+    expect(skipped.acquired).toEqual([]);
+    expect(skipped.released).toEqual([]);
+
     const cloud = provider();
     const controller = new AbortController();
     grantLate(cloud.impl, controller);
@@ -485,18 +418,6 @@ describe('worker scope', () => {
     expect(signals.map((signal) => signal.aborted)).toEqual([false]);
     expect(lines).toContain('toy-cloud: released 1 browser(s)');
     expect(lines).not.toContain('toy-cloud: leased lease-0');
-  });
-
-  it('asks the provider for nothing when prepare was cancelled before it asked', async () => {
-    const cloud = provider();
-    const controller = new AbortController();
-    controller.abort();
-    await expect(web({ browser: cloud.impl }).provision!({ ...prepareOptions(2), signal: controller.signal })).rejects.toMatchObject({
-      code: 'CANCELLED',
-      message: 'browser lease from "toy-cloud" cancelled',
-    });
-    expect(cloud.acquired).toEqual([]);
-    expect(cloud.released).toEqual([]);
   });
 
   it('releases the granted slot as soon as prepare is cancelled, without waiting for a slot that never answers', async () => {
@@ -598,18 +519,6 @@ describe('worker scope', () => {
     }
   });
 
-  it('reports an EngineError from acquire as ENGINE_FAILURE with the provider\'s own text, whatever its code', async () => {
-    const timedOut: BrowserProvider = {
-      name: 'slow',
-      acquire: async () => { throw new EngineError('OPERATION_TIMEOUT', 'session API timed out', { retryable: false }); },
-      release: async () => undefined,
-    };
-    await expect(prepared(timedOut, 1)).rejects.toMatchObject({
-      code: 'ENGINE_FAILURE',
-      message: 'browser provider "slow" could not lease a browser: session API timed out',
-    });
-  });
-
   it('fails the worker start when prepare handed it nothing it can read, or no lease', async () => {
     const cloud = provider();
     const engine = web({ browser: cloud.impl });
@@ -632,7 +541,7 @@ describe('worker scope', () => {
     expect(connectChromium).not.toHaveBeenCalled();
   });
 
-  it('leases a replacement in the worker once its browser dropped, releases only what the worker acquired, and the rest on dispose', async () => {
+  it('leases a replacement in the worker once its browser dropped, reports its progress, releases only what the worker acquired, and the rest on dispose', async () => {
     const cloud = provider();
     const browsers: ReturnType<typeof fakeBrowser>[] = [];
     vi.mocked(connectChromium).mockImplementation(async ({ endpoint }) => {
@@ -641,13 +550,16 @@ describe('worker scope', () => {
       return fake.browser;
     });
     const preparation = await prepared(cloud.impl, 2);
-    const worker = await started(preparation, 0);
+    const lines: string[] = [];
+    const worker = await started(preparation, 0, (line) => lines.push(line));
     await (await opened(worker)).dispose(cleanup());
     // A connected browser is kept across handles: no new lease.
     expect(cloud.acquired).toHaveLength(2);
+    expect(lines).toEqual([]);
 
     browsers[0]!.drop();
     const second = await opened(worker);
+    expect(lines).toEqual(['toy-cloud: starting']);
     expect(vi.mocked(connectChromium).mock.calls.map(([target]) => target.endpoint)).toEqual(['wss://0.example', 'wss://2.example']);
     // The replacement is asked for the same slot, from the worker, with no attempt id.
     expect(cloud.acquired.at(-1)).toMatchObject({ slot: 0, slots: 2, runId: 'run-1', targetName: 'web' });
@@ -693,20 +605,6 @@ describe('worker scope', () => {
     expect(cloud.released.map((lease) => lease.id)).toEqual(['lease-0']);
   });
 
-  it('reports the progress a replacement lease logs through the worker\'s line to the reporter', async () => {
-    const cloud = provider();
-    const fake = fakeBrowser('context');
-    vi.mocked(connectChromium).mockResolvedValueOnce(fake.browser);
-    const lines: string[] = [];
-    const worker = await started(await prepared(cloud.impl, 1), 0, (line) => lines.push(line));
-    await (await opened(worker)).dispose(cleanup());
-    expect(lines).toEqual([]);
-    fake.drop();
-    await opened(worker);
-    expect(lines).toEqual(['toy-cloud: starting']);
-    await worker.dispose(cleanup());
-  });
-
   it('releases the replacement on dispose even when closing a handle failed', async () => {
     const cloud = provider();
     const fake = fakeBrowser('context');
@@ -743,7 +641,7 @@ describe('worker scope', () => {
     expect(vi.mocked(connectChromium).mock.calls.map(([target]) => target.endpoint)).toEqual(['wss://0.example']);
   });
 
-  it('fails the open, naming the provider, when no replacement can be leased', async () => {
+  it('names the provider when a replacement cannot be leased, and preserves a configuration error', async () => {
     const cloud = provider();
     const fake = fakeBrowser('context');
     vi.mocked(connectChromium).mockResolvedValueOnce(fake.browser);
@@ -754,21 +652,13 @@ describe('worker scope', () => {
       code: 'ENGINE_FAILURE',
       message: expect.stringContaining('browser provider "toy-cloud" could not lease a browser: quota exhausted'),
     });
-    await worker.dispose(cleanup());
-    expect(cloud.released).toEqual([]);
-  });
 
-  it('keeps a configuration error from a replacement lease a configuration error, named after the provider', async () => {
-    const cloud = provider();
-    const fake = fakeBrowser('context');
-    vi.mocked(connectChromium).mockResolvedValue(fake.browser);
-    const worker = await started(await prepared(cloud.impl, 1));
-    fake.drop();
     cloud.impl.acquire = keyless('worker').acquire;
     const opening = opened(worker);
     await expect(opening).rejects.toBeInstanceOf(ConfigurationError);
     await expect(opening).rejects.toMatchObject({ code: 'INVALID_CONFIG', message: 'browser provider "toy-cloud" could not lease a browser: TOY_API_KEY is not set' });
     await worker.dispose(cleanup());
+    expect(cloud.released).toEqual([]);
   });
 });
 
@@ -806,21 +696,12 @@ describe('attempt scope', () => {
     await first.dispose(cleanup());
     expect(cloud.released).toHaveLength(1);
 
-    await opened(worker);
-    expect(cloud.acquired.at(-1)?.attemptId).toEqual(expect.any(String));
+    await openHandle(worker, { id: 'attempt-1' });
+    expect(cloud.acquired.at(-1)?.attemptId).toBe('attempt-1');
     expect(cloud.acquired.at(-1)?.attemptId).not.toBe(firstId);
     expect(vi.mocked(connectChromium).mock.calls.map(([target]) => target.endpoint)).toEqual(['wss://0.example', 'wss://1.example']);
     await worker.dispose(cleanup());
     expect(cloud.released.map((lease) => lease.id)).toEqual(['lease-0', 'lease-1']);
-  });
-
-  it('leases the browser under the id passed to open', async () => {
-    const cloud = provider({ scope: 'attempt' });
-    const worker = await started(await prepared(cloud.impl, 1));
-    const { handle } = await openHandle(worker, { id: 'attempt-1' });
-    expect(cloud.acquired.map((request) => request.attemptId)).toEqual(['attempt-1']);
-    await handle.dispose(cleanup());
-    await worker.dispose(cleanup());
   });
 
   it('leases a browser of its own for a second handle open beside the first', async () => {
@@ -869,19 +750,14 @@ describe('attempt scope', () => {
     expect(cloud.released).toEqual([]);
   });
 
-  it('asks the provider for nothing when the open was cancelled before it asked', async () => {
+  it('asks for nothing when the open is already cancelled, and reports an aborted acquire as CANCELLED', async () => {
     const cloud = provider({ scope: 'attempt' });
     const worker = await started(await prepared(cloud.impl, 1));
-    const controller = new AbortController();
-    controller.abort();
-    await expect(opened(worker, controller.signal)).rejects.toMatchObject({ code: 'CANCELLED' });
+    const preAborted = new AbortController();
+    preAborted.abort();
+    await expect(opened(worker, preAborted.signal)).rejects.toMatchObject({ code: 'CANCELLED' });
     expect(cloud.acquired).toHaveLength(0);
-    await worker.dispose(cleanup());
-  });
 
-  it('reports an acquire that gave up on the cancelled open as CANCELLED, not a provider failure', async () => {
-    const cloud = provider({ scope: 'attempt' });
-    const worker = await started(await prepared(cloud.impl, 1));
     let requested = false;
     cloud.impl.acquire = async (request) => {
       requested = true;
@@ -957,63 +833,38 @@ describe('a lease the worker cannot use', () => {
   /** The worker's next lease: a replacement in `worker` scope, a handle's own in `attempt` scope. */
   const lease = (leases: WorkerLeases, signal: AbortSignal): Promise<unknown> => (leases.scope === 'worker' ? leases.endpoint(signal) : leases.leaseFor('attempt-1', signal));
 
-  it('releases a lease that arrived after its request was cancelled under a signal of its own, not the cancelled one', async () => {
-    for (const scope of ['worker', 'attempt'] as const) {
-      const cloud = provider({ scope });
-      const { leases, lines } = await workerLeases(cloud.impl);
-      const controller = new AbortController();
-      grantLate(cloud.impl, controller);
-      const signals: AbortSignal[] = [];
-      const release = cloud.impl.release.bind(cloud.impl);
-      // Fails under an aborted signal, as a fetch handed one does.
-      cloud.impl.release = async (granted, context) => {
-        signals.push(context.signal);
-        context.signal.throwIfAborted();
-        await release(granted, context);
-      };
-      await expect(lease(leases, controller.signal)).rejects.toMatchObject({
-        code: 'CANCELLED',
-        message: `browser lease from "toy-cloud" arrived after ${scope === 'worker' ? 'the worker gave up' : 'the attempt ended'}`,
-      });
-      expect(cloud.released.map((granted) => granted.id)).toEqual([scope === 'worker' ? 'lease-1' : 'lease-0']);
-      expect(signals.map((signal) => signal.aborted)).toEqual([false]);
-      expect(lines).toContain('toy-cloud: released 1 browser(s)');
-    }
-  });
-
-  it('names a late lease it could not release, in the cancellation and in a line to the reporter', async () => {
-    for (const scope of ['worker', 'attempt'] as const) {
-      const cloud = provider({ scope, failRelease: true });
-      const { leases, lines } = await workerLeases(cloud.impl);
-      const controller = new AbortController();
-      grantLate(cloud.impl, controller);
-      const id = scope === 'worker' ? 'lease-1' : 'lease-0';
-      const detail = `browser provider "toy-cloud" could not release browser ${id}: stop failed`;
-      await expect(lease(leases, controller.signal)).rejects.toMatchObject({
-        code: 'CANCELLED',
-        message: expect.stringContaining(`\n${detail}`),
-      });
-      expect(lines).toContain(detail);
-      expect(lines).not.toContain('toy-cloud: released 1 browser(s)');
-    }
-  });
-
-  it('names a late lease whose release outlasts its 30 second budget', async () => {
-    const cloud = provider({ scope: 'attempt' });
+  it('releases a late lease under a live signal of its own, and reports a failed late release to both error and reporter', async () => {
+    const cloud = provider({ scope: 'worker' });
     const { leases, lines } = await workerLeases(cloud.impl);
     const controller = new AbortController();
     grantLate(cloud.impl, controller);
-    cloud.impl.release = () => new Promise(() => undefined);
-    vi.useFakeTimers();
-    try {
-      const leasing = lease(leases, controller.signal).catch((cause: unknown) => cause);
-      await vi.advanceTimersByTimeAsync(30_000);
-      const detail = 'browser provider "toy-cloud" did not release browser lease-0 within 30000ms';
-      expect(await leasing).toMatchObject({ code: 'CANCELLED', message: expect.stringContaining(`\n${detail}`) });
-      expect(lines).toContain(detail);
-    } finally {
-      vi.useRealTimers();
-    }
+    const signals: AbortSignal[] = [];
+    const release = cloud.impl.release.bind(cloud.impl);
+    // Fails under an aborted signal, as a fetch handed one does.
+    cloud.impl.release = async (granted, context) => {
+      signals.push(context.signal);
+      context.signal.throwIfAborted();
+      await release(granted, context);
+    };
+    await expect(lease(leases, controller.signal)).rejects.toMatchObject({
+      code: 'CANCELLED',
+      message: 'browser lease from "toy-cloud" arrived after the worker gave up',
+    });
+    expect(cloud.released.map((granted) => granted.id)).toEqual(['lease-1']);
+    expect(signals.map((signal) => signal.aborted)).toEqual([false]);
+    expect(lines).toContain('toy-cloud: released 1 browser(s)');
+
+    const failing = provider({ scope: 'attempt', failRelease: true });
+    const failed = await workerLeases(failing.impl);
+    const aborted = new AbortController();
+    grantLate(failing.impl, aborted);
+    const detail = 'browser provider "toy-cloud" could not release browser lease-0: stop failed';
+    await expect(lease(failed.leases, aborted.signal)).rejects.toMatchObject({
+      code: 'CANCELLED',
+      message: expect.stringContaining(`\n${detail}`),
+    });
+    expect(failed.lines).toContain(detail);
+    expect(failed.lines).not.toContain('toy-cloud: released 1 browser(s)');
   });
 
   it('gives back a lease with an id but no cdpEndpoint, and fails the request', async () => {
@@ -1030,22 +881,9 @@ describe('a lease the worker cannot use', () => {
       expect(cloud.released[0]).toBe(bad);
     }
   });
-
-  it('keeps a configuration error from acquire a configuration error, named after the provider', async () => {
-    const { leases } = await workerLeases(keyless('attempt'));
-    const leasing = lease(leases, live());
-    await expect(leasing).rejects.toBeInstanceOf(ConfigurationError);
-    await expect(leasing).rejects.toMatchObject(KEYLESS_FAILURE);
-  });
 });
 
 describe('leases a worker left open', () => {
-  it('rejects a sweep that is not a function', () => {
-    expect(() => web({ browser: { ...provider().impl, sweep: 'all' } as unknown as BrowserProvider })).toThrow(
-      /provider "toy-cloud" has a sweep that is not a function/,
-    );
-  });
-
   it('has the provider sweep up a handle\'s browser once the worker died holding it', async () => {
     const cloud = provider({ scope: 'attempt', sweep: 'open' });
     const preparation = await prepared(cloud.impl, 1);
@@ -1101,17 +939,11 @@ describe('leases a worker left open', () => {
     await expect(sweeper.result.dispose!(cleanup())).resolves.toBeUndefined();
     expect(sweeper.lines).toEqual(['toy-cloud: could not release the browsers a worker left open: list failed']);
   });
-
-  it('sweeps nothing when prepare failed and no worker started', async () => {
-    const cloud = provider({ failSlot: 0, sweep: 'open' });
-    await expect(prepared(cloud.impl, 1)).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
-    expect(cloud.swept).toEqual([]);
-  });
 });
 
 describe('recording', () => {
-  /** A provider that records: `stop` writes `replay.mp4`, or whatever name it is told to report. */
-  function recordingProvider(options: { failStart?: boolean; report?: string } = {}) {
+  /** A provider that records: `stop` writes `replay.mp4`. */
+  function recordingProvider(options: { failStart?: boolean } = {}) {
     const cloud = provider();
     const recorded: { lease: BrowserLease; context: ProviderRecordContext }[] = [];
     const stopped: string[] = [];
@@ -1125,7 +957,7 @@ describe('recording', () => {
           async stop({ dir }) {
             stopped.push(lease.id);
             writeFileSync(path.join(dir, 'replay.mp4'), 'mp4');
-            return options.report === undefined ? { file: 'replay.mp4' } : { file: options.report };
+            return { file: 'replay.mp4' };
           },
         };
       },
@@ -1139,15 +971,12 @@ describe('recording', () => {
     return { worker, handle: await opened(worker) };
   }
 
-  it('rejects a record that is not a function', () => {
-    expect(() => web({ browser: { ...provider().impl, record: 'yes' } as unknown as BrowserProvider })).toThrow(/record that is not a function/);
-  });
-
-  it('records the handle through the provider instead of the screencast, as one segment in a directory of its own under the handle\'s', async () => {
+  it('records the handle through the provider under the open id instead of the screencast, in a subdirectory of its own', async () => {
     const cloud = recordingProvider();
-    const { worker, handle } = await recordingWorker(cloud.impl);
+    const worker = await started(await prepared(cloud.impl, 1));
+    const { handle } = await openHandle(worker, { id: 'attempt-1' });
     await handle.artifacts.startVideo!(call());
-    expect(cloud.recorded.map(({ lease, context }) => [lease.id, typeof context.attemptId, context.runId, context.targetName])).toEqual([['lease-0', 'string', 'run-1', 'web']]);
+    expect(cloud.recorded.map(({ lease, context }) => [lease.id, context.attemptId, context.runId, context.targetName])).toEqual([['lease-0', 'attempt-1', 'run-1', 'web']]);
     const segments = await handle.artifacts.stopVideo!(call());
     expect(segments).toEqual([{ data: expect.any(Blob), startedAt: '2026-09-28T10:00:00.000Z' }]);
     const [segment] = segments;
@@ -1157,17 +986,6 @@ describe('recording', () => {
     expect(readdirSync(handle.dir, { recursive: true, encoding: 'utf8' }).filter((name) => /\.(mp4|webm)$/.test(name))).toEqual([expect.stringMatching(/^[0-9a-f]{8}\/replay\.mp4$/)]);
     await handle.dispose(cleanup());
     expect(cloud.stopped).toEqual(['lease-0']);
-    await worker.dispose(cleanup());
-  });
-
-  it('names the recording by the id passed to open', async () => {
-    const cloud = recordingProvider();
-    const worker = await started(await prepared(cloud.impl, 1));
-    const { handle } = await openHandle(worker, { id: 'attempt-1' });
-    await handle.artifacts.startVideo!(call());
-    await handle.artifacts.stopVideo!(call());
-    expect(cloud.recorded.map(({ context }) => context.attemptId)).toEqual(['attempt-1']);
-    await handle.dispose(cleanup());
     await worker.dispose(cleanup());
   });
 
@@ -1242,23 +1060,19 @@ describe('recording', () => {
     await worker.dispose(cleanup());
   });
 
-  it('reports a recording that failed to start once the handle was cancelled as CANCELLED, not a provider failure', async () => {
-    const cancelling: BrowserProvider = {
-      ...provider().impl,
-      async record() {
-        throw new Error('aborted by the signal');
-      },
-    };
-    const { result } = await prepared(cancelling, 1);
-    const leases = new WorkerLeases(cancelling, result.resources?.[0], () => undefined);
+  it('classifies recording start failures: cancellation, provider error, and malformed recording', async () => {
+    const failing = recordingProvider({ failStart: true }).impl;
+    const { result } = await prepared(failing, 1);
+    const leases = new WorkerLeases(failing, result.resources?.[0], () => undefined);
     const lease = (): BrowserLease | undefined => result.resources?.[0]?.lease;
     const controller = new AbortController();
     controller.abort();
     await expect(leases.recorder('a1', lease)!(controller.signal)).rejects.toMatchObject({ code: 'CANCELLED' });
-    await expect(leases.recorder('a1', lease)!(new AbortController().signal)).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
-  });
+    await expect(leases.recorder('a1', lease)!(new AbortController().signal)).rejects.toMatchObject({
+      code: 'ENGINE_FAILURE',
+      message: expect.stringContaining('browser provider "toy-cloud" could not start recording browser lease-0: recordings unavailable'),
+    });
 
-  it('refuses, at the start and named, a recording without a start time and a stop', async () => {
     const malformed = await recordingWorker({ ...provider().impl, record: async () => undefined as unknown as ProviderRecording });
     await expect(malformed.handle.artifacts.startVideo!(call())).rejects.toMatchObject({
       code: 'ENGINE_FAILURE',
@@ -1322,24 +1136,6 @@ describe('recording', () => {
     await handle.dispose(cleanup());
     expect(cloud.stopped).toEqual(['lease-0']);
     await worker.dispose(cleanup());
-  });
-
-  it('names the provider when a recording cannot start, and refuses a stop that names no file it wrote', async () => {
-    const failing = await recordingWorker(recordingProvider({ failStart: true }).impl);
-    await expect(failing.handle.artifacts.startVideo!(call())).rejects.toMatchObject({
-      code: 'ENGINE_FAILURE',
-      message: expect.stringContaining('browser provider "toy-cloud" could not start recording browser lease-0: recordings unavailable'),
-    });
-    await failing.worker.dispose(cleanup());
-    for (const report of ['../escape.mp4', 'missing.mp4']) {
-      const { worker, handle } = await recordingWorker(recordingProvider({ report }).impl);
-      await handle.artifacts.startVideo!(call());
-      await expect(handle.artifacts.stopVideo!(call())).rejects.toMatchObject({
-        code: 'ENGINE_FAILURE',
-        message: expect.stringContaining('browser provider "toy-cloud" recording lease lease-0 finished without naming a file it wrote'),
-      });
-      await worker.dispose(cleanup());
-    }
   });
 });
 

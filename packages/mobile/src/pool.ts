@@ -180,6 +180,17 @@ class ConfiguredDevices implements LocalSource {
   }
 }
 
+/** A listed device's display name, with its id in parentheses when they differ. */
+function formatListedDevice(device: Pick<ListedDevice, 'id' | 'name'>): string {
+  return device.name === device.id ? device.name : `${device.name} (${device.id})`;
+}
+
+/** True when `CI` is set and not blank, `0`, or `false`. */
+function isCi(env: Readonly<Record<string, string | undefined>>): boolean {
+  const value = env['CI']?.trim().toLowerCase();
+  return value !== undefined && value !== '' && value !== '0' && value !== 'false';
+}
+
 /**
  * Every booted device of the platform no other agent-device session holds, as
  * many as the run has slots; with none booted, one slot that boots a shut-down
@@ -197,21 +208,38 @@ class BootedDevices implements LocalSource {
     const booted = await this.booted(info.signal);
     const own = new Set(Array.from({ length: info.slots }, (_, slot) => this.session(info.runId, slot, info.targetName)));
     const held = booted.filter((device) => device.claimedBy !== undefined && !own.has(device.claimedBy));
-    const chosen = booted.filter((device) => !held.includes(device)).slice(0, info.slots);
-    const heldBy = held.map((device) => `${device.name} by session "${device.claimedBy}"`).join(', ');
-    if (chosen.length === 0 && held.length > 0) {
+    const free = booted.filter((device) => !held.includes(device));
+    const heldBy = held.map((device) => `${formatListedDevice(device)} by session "${device.claimedBy}"`).join(', ');
+    if (free.length === 0 && held.length > 0) {
       throw new EngineError(
         'ENGINE_FAILURE',
         `every booted ${this.platform} device is held by another agent-device session (${heldBy}); boot another one, close a holding session, or name the device in the target's \`device\` option`,
         { retryable: false },
       );
     }
-    if (chosen.length === 0) {
+    if (free.length === 0) {
       info.log(`no booted ${this.platform} device; agent-device boots a shut-down one (iPhone over iPad over Apple TV on iOS, phone or tablet over TV on Android, then newest OS, then name)`);
       return [{}];
     }
+    const eligible = free.filter((device) => !info.reservedDevices?.has(reservationId(this.platform, device.id)));
+    if (isCi(info.env) && eligible.length > info.slots) {
+      const devices = eligible.map(formatListedDevice).join(', ');
+      throw new ConfigurationError(
+        'INVALID_CONFIG',
+        `${eligible.length} free booted ${this.platform} device(s) match, but this run only needs ${info.slots} worker slot(s) (${devices}); in CI, set \`device\` on the target or pass \`--device\` (\`E2E_DEVICE\`) to choose one (fewer runnable work units reduce slots below \`workers\`)`,
+      );
+    }
+    // Keep `free` when every free booted device is reserved so `place()` refuses rather than cold-booting another device.
+    if (eligible.length === 0) {
+      return free.slice(0, info.slots).map((device) => ({ deviceId: device.id }));
+    }
+    const chosen = eligible.slice(0, info.slots);
     const skipped = held.length === 0 ? '' : `, skipping ${held.length} held by another agent-device session (${heldBy})`;
-    info.log(`${booted.length} booted ${this.platform} device(s)${skipped}; driving ${chosen.length}: ${chosen.map((device) => device.name).join(', ')}`);
+    const others = eligible.slice(chosen.length);
+    const extra = others.length === 0
+      ? ''
+      : ` (other free booted device(s): ${others.map(formatListedDevice).join(', ')}; set \`device\` or pass \`--device\` to choose one)`;
+    info.log(`${booted.length} booted ${this.platform} device(s)${skipped}; driving ${chosen.length}: ${chosen.map(formatListedDevice).join(', ')}${extra}`);
     return chosen.map((device) => ({ deviceId: device.id }));
   }
 
@@ -462,7 +490,14 @@ export class DevicePool {
         info.log(`${cause.deviceId} is held by ${cause.holder}; trying the next free device`);
         const driven = new Set(bindings.filter((_, other) => other !== slot).map((binding) => deviceKey(binding) ?? ''));
         const held = await this.heldDevices(info.signal, own);
-        const next = (await source.candidates(info.signal, taken)).find((binding) => !driven.has(deviceKey(binding) ?? '') && !isHeld(binding, held));
+        const next = (await source.candidates(info.signal, taken)).find((binding) => {
+          const key = deviceKey(binding) ?? '';
+          return (
+            !driven.has(key) &&
+            !isHeld(binding, held) &&
+            !(key !== '' && info.reservedDevices?.has(reservationId(this.options.platform, key)) === true)
+          );
+        });
         if (next !== undefined) {
           // A short-lived refusal kept the slot's session in case the slot stayed; it moves, so that session goes.
           if (cause.kept !== undefined) await sessions.abandon(cause.kept.session, info.signal);

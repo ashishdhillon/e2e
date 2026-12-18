@@ -36,7 +36,7 @@ if (pnpmVersion === undefined) {
 }
 
 /** The packages a new user installs: the runner and its engines, the core both build on, and the DOM code the web engine depends on. */
-const PACKAGES = ['core', 'dom', 'e2e', 'web', 'mobile', 'desktop', 'desktop/npm/darwin-arm64', 'desktop/npm/darwin-x64'] as const;
+const PACKAGES = ['core', 'dom', 'e2e', 'web', 'mobile', 'desktop', 'desktop/npm/darwin-arm64', 'desktop/npm/darwin-x64', 'desktop/npm/win32-x64'] as const;
 
 const root = mkdtempSync(join(tmpdir(), 'e2e-install-smoke-'));
 const tarballs = join(root, 'tarballs');
@@ -72,11 +72,12 @@ try {
   // The version follows the prefix, so `e2e-dev-desktop-` never takes `e2e-dev-desktop-darwin-arm64-`.
   const tarball = (prefix: string): string => `file:${join(tarballs, files.find((file) => file.startsWith(prefix) && /^[\d.]/.test(file.slice(prefix.length)))!)}`;
   // `e2e` names its exact `@e2e-dev/core`, which the registry has not published yet: the override serves the tarball.
-  // So are the desktop engine's platform packages, which carry no driver when packed off a release. Off the Mac they
+  // So are the desktop engine's platform packages, which carry no driver when packed off a release. Off the platform they
   // match, an install from the registry skips them by `os` and `cpu`; a skipped `file:` override breaks pnpm 11's
   // frozen reinstall instead (ENOTDIR), so there the override drops them.
-  const platformPackage = (name: string, arch: string): string => (process.platform === 'darwin' && process.arch === arch ? JSON.stringify(tarball(`e2e-dev-${name}-`)) : '"-"');
-  workspaceYaml = `overrides:\n  '@e2e-dev/core': ${JSON.stringify(tarball('e2e-dev-core-'))}\n  '@e2e-dev/dom': ${JSON.stringify(tarball('e2e-dev-dom-'))}\n  '@e2e-dev/desktop-darwin-arm64': ${platformPackage('desktop-darwin-arm64', 'arm64')}\n  '@e2e-dev/desktop-darwin-x64': ${platformPackage('desktop-darwin-x64', 'x64')}\n${driverVersion ? `  agent-device: ${JSON.stringify(driverVersion)}\n` : ''}`;
+  const platformPackage = (name: string, platform: NodeJS.Platform, arch: string): string =>
+    process.platform === platform && process.arch === arch ? JSON.stringify(tarball(`e2e-dev-${name}-`)) : '"-"';
+  workspaceYaml = `overrides:\n  '@e2e-dev/core': ${JSON.stringify(tarball('e2e-dev-core-'))}\n  '@e2e-dev/dom': ${JSON.stringify(tarball('e2e-dev-dom-'))}\n  '@e2e-dev/desktop-darwin-arm64': ${platformPackage('desktop-darwin-arm64', 'darwin', 'arm64')}\n  '@e2e-dev/desktop-darwin-x64': ${platformPackage('desktop-darwin-x64', 'darwin', 'x64')}\n  '@e2e-dev/desktop-win32-x64': ${platformPackage('desktop-win32-x64', 'win32', 'x64')}\n${driverVersion ? `  agent-device: ${JSON.stringify(driverVersion)}\n` : ''}`;
   writeFileSync(join(project, 'pnpm-workspace.yaml'), workspaceYaml);
   writeFileSync(
     join(project, 'package.json'),

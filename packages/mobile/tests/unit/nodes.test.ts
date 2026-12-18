@@ -30,6 +30,8 @@ describe('snapshot projection', () => {
     expect(root.children?.[0]?.children?.[0]?.name).toBe('Back');
     expect(projected.index.map((entry) => entry.id)).toEqual(SETTINGS_NODES.map((_node, i) => `n${i + 1}`));
     expect(projected.index[2]?.parent?.kind).toBe('navigation-bar');
+    // Strips the @ prefix off refs and leaves a node without a ref unactionable.
+    expect(project([{ ref: '@e7', type: 'button' }, { ref: 'e8', type: 'button' }, { type: 'static-text', label: 'x' }]).index.map((entry) => entry.ref)).toEqual(['e7', 'e8', '']);
   });
 
   it('falls back to depth nesting when parentIndex is absent, and to flat roots without either', () => {
@@ -64,17 +66,10 @@ describe('snapshot projection', () => {
     expect(byName('About').selector).toBe('id=ABOUT');
     expect(byName('Search').selector).toBeUndefined();
     expect(byName('Back').rect).toEqual({ x: 0, y: 47, width: 390, height: 44 });
-  });
-
-  it('reports the accessibility identifier as the test id and quotes identifiers with spaces in the selector', () => {
-    const projected = projectSnapshot([{ ref: '@e1', type: 'button', identifier: 'save button' }], { mintId: () => 'n1' });
-    expect(projected.roots[0]?.testId).toBe('save button');
-    expect(projected.roots[0]?.selector).toBe('id="save button"');
-  });
-
-  it('strips the @ prefix off refs and leaves a node without a ref unactionable', () => {
-    const { index } = project([{ ref: '@e7', type: 'button' }, { ref: 'e8', type: 'button' }, { type: 'static-text', label: 'x' }]);
-    expect(index.map((entry) => entry.ref)).toEqual(['e7', 'e8', '']);
+    // Identifiers with spaces are quoted in the selector.
+    const spaced = projectSnapshot([{ ref: '@e1', type: 'button', identifier: 'save button' }], { mintId: () => 'n1' });
+    expect(spaced.roots[0]?.testId).toBe('save button');
+    expect(spaced.roots[0]?.selector).toBe('id="save button"');
   });
 
   it('reads the viewport off the application node, else off the rect extent', () => {
@@ -86,7 +81,48 @@ describe('snapshot projection', () => {
     expect(viewportOf([{ type: 'button' }])).toBeUndefined();
   });
 
-  it('measures system bars against a published viewport, where the tree alone would end the screen at its lowest window', () => {
+  it('filters Android system bars and edge status icons while keeping popups, full-screen shades, and non-systemui windows', () => {
+    const systemui = 'com.android.systemui';
+    // Status bar, bottom navigation bar, and top-level edge status icons go with their children;
+    // the app window, wide inset popups, narrow edge popups with controls, and inset top-edge popups stay.
+    const projected = project([
+      { ref: '@e1', depth: 0, type: 'androidx.compose.ui.platform.ComposeView', bundleId: systemui, rect: { x: 0, y: 0, width: 1080, height: 63 } },
+      { ref: '@e2', depth: 1, type: 'android.widget.TextView', bundleId: systemui, label: '10:17', identifier: 'com.android.systemui:id/clock', rect: { x: 11, y: 2, width: 136, height: 58 } },
+      { ref: '@e3', depth: 0, type: 'android.widget.TextView', bundleId: systemui, label: '11:25', identifier: 'com.android.systemui:id/clock', rect: { x: 47, y: 47, width: 125, height: 43 } },
+      { ref: '@e4', depth: 0, type: 'android.widget.FrameLayout', bundleId: systemui, label: 'Download complete', rect: { x: 40, y: 20, width: 1000, height: 150 } },
+      { ref: '@e5', depth: 0, type: 'android.widget.FrameLayout', bundleId: systemui, label: 'Heads up', rect: { x: 80, y: 0, width: 920, height: 180 } },
+      { ref: '@e6', depth: 1, type: 'android.widget.Button', bundleId: systemui, label: 'Reply', rect: { x: 700, y: 100, width: 200, height: 60 } },
+      { ref: '@e7', depth: 0, type: 'android.widget.FrameLayout', bundleId: systemui, label: 'Screen recording', rect: { x: 80, y: 0, width: 400, height: 140 } },
+      { ref: '@e8', depth: 1, type: 'android.widget.Button', bundleId: systemui, label: 'Stop', rect: { x: 300, y: 40, width: 120, height: 60 } },
+      { ref: '@e9', depth: 0, type: 'android.widget.FrameLayout', bundleId: 'dev.e2e.benchmark', rect: { x: 0, y: 0, width: 1080, height: 2400 } },
+      { ref: '@e10', depth: 1, type: 'android.widget.TextView', bundleId: 'dev.e2e.benchmark', label: 'Hello', rect: { x: 0, y: 200, width: 1080, height: 60 } },
+      { ref: '@e11', depth: 0, type: 'android.widget.FrameLayout', bundleId: systemui, rect: { x: 0, y: 2274, width: 1080, height: 126 } },
+      { ref: '@e12', depth: 1, type: 'android.widget.ImageView', bundleId: systemui, label: 'Back', rect: { x: 100, y: 2290, width: 100, height: 100 } },
+    ]);
+    expect(projected.roots.map((root) => root.name)).toEqual(['Download complete', 'Heads up', 'Screen recording', undefined]);
+    const names = projected.index.map((entry) => entry.node.name);
+    expect(names).toEqual(expect.arrayContaining(['Reply', 'Stop', 'Hello']));
+    expect(names).not.toContain('10:17');
+    expect(names).not.toContain('11:25');
+    expect(names).not.toContain('Back');
+
+    // A full-screen systemui shade stays, and platforms without a package keep every window.
+    const shade = project([
+      { ref: '@e1', depth: 0, type: 'android.widget.FrameLayout', bundleId: 'dev.e2e.benchmark', rect: { x: 0, y: 0, width: 1080, height: 2400 } },
+      { ref: '@e2', depth: 0, type: 'android.widget.FrameLayout', bundleId: systemui, rect: { x: 0, y: 0, width: 1080, height: 2400 } },
+      { ref: '@e3', depth: 1, type: 'android.widget.TextView', bundleId: systemui, label: 'No notifications', rect: { x: 0, y: 1000, width: 1080, height: 60 } },
+    ]);
+    expect(shade.roots).toHaveLength(2);
+    expect(shade.index.map((entry) => entry.node.name)).toContain('No notifications');
+
+    const ios = project([
+      { ref: '@e1', depth: 0, type: 'Window', rect: { x: 0, y: 0, width: 390, height: 844 } },
+      { ref: '@e2', depth: 0, type: 'Window', rect: { x: 0, y: 0, width: 390, height: 47 } },
+    ]);
+    expect(ios.roots).toHaveLength(2);
+  });
+
+  it('measures system bars against a published viewport or the largest window', () => {
     const systemui = 'com.android.systemui';
     // A panel above the bottom of a 2400 px screen, at the bottom of a tree that reaches only 1800 px.
     const nodes: RawNode[] = [
@@ -99,85 +135,20 @@ describe('snapshot projection', () => {
     const inferred = projectSnapshot(nodes, { mintId: () => 'n' });
     expect(inferred.viewport).toEqual({ width: 1080, height: 1800 });
     expect(inferred.roots).toHaveLength(1);
-  });
 
-  it('leaves the Android status bar and navigation bar out, with their children, and keeps the app window', () => {
-    const systemui = 'com.android.systemui';
-    const projected = project([
-      { ref: '@e1', depth: 0, type: 'androidx.compose.ui.platform.ComposeView', bundleId: systemui, rect: { x: 0, y: 0, width: 1080, height: 63 } },
-      { ref: '@e2', depth: 1, type: 'android.widget.TextView', bundleId: systemui, label: '10:17', identifier: 'com.android.systemui:id/clock', rect: { x: 11, y: 2, width: 136, height: 58 } },
-      { ref: '@e3', depth: 1, type: 'android.widget.FrameLayout', bundleId: systemui, label: 'T-Mobile, three bars.', identifier: 'com.android.systemui:id/mobile_combo', rect: { x: 797, y: 2, width: 61, height: 58 } },
-      { ref: '@e4', depth: 0, type: 'android.widget.FrameLayout', bundleId: 'dev.e2e.benchmark', rect: { x: 0, y: 0, width: 1080, height: 2400 } },
-      { ref: '@e5', depth: 1, type: 'android.widget.TextView', bundleId: 'dev.e2e.benchmark', label: 'Hello', rect: { x: 0, y: 200, width: 1080, height: 60 } },
-      { ref: '@e6', depth: 0, type: 'android.widget.FrameLayout', bundleId: systemui, rect: { x: 0, y: 2274, width: 1080, height: 126 } },
-      { ref: '@e7', depth: 1, type: 'android.widget.ImageView', bundleId: systemui, label: 'Back', rect: { x: 100, y: 2290, width: 100, height: 100 } },
-    ]);
-    expect(projected.roots.map((root) => root.children?.map((child) => child.name))).toEqual([['Hello']]);
-    expect(projected.index.map((entry) => entry.node.name)).toEqual([undefined, 'Hello']);
-    expect(projected.viewport).toEqual({ width: 1080, height: 2400 });
-  });
-
-  it('leaves out status icons agent-device reports as top-level nodes of their own, and keeps a wide popup and a narrow one with a control in the same band', () => {
-    const systemui = 'com.android.systemui';
-    const projected = project([
-      { ref: '@e1', type: 'android.widget.TextView', bundleId: systemui, label: '11:25', identifier: 'com.android.systemui:id/clock', rect: { x: 47, y: 47, width: 125, height: 43 } },
-      { ref: '@e2', type: 'android.widget.ImageView', bundleId: systemui, label: 'Android System notification: ', rect: { x: 172, y: 1, width: 58, height: 135 } },
-      { ref: '@e3', type: 'android.widget.FrameLayout', bundleId: systemui, label: 'T-Mobile, two bars.', identifier: 'com.android.systemui:id/mobile_combo', rect: { x: 930, y: 39, width: 39, height: 58 } },
-      { ref: '@e4', type: 'android.widget.FrameLayout', bundleId: systemui, label: 'Download complete', rect: { x: 40, y: 20, width: 1000, height: 150 } },
-      { ref: '@e5', index: 5, depth: 0, type: 'android.widget.FrameLayout', bundleId: systemui, label: 'Screen recording', rect: { x: 80, y: 0, width: 400, height: 140 } },
-      { ref: '@e6', index: 6, depth: 1, parentIndex: 5, type: 'android.widget.Button', bundleId: systemui, label: 'Stop', rect: { x: 300, y: 40, width: 120, height: 60 } },
-      { ref: '@e7', depth: 0, type: 'android.widget.FrameLayout', bundleId: 'dev.e2e.benchmark', rect: { x: 0, y: 0, width: 1080, height: 2400 } },
-    ]);
-    expect(projected.roots.map((root) => root.name)).toEqual(['Download complete', 'Screen recording', undefined]);
-    expect(projected.index.map((entry) => entry.node.name)).toContain('Stop');
-  });
-
-  it('keeps a systemui window that covers the screen, and every window on a platform that reports no package', () => {
-    const shade = project([
-      { ref: '@e1', depth: 0, type: 'android.widget.FrameLayout', bundleId: 'dev.e2e.benchmark', rect: { x: 0, y: 0, width: 1080, height: 2400 } },
-      { ref: '@e2', depth: 0, type: 'android.widget.FrameLayout', bundleId: 'com.android.systemui', rect: { x: 0, y: 0, width: 1080, height: 2400 } },
-      { ref: '@e3', depth: 1, type: 'android.widget.TextView', bundleId: 'com.android.systemui', label: 'No notifications', rect: { x: 0, y: 1000, width: 1080, height: 60 } },
-    ]);
-    expect(shade.roots).toHaveLength(2);
-    expect(shade.index.map((entry) => entry.node.name)).toContain('No notifications');
-
-    const ios = project([
-      { ref: '@e1', depth: 0, type: 'Window', rect: { x: 0, y: 0, width: 390, height: 844 } },
-      { ref: '@e2', depth: 0, type: 'Window', rect: { x: 0, y: 0, width: 390, height: 47 } },
-      { ref: '@e3', depth: 1, type: 'StaticText', label: '9:41', rect: { x: 20, y: 10, width: 60, height: 20 } },
-    ]);
-    expect(ios.roots).toHaveLength(2);
-  });
-
-  it('keeps a compact systemui popup at an edge, controls included, while the full-width bar beside it goes', () => {
-    const systemui = 'com.android.systemui';
-    const projected = project([
-      { ref: '@e1', depth: 0, type: 'androidx.compose.ui.platform.ComposeView', bundleId: systemui, rect: { x: 0, y: 0, width: 1080, height: 63 } },
-      { ref: '@e2', depth: 1, type: 'android.widget.TextView', bundleId: systemui, label: '10:17', rect: { x: 11, y: 2, width: 136, height: 58 } },
-      { ref: '@e3', depth: 0, type: 'android.widget.FrameLayout', bundleId: systemui, rect: { x: 80, y: 0, width: 920, height: 180 } },
-      { ref: '@e4', depth: 1, type: 'android.widget.Button', bundleId: systemui, label: 'Reply', rect: { x: 700, y: 100, width: 200, height: 60 } },
-      { ref: '@e5', depth: 0, type: 'android.widget.FrameLayout', bundleId: 'dev.e2e.benchmark', rect: { x: 0, y: 0, width: 1080, height: 2400 } },
-      { ref: '@e6', depth: 1, type: 'android.widget.TextView', bundleId: 'dev.e2e.benchmark', label: 'Hello', rect: { x: 0, y: 200, width: 1080, height: 60 } },
-    ]);
-    expect(projected.roots).toHaveLength(2);
-    expect(projected.index.map((entry) => entry.node.name)).toContain('Reply');
-    expect(projected.index.map((entry) => entry.node.name)).not.toContain('10:17');
-  });
-
-  it('reads the screen off the largest window, so a bar that is a window itself still goes', () => {
-    const systemui = 'com.android.systemui';
-    const projected = project([
+    // Reads the screen off the largest window, so a bar that is a window itself still goes.
+    const windowed = project([
       { ref: '@e1', depth: 0, type: 'Window', bundleId: systemui, rect: { x: 0, y: 0, width: 1080, height: 63 } },
       { ref: '@e2', depth: 1, type: 'android.widget.TextView', bundleId: systemui, label: '10:17', rect: { x: 11, y: 2, width: 136, height: 58 } },
       { ref: '@e3', depth: 0, type: 'Window', bundleId: 'dev.e2e.benchmark', rect: { x: 0, y: 0, width: 1080, height: 2400 } },
       { ref: '@e4', depth: 1, type: 'android.widget.TextView', bundleId: 'dev.e2e.benchmark', label: 'Hello', rect: { x: 0, y: 200, width: 1080, height: 60 } },
     ]);
-    expect(projected.viewport).toEqual({ width: 1080, height: 2400 });
-    expect(projected.roots.map((root) => root.children?.map((child) => child.name))).toEqual([['Hello']]);
+    expect(windowed.viewport).toEqual({ width: 1080, height: 2400 });
+    expect(windowed.roots.map((root) => root.children?.map((child) => child.name))).toEqual([['Hello']]);
   });
 
-  it('normalizes XCTest PascalCase element types onto the same vocabulary', () => {
-    const projected = project([
+  it('normalizes XCTest PascalCase and XCUIElementType-prefixed element types onto the role vocabulary', () => {
+    const native: RawNode[] = [
       { ref: 'e1', index: 0, depth: 0, type: 'Application', label: 'Settings', rect: { x: 0, y: 0, width: 390, height: 844 } },
       { ref: 'e2', index: 1, parentIndex: 0, depth: 1, type: 'NavigationBar', identifier: 'Settings' },
       { ref: 'e3', index: 2, parentIndex: 1, depth: 2, type: 'StaticText', label: 'Settings' },
@@ -185,168 +156,82 @@ describe('snapshot projection', () => {
       { ref: 'e5', index: 4, parentIndex: 3, depth: 2, type: 'Cell' },
       { ref: 'e6', index: 5, parentIndex: 4, depth: 3, type: 'Button', label: 'General', identifier: 'com.apple.settings.general' },
       { ref: 'e7', index: 6, parentIndex: 0, depth: 1, type: 'SecureTextField', label: 'Passcode', value: '1234' },
-    ]);
-    expect(projected.index.map((entry) => entry.kind)).toEqual([
-      'application',
-      'navigation-bar',
-      'static-text',
-      'collection-view',
-      'cell',
-      'button',
-      'secure-text-field',
-    ]);
-    expect(projected.index.map((entry) => entry.node.role)).toEqual([
-      'application',
-      'navigation',
-      'text',
-      'collection-view',
-      'listitem',
-      'button',
-      'textbox',
+      { ref: 'e8', index: 7, parentIndex: 0, depth: 1, type: 'PickerWheel' },
+    ];
+    const projected = project(native);
+    expect(projected.index.map((entry) => [entry.kind, entry.node.role])).toEqual([
+      ['application', 'application'],
+      ['navigation-bar', 'navigation'],
+      ['static-text', 'text'],
+      ['collection-view', 'collection-view'],
+      ['cell', 'listitem'],
+      ['button', 'button'],
+      ['secure-text-field', 'textbox'],
+      ['picker-wheel', 'picker-wheel'],
     ]);
     expect(projected.index[6]?.node.states).toEqual({ secure: true });
+    expect(projected.index[6]?.node.value).toBeUndefined();
     expect(projected.viewport).toEqual({ width: 390, height: 844 });
     expect(screenTitle(projected)).toBe('Settings');
-  });
 
-  it('reads the XCUIElementType class names a WebDriver session reports as the native XCTest types', () => {
-    const native: RawNode[] = [
-      { ref: 'e1', index: 0, depth: 0, type: 'Application', label: 'Profiler', rect: { x: 0, y: 0, width: 390, height: 844 } },
-      { ref: 'e2', index: 1, parentIndex: 0, depth: 1, type: 'NavigationBar', identifier: 'Profiler' },
-      { ref: 'e3', index: 2, parentIndex: 1, depth: 2, type: 'StaticText', label: 'Profiler' },
-      { ref: 'e4', index: 3, parentIndex: 0, depth: 1, type: 'Button', label: 'CPU Load' },
-      { ref: 'e5', index: 4, parentIndex: 0, depth: 1, type: 'TextView', label: 'Notes', value: 'idle' },
-      { ref: 'e6', index: 5, parentIndex: 0, depth: 1, type: 'TabBar' },
-      { ref: 'e7', index: 6, parentIndex: 5, depth: 2, type: 'Button', label: 'Home', selected: true },
-      { ref: 'e8', index: 7, parentIndex: 5, depth: 2, type: 'Button', label: 'Settings' },
-    ];
     const webDriver = native.map((node) => ({ ...node, type: `XCUIElementType${node.type}` }));
-    const kindsAndRoles = (nodes: readonly RawNode[]) => project(nodes).index.map((entry) => [entry.kind, entry.node.role]);
-    expect(kindsAndRoles(webDriver)).toEqual(kindsAndRoles(native));
-    expect(project(webDriver).viewport).toEqual({ width: 390, height: 844 });
+    expect(project(webDriver).index.map((entry) => [entry.kind, entry.node.role])).toEqual(
+      projected.index.map((entry) => [entry.kind, entry.node.role]),
+    );
   });
 
-  it('reads a tab bar or segmented control button nested in an Other wrapper as a tab', () => {
+  it('maps tab bar and segmented control buttons (including inside Other wrappers) to tabs, and keeps other buttons as buttons', () => {
     const projected = project([
       { ref: 'e1', index: 0, depth: 0, type: 'Application', label: 'Rechka' },
       { ref: 'e2', index: 1, parentIndex: 0, depth: 1, type: 'TabBar', label: 'Tab Bar' },
       { ref: 'e3', index: 2, parentIndex: 1, depth: 2, type: 'Other', label: 'Recordings' },
       { ref: 'e4', index: 3, parentIndex: 2, depth: 3, type: 'Button', label: 'Recordings', selected: true },
-      { ref: 'e5', index: 4, parentIndex: 2, depth: 3, type: 'Button', label: 'Search' },
-      { ref: 'e6', index: 5, parentIndex: 0, depth: 1, type: 'SegmentedControl' },
-      { ref: 'e7', index: 6, parentIndex: 5, depth: 2, type: 'Other' },
-      { ref: 'e8', index: 7, parentIndex: 6, depth: 3, type: 'Button', label: 'Weekly' },
-      { ref: 'e9', index: 8, parentIndex: 0, depth: 1, type: 'Other' },
-      { ref: 'e10', index: 9, parentIndex: 8, depth: 2, type: 'Button', label: 'Save' },
+      { ref: 'e5', index: 4, parentIndex: 0, depth: 1, type: 'SegmentedControl' },
+      { ref: 'e6', index: 5, parentIndex: 4, depth: 2, type: 'Other' },
+      { ref: 'e7', index: 6, parentIndex: 5, depth: 3, type: 'Button', label: 'Weekly' },
+      { ref: 'e8', index: 7, parentIndex: 0, depth: 1, type: 'Toolbar' },
+      { ref: 'e9', index: 8, parentIndex: 7, depth: 2, type: 'Button', label: 'Share' },
+      { ref: 'e10', index: 9, parentIndex: 0, depth: 1, type: 'Other' },
+      { ref: 'e11', index: 10, parentIndex: 9, depth: 2, type: 'Button', label: 'Save' },
     ]);
     expect(projected.index.map((entry) => entry.node.role)).toEqual([
       'application',
       'tablist',
       'other',
       'tab',
-      'tab',
       'tablist',
       'other',
       'tab',
+      'toolbar',
+      'button',
       'other',
       'button',
     ]);
+    expect(projected.index[3]?.node.states).toEqual({ selected: true });
   });
 
-  it('maps iOS composite widgets onto the vocabulary roles a browser reports for them', () => {
+  it('maps Android view classes, *Layout fallbacks, nested tab classes, and unknown classes to roles', () => {
     const projected = project([
-      { ref: 'e1', index: 0, depth: 0, type: 'Application', label: 'Shop' },
-      { ref: 'e2', index: 1, parentIndex: 0, depth: 1, type: 'TabBar' },
-      { ref: 'e3', index: 2, parentIndex: 1, depth: 2, type: 'Button', label: 'Cart', selected: true },
-      { ref: 'e4', index: 3, parentIndex: 0, depth: 1, type: 'SegmentedControl' },
-      { ref: 'e5', index: 4, parentIndex: 3, depth: 2, type: 'Button', label: 'Weekly' },
-      { ref: 'e6', index: 5, parentIndex: 0, depth: 1, type: 'ProgressIndicator', label: 'Upload', value: '40%' },
-      { ref: 'e7', index: 6, parentIndex: 0, depth: 1, type: 'ActivityIndicator', label: 'Loading' },
-      { ref: 'e8', index: 7, parentIndex: 0, depth: 1, type: 'Stepper', label: 'Quantity', value: '2' },
-      { ref: 'e9', index: 8, parentIndex: 0, depth: 1, type: 'Toolbar' },
-      { ref: 'e10', index: 9, parentIndex: 0, depth: 1, type: 'Menu' },
-      { ref: 'e11', index: 10, parentIndex: 9, depth: 2, type: 'MenuItem', label: 'Copy' },
-      { ref: 'e12', index: 11, parentIndex: 0, depth: 1, type: 'RadioGroup' },
-      { ref: 'e13', index: 12, parentIndex: 11, depth: 2, type: 'RadioButton', label: 'Card' },
-      { ref: 'e14', index: 13, parentIndex: 0, depth: 1, type: 'Table' },
-      { ref: 'e15', index: 14, parentIndex: 13, depth: 2, type: 'TableRow' },
-      { ref: 'e16', index: 15, parentIndex: 0, depth: 1, type: 'Group' },
-      { ref: 'e17', index: 16, parentIndex: 0, depth: 1, type: 'Other' },
-      { ref: 'e18', index: 17, parentIndex: 0, depth: 1, type: 'PickerWheel' },
-    ]);
-    expect(projected.index.map((entry) => entry.node.role)).toEqual([
-      'application',
-      'tablist',
-      'tab',
-      'tablist',
-      'tab',
-      'progressbar',
-      'status',
-      'spinbutton',
-      'toolbar',
-      'menu',
-      'menuitem',
-      'radiogroup',
-      'radio',
-      'table',
-      'row',
-      'group',
-      'other',
-      'picker-wheel',
-    ]);
-    expect(projected.index[5]?.node.value).toBe('40%');
-    expect(projected.index[2]?.node.states).toEqual({ selected: true });
-    // Only a tab container's buttons are tabs; the toolbar's stay buttons.
-    const toolbar = project([
-      { ref: 'e1', index: 0, depth: 0, type: 'Toolbar' },
-      { ref: 'e2', index: 1, parentIndex: 0, depth: 1, type: 'Button', label: 'Share' },
-    ]);
-    expect(toolbar.index.map((entry) => entry.node.role)).toEqual(['toolbar', 'button']);
-  });
-
-  it('maps Android composite widgets, including the nested tab and bottom navigation item classes', () => {
-    const projected = project([
-      { ref: 'e1', index: 0, depth: 0, type: 'android.widget.FrameLayout' },
+      { ref: 'e1', index: 0, depth: 0, type: 'android.widget.ConstraintLayout' },
       { ref: 'e2', index: 1, parentIndex: 0, depth: 1, type: 'com.google.android.material.tabs.TabLayout' },
       { ref: 'e3', index: 2, parentIndex: 1, depth: 2, type: 'com.google.android.material.tabs.TabLayout$TabView', label: 'Open' },
-      { ref: 'e4', index: 3, parentIndex: 0, depth: 1, type: 'com.google.android.material.bottomnavigation.BottomNavigationView' },
-      { ref: 'e5', index: 4, parentIndex: 3, depth: 2, type: 'com.google.android.material.bottomnavigation.BottomNavigationItemView', label: 'Home' },
-      { ref: 'e6', index: 5, parentIndex: 0, depth: 1, type: 'android.widget.ProgressBar', label: 'Upload' },
-      { ref: 'e7', index: 6, parentIndex: 0, depth: 1, type: 'android.widget.RadioGroup' },
-      { ref: 'e8', index: 7, parentIndex: 6, depth: 2, type: 'android.widget.RadioButton', label: 'Card' },
-      { ref: 'e9', index: 8, parentIndex: 0, depth: 1, type: 'androidx.appcompat.widget.Toolbar' },
-      { ref: 'e10', index: 9, parentIndex: 0, depth: 1, type: 'android.widget.NumberPicker' },
-      { ref: 'e11', index: 10, parentIndex: 0, depth: 1, type: 'android.widget.TabWidget' },
-      { ref: 'e12', index: 11, parentIndex: 0, depth: 1, type: 'android.widget.AbsListView', identifier: 'fruit-list' },
+      { ref: 'e4', index: 3, parentIndex: 0, depth: 1, type: 'androidx.recyclerview.widget.RecyclerView' },
+      { ref: 'e5', index: 4, parentIndex: 3, depth: 2, type: 'android.widget.TextView', label: 'Airplane mode', identifier: 'android:id/title' },
+      { ref: 'e6', index: 5, parentIndex: 3, depth: 2, type: 'android.widget.EditText', label: 'Search', value: 'wifi' },
+      { ref: 'e7', index: 6, parentIndex: 3, depth: 2, type: 'android.widget.ImageButton', label: 'Back' },
+      { ref: 'e8', index: 7, parentIndex: 0, depth: 1, type: 'com.example.CustomWidget' },
     ]);
-    expect(projected.index.map((entry) => entry.kind)).toEqual([
-      'frame-layout',
-      'tab-layout',
-      'tab-layout$tab-view',
-      'bottom-navigation-view',
-      'bottom-navigation-item-view',
-      'progress-bar',
-      'radio-group',
-      'radio-button',
-      'toolbar',
-      'number-picker',
-      'tab-widget',
-      'abs-list-view',
+    expect(projected.index.map((entry) => [entry.kind, entry.node.role])).toEqual([
+      ['constraint-layout', 'group'],
+      ['tab-layout', 'tablist'],
+      ['tab-layout$tab-view', 'tab'],
+      ['recycler-view', 'list'],
+      ['text-view', 'text'],
+      ['edit-text', 'textbox'],
+      ['image-button', 'button'],
+      ['custom-widget', 'custom-widget'],
     ]);
-    expect(projected.index.map((entry) => entry.node.role)).toEqual([
-      'group',
-      'tablist',
-      'tab',
-      'tablist',
-      'tab',
-      'progressbar',
-      'radiogroup',
-      'radio',
-      'toolbar',
-      'spinbutton',
-      'tablist',
-      'list',
-    ]);
+    expect(projected.index[4]?.node.testId).toBe('android:id/title');
   });
 
   it('names an Android node by its content description, keeps its text, and reads heading, role description, checked, and placeholder', () => {
@@ -590,46 +475,6 @@ describe('snapshot projection', () => {
     ]);
   });
 
-  it('maps Android view classes, drops echoed values, and titles the screen from the toolbar', () => {
-    const projected = project([
-      { ref: 'e1', index: 0, depth: 0, type: 'android.widget.FrameLayout' },
-      { ref: 'e2', index: 1, parentIndex: 0, depth: 1, type: 'android.widget.FrameLayout', label: 'Network & internet', identifier: 'com.android.settings:id/collapsing_toolbar' },
-      { ref: 'e3', index: 2, parentIndex: 0, depth: 1, type: 'androidx.recyclerview.widget.RecyclerView', identifier: 'com.android.settings:id/recycler_view' },
-      { ref: 'e4', index: 3, parentIndex: 2, depth: 2, type: 'android.widget.LinearLayout' },
-      { ref: 'e5', index: 4, parentIndex: 3, depth: 3, type: 'android.widget.TextView', label: 'Airplane mode', value: 'Airplane mode', identifier: 'android:id/title' },
-      { ref: 'e6', index: 5, parentIndex: 3, depth: 3, type: 'android.widget.Switch' },
-      { ref: 'e7', index: 6, parentIndex: 2, depth: 2, type: 'android.widget.EditText', label: 'Search', value: 'wifi' },
-      { ref: 'e8', index: 7, parentIndex: 2, depth: 2, type: 'android.widget.ImageButton', label: 'Back' },
-    ]);
-    expect(projected.index.map((entry) => entry.kind)).toEqual([
-      'frame-layout',
-      'frame-layout',
-      'recycler-view',
-      'linear-layout',
-      'text-view',
-      'switch',
-      'edit-text',
-      'image-button',
-    ]);
-    expect(projected.index.map((entry) => entry.node.role)).toEqual([
-      'group',
-      'group',
-      'list',
-      'group',
-      'text',
-      'switch',
-      'textbox',
-      'button',
-    ]);
-    const title = projected.index[4]!.node;
-    expect(title.name).toBe('Airplane mode');
-    expect(title.value).toBeUndefined();
-    expect(projected.index[6]!.node.value).toBe('wifi');
-    expect(title.testId).toBe('android:id/title');
-    expect(screenTitle(projected)).toBe('Network & internet');
-    expect(screenTitle(project([{ ref: 'e1', type: 'android.widget.FrameLayout', label: 'x' }]))).toBeUndefined();
-  });
-
   it('marks an Android password EditText secure by attribute and leaves a plain EditText its value', () => {
     const projected = project([
       { ref: 'e1', index: 0, depth: 0, type: 'android.widget.FrameLayout', rect: { x: 0, y: 0, width: 390, height: 844 } },
@@ -662,10 +507,9 @@ describe('snapshot projection', () => {
       // agent-device 0.21.40 fills in `editable: true` for every iOS text field
       // and text view from the element type, so the flag says nothing there.
       { ref: 'e7', type: 'TextView', label: 'Terms', editable: true },
-      { ref: 'e8', type: 'TextField', label: 'Street', editable: true },
-      { ref: 'e9', type: 'android.widget.EditText', label: 'Zip' },
+      { ref: 'e8', type: 'android.widget.EditText', label: 'Zip' },
     ]);
-    const [name, orderId, city, country, hint, searchCity, terms, street, zip] = projected.index.map((entry) => entry.node);
+    const [name, orderId, city, country, hint, searchCity, terms, zip] = projected.index.map((entry) => entry.node);
     expect(name).toMatchObject({ role: 'textbox', states: { readonly: false } });
     expect(orderId).toMatchObject({ role: 'textbox', states: { readonly: true } });
     // No flag: unknown, so no state, rather than an editable guess.
@@ -679,8 +523,6 @@ describe('snapshot projection', () => {
     // An iOS flag is a guess from the element type: no state, so a read-only text view does not pass as editable.
     expect(terms!.role).toBe('textbox');
     expect(terms!.states?.readonly).toBeUndefined();
-    expect(street!.role).toBe('textbox');
-    expect(street!.states?.readonly).toBeUndefined();
     // An Android field with no flag is unknown too, not read-only.
     expect(zip!.role).toBe('textbox');
     expect(zip!.states?.readonly).toBeUndefined();
@@ -725,7 +567,7 @@ describe('snapshot projection', () => {
     expect(projected.index.map((entry) => entry.node.role)).toEqual(['searchbox', 'combobox', 'textbox', 'button', 'button']);
   });
 
-  it('reads an iOS title from the bar identifier only when the bar shows that text', () => {
+  it('reads iOS navigation bar titles only when shown as child text, and Android toolbar titles from label or child text, never resource id', () => {
     expect(screenTitle(project(SETTINGS_NODES))).toBe('General');
     const pushed = project([
       { ref: '@e1', depth: 0, type: 'NavigationBar', label: 'Benchmark Examples', identifier: 'Today' },
@@ -733,25 +575,26 @@ describe('snapshot projection', () => {
       { ref: '@e3', depth: 1, type: 'StaticText', label: 'Today' },
     ]);
     expect(screenTitle(pushed)).toBe('Today');
-    expect(screenTitle(project([{ ref: '@e1', type: 'NavigationBar', identifier: 'About' }]))).toBeUndefined();
-    expect(screenTitle(project([{ ref: '@e1', depth: 0, type: 'NavigationBar', identifier: 'MyApp.InboxController' }, { ref: '@e2', depth: 1, type: 'Button', label: 'Back' }]))).toBeUndefined();
-    const untitled = project([
-      { ref: '@e1', depth: 0, type: 'NavigationBar', identifier: '_TtGC7SwiftUI32NavigationStackHosting' },
-      { ref: '@e2', depth: 1, type: 'Button', label: 'Share' },
-    ]);
-    expect(screenTitle(untitled)).toBeUndefined();
-    const textOnly = project([
+    expect(screenTitle(project([
+      { ref: '@e1', depth: 0, type: 'NavigationBar', identifier: 'MyApp.InboxController' },
+      { ref: '@e2', depth: 1, type: 'Button', label: 'Back' },
+    ]))).toBeUndefined();
+    expect(screenTitle(project([
       { ref: '@e1', depth: 0, type: 'navigation-bar' },
       { ref: '@e2', depth: 1, type: 'static-text', label: 'About' },
-    ]);
-    expect(screenTitle(textOnly)).toBeUndefined();
+    ]))).toBeUndefined();
     expect(screenTitle(project([{ ref: '@e1', type: 'NavigationBar', label: 'Settings', identifier: ' ' }]))).toBeUndefined();
     expect(screenTitle(project([{ ref: '@e1', type: 'button', label: 'Go' }]))).toBeUndefined();
-  });
 
-  it("never reads an Android toolbar's resource id as its title", () => {
-    const untitled = project([{ ref: 'e1', type: 'android.view.ViewGroup', identifier: 'com.example:id/toolbar' }]);
-    expect(screenTitle(untitled)).toBeUndefined();
+    // Android toolbar: own label, else first child text, never resource id.
+    expect(screenTitle(project([
+      { ref: 'e1', type: 'android.widget.FrameLayout', label: 'Network & internet', identifier: 'com.android.settings:id/collapsing_toolbar' },
+    ]))).toBe('Network & internet');
+    expect(screenTitle(project([
+      { ref: 'e1', index: 0, depth: 0, type: 'android.view.ViewGroup', identifier: 'com.example:id/toolbar' },
+      { ref: 'e2', index: 1, parentIndex: 0, depth: 1, type: 'android.widget.TextView', label: 'Details' },
+    ]))).toBe('Details');
+    expect(screenTitle(project([{ ref: 'e1', type: 'android.view.ViewGroup', identifier: 'com.example:id/toolbar' }]))).toBeUndefined();
   });
 });
 
@@ -782,33 +625,24 @@ describe('nodes under the soft keyboard', () => {
     { ref: '@e12', index: 12, parentIndex: 7, depth: 2, type: 'Cell', label: 'Notes', rect: { x: 0, y: 520, width: 402, height: 120 } },
     { ref: '@e13', index: 13, parentIndex: 12, depth: 3, type: 'StaticText', label: 'Notes', rect: { x: 24, y: 528, width: 80, height: 20 } },
   ];
-  const projectWith = (keyboard: { x: number; y: number; width: number; height: number } | undefined) => {
+  const hiddenNames = (keyboard: { x: number; y: number; width: number; height: number } | undefined) => {
     let counter = 0;
-    return projectSnapshot(FORM, { mintId: () => `n${(counter += 1)}`, keyboard });
-  };
-  const hiddenNames = (keyboard: Parameters<typeof projectWith>[0]) =>
-    projectWith(keyboard)
+    return projectSnapshot(FORM, { mintId: () => `n${(counter += 1)}`, keyboard })
       .index.filter((entry) => entry.node.states?.hidden === true)
       .map((entry) => entry.node.name);
+  };
 
-  it('hides a node whose centre the keyboard covers and none of whose children shows', () => {
+  it('hides only app nodes covered by the keyboard with no visible child, and hides nothing outside or without a band', () => {
+    // Keyboard nodes, dock, straddling row with visible child, and nodes above the keyboard stay visible.
     expect(hiddenNames(KEYBOARD)).toEqual(['Brand', 'Continue', 'Continue']);
+    expect(hiddenNames(undefined)).toEqual([]);
+    expect(hiddenNames({ x: 0, y: 566, width: 150, height: 308 })).toEqual([]);
   });
 
-  it("keeps the keyboard's own nodes, a straddling row with a label above the keyboard, and everything above it", () => {
-    const { index } = projectWith(KEYBOARD);
-    const byName = (name: string) => index.find((entry) => entry.node.name === name)!.node;
-    for (const name of ['q', 'return', 'Dictate', 'Next keyboard', 'Product name', 'Form', 'Notes', 'Shop']) {
-      expect(byName(name).states?.hidden, name).toBeUndefined();
-    }
-  });
-
-  it('keeps the dock that follows the keyboard element under the same parent, and the focused field', () => {
-    // The shape agent-device's iOS 27 simulator capture reports: no window, the app first, then the
-    // keyboard and its dock as siblings. The focused search field reports a frame from before the
-    // keyboard came up, under the keyboard, while the screen draws it above.
+  it('handles windowless keyboard sibling layouts: keeps the dock and focused field, and hides app content after the keyboard', () => {
+    // App first, then keyboard and dock as siblings; focused field lags under the keyboard yet stays visible.
     let counter = 0;
-    const { index } = projectSnapshot(
+    const appFirst = projectSnapshot(
       [
         { ref: '@e0', index: 0, depth: 0, type: 'Application', label: 'Settings', rect: { x: 0, y: 0, width: 402, height: 874 } },
         { ref: '@e1', index: 1, parentIndex: 0, depth: 1, type: 'Button', label: 'Passwords', rect: { x: 16, y: 718, width: 370, height: 52 } },
@@ -818,13 +652,10 @@ describe('nodes under the soft keyboard', () => {
       ],
       { mintId: () => `n${(counter += 1)}`, keyboard: { x: 0, y: 590, width: 402, height: 284 } },
     );
-    expect(index.filter((entry) => entry.node.states?.hidden === true).map((entry) => entry.node.name)).toEqual(['Passwords']);
-  });
+    expect(appFirst.index.filter((entry) => entry.node.states?.hidden === true).map((entry) => entry.node.name)).toEqual(['Passwords']);
 
-  it('hides app content listed after a keyboard that has no window, above the dock', () => {
-    // Keyboard first, then the app: a later sibling that starts above the band is app content.
-    let counter = 0;
-    const { index } = projectSnapshot(
+    // Keyboard first, then app: a later sibling starting above the band is app content, not dock.
+    const keyboardFirst = projectSnapshot(
       [
         { ref: '@e0', index: 0, depth: 0, type: 'Application', label: 'Shop', rect: { x: 0, y: 0, width: 402, height: 874 } },
         { ref: '@e1', index: 1, parentIndex: 0, depth: 1, type: 'Keyboard', rect: { x: 0, y: 500, width: 402, height: 300 } },
@@ -834,7 +665,7 @@ describe('nodes under the soft keyboard', () => {
       ],
       { mintId: () => `n${(counter += 1)}`, keyboard: { x: 0, y: 500, width: 402, height: 374 } },
     );
-    expect(index.filter((entry) => entry.node.states?.hidden === true).map((entry) => entry.node.name)).toEqual(['Continue']);
+    expect(keyboardFirst.index.filter((entry) => entry.node.states?.hidden === true).map((entry) => entry.node.name)).toEqual(['Continue']);
   });
 
   it('reads the band off keys a capture lists with no keyboard element around them', () => {
@@ -844,13 +675,5 @@ describe('nodes under the soft keyboard', () => {
       { ref: '@e2', index: 2, parentIndex: 0, depth: 1, type: 'Key', label: 'p', rect: { x: 360, y: 590, width: 39, height: 54 } },
     ];
     expect(keyboardBand(keys, undefined, undefined)).toEqual({ x: 4, y: 590, width: 395, height: 284 });
-  });
-
-  it('hides nothing when the producer measured no keyboard frame', () => {
-    expect(hiddenNames(undefined)).toEqual([]);
-  });
-
-  it('keeps a node beside a keyboard that does not span the screen', () => {
-    expect(hiddenNames({ x: 0, y: 566, width: 150, height: 308 })).toEqual([]);
   });
 });

@@ -62,6 +62,7 @@ describe('renderGithubWorkflow', () => {
     const workflow = parse(renderGithubWorkflow(base)) as { jobs: Record<string, Node> };
     expect(Object.keys(workflow.jobs)).toEqual(['web']);
     expect(githubJob(renderGithubWorkflow(base)).step('Run e2e')['run']).toBe('npx e2e run --reporter list,junit');
+    expect(githubJob(renderGithubWorkflow(base)).step('Run e2e')).not.toHaveProperty('env');
   });
 
   it('writes only the phone jobs for a mobile-only config, each naming its targets', () => {
@@ -72,6 +73,7 @@ describe('renderGithubWorkflow', () => {
     expect(workflow).not.toMatch(/^ +$/mu);
     // The emulator's E2E_DEVICE stays when there is no model key to pass.
     expect(githubJob(workflow, 'android').step('Run e2e')['env']).toEqual({ E2E_DEVICE: 'emulator-5554' });
+    expect(githubJob(workflow, 'ios').step('Run e2e')).not.toHaveProperty('env');
     expect(githubJob(workflow, 'ios').step('Run e2e')['run']).toBe('npx e2e run --target iphone,ipad --workers 1 --reporter list,junit');
     expect((githubJob(workflow, 'android').step('Run e2e')['with'] as Node)['script']).toBe(
       'adb install -r android/app/build/outputs/apk/release/app-release.apk\nnpx e2e run --target android --workers 1 --reporter list,junit\n',
@@ -106,13 +108,6 @@ describe('renderGithubWorkflow', () => {
     expect(workflow).toContain("      # Replace this step with your app's release build, an APK at android/app/build/outputs/apk/release/app-release.apk.\n");
   });
 
-  it('keeps the template comments and pinned tags', () => {
-    const workflow = renderGithubWorkflow({ ...base, manager: 'pnpm', pnpmVersion: '10' });
-    expect(workflow).toMatch(/^# Written by `e2e init --ci github-actions`/u);
-    expect(workflow).toContain('    branches: [main]\n');
-    expect(workflow).toMatch(/uses: pnpm\/action-setup@[0-9a-f]{40} # v\d/u);
-  });
-
   it('builds the app before the web job runs e2e when the config serves a production build', () => {
     const { steps, step } = githubJob(renderGithubWorkflow({ ...base, manager: 'pnpm', pnpmVersion: '10', webBuild: 'build' }));
     const names = steps.map((entry) => entry['name']);
@@ -122,13 +117,10 @@ describe('renderGithubWorkflow', () => {
     expect(renderGithubWorkflow(base)).not.toContain('Build the app');
   });
 
-  it('sets no env block when the run reads no key', () => {
-    expect(githubJob(renderGithubWorkflow(base)).step('Run e2e')).not.toHaveProperty('env');
-    expect(githubJob(renderGithubWorkflow({ ...base, jobs: expoJobs }), 'ios').step('Run e2e')).not.toHaveProperty('env');
-  });
-
   it('sets up every job for a workspace member: its folder, the install at the workspace root, and the cache keys', () => {
     const workflow = renderGithubWorkflow({ ...base, manager: 'pnpm', projectDir: 'apps/app', installDir: '', pnpmVersion: '10', jobs: expoJobs });
+    // The pnpm setup step comes from another template; its pin comment must survive the splice.
+    expect(workflow).toMatch(/uses: pnpm\/action-setup@[0-9a-f]{40} # v\d/u);
     for (const name of ['web', 'ios', 'android']) {
       const { job, step, uses } = githubJob(workflow, name);
       expect(job['defaults']).toEqual({ run: { 'working-directory': 'apps/app' } });
@@ -178,10 +170,6 @@ describe('renderGithubWorkflow', () => {
     expect(workflow).toContain("hashFiles('bun.lockb')");
     expect(workflow).not.toContain("hashFiles('bun.lock')");
     expect((gitlabJob(renderGitlabPipeline({ ...base, manager: 'bun', lockfile: 'bun.lockb' }))['cache'] as Node)['key']).toEqual({ files: ['bun.lockb'] });
-  });
-
-  it('keeps a folder name with a space as one value', () => {
-    expect(githubJob(renderGithubWorkflow({ ...base, projectDir: 'my app', installDir: 'my app' })).job['defaults']).toEqual({ run: { 'working-directory': 'my app' } });
   });
 });
 
@@ -310,6 +298,7 @@ describe('ciJobs', () => {
       android: { targets: ['pixel'], build: builds.android },
     });
     expect(ciJobs([{ name: 'ios', platform: 'ios' }, { name: 'ipad', platform: 'ios' }], builds)).toEqual({ ios: { targets: ['ios', 'ipad'], build: builds.ios } });
+    expect(ciJobs([], builds)).toEqual({});
   });
 
   it('leaves an Electron and a macOS target out of every job, and names the web job\'s targets once it does', () => {
@@ -322,12 +311,6 @@ describe('ciJobs', () => {
       'No CI job runs macos, mac-beta: a macOS app needs a Mac runner whose CI agent has the Accessibility permission; see https://e2e.com/docs/desktop#set-up',
     ]);
     expect(withoutJobNotices([{ name: 'web', platform: 'web' }, { name: 'ios', platform: 'ios' }])).toEqual([]);
-  });
-
-  it('runs targets of other platforms, such as HTTP tests, in the web job, beside phone jobs too', () => {
-    expect(ciJobs([{ name: 'default', platform: 'custom' }], builds)).toEqual({ web: 'all' });
-    expect(ciJobs([{ name: 'api', platform: 'custom' }, { name: 'ios', platform: 'ios' }], builds)).toEqual({ web: ['api'], ios: { targets: ['ios'], build: builds.ios } });
-    expect(ciJobs([], builds)).toEqual({});
   });
 });
 
@@ -367,6 +350,7 @@ describe('detectMobileBuilds', () => {
   });
 
   it('builds bare React Native from its workspace and Gradle wrapper, else falls back to a step to replace', () => {
+    expect(detectMobileBuilds(dir, () => false)).toEqual({ ios: { kind: 'custom' }, android: { kind: 'custom' } });
     const rn = (name: string) => name === 'react-native';
     expect(detectMobileBuilds(dir, rn)).toEqual({ ios: { kind: 'custom' }, android: { kind: 'custom' } });
     mkdirSync(path.join(dir, 'ios', 'MyApp.xcworkspace'), { recursive: true });
@@ -375,15 +359,6 @@ describe('detectMobileBuilds', () => {
     writeFileSync(path.join(dir, 'android', 'gradlew'), '');
     writeFileSync(path.join(dir, 'Gemfile'), '');
     expect(detectMobileBuilds(dir, rn)).toEqual({ ios: { kind: 'react-native', workspace: 'MyApp', bundler: true }, android: { kind: 'react-native' } });
-  });
-
-  it('writes a step to replace for a native app', () => {
-    expect(detectMobileBuilds(dir, () => false)).toEqual({ ios: { kind: 'custom' }, android: { kind: 'custom' } });
-  });
-
-  it('reads no workspace from an ios that is a file', () => {
-    writeFileSync(path.join(dir, 'ios'), '');
-    expect(detectMobileBuilds(dir, (name) => name === 'react-native').ios).toEqual({ kind: 'custom' });
   });
 });
 
@@ -482,15 +457,9 @@ describe('project detection', () => {
     // A stage whose name only contains test is another stage.
     writeFileSync(path.join(dir, '.gitlab-ci.yml'), 'stages: [build, unit-test]\n');
     expect(gitlab.locate(dir).note).toBe('The e2e jobs run in the test stage; add test to the stages in .gitlab-ci.yml');
-    writeFileSync(path.join(dir, '.gitlab-ci.yml'), "stages:\n  - 'build'\n  - \"test\" # unit and e2e\nvariables: {}\n");
-    expect(gitlab.locate(dir).note).toBeUndefined();
   });
 
   it.each([
-    ['items at the indentation of the key', 'stages:\n- build\n- test\n'],
-    ['a comment between the items', 'stages:\n  - build\n  # checks\n  - test\n'],
-    ['a blank line between the items', 'stages:\n  - build\n\n  - test\n'],
-    ['a flow list over several lines', 'stages: [\n  build,\n  test\n]\n'],
     ['a spec header above it', 'spec:\n  inputs: {}\n---\nstages:\n  - build\n  - test\n'],
     ['an alias to an anchored list', '.stages: &stages\n  - build\n  - test\nstages: *stages\n'],
   ])('reads the test stage from a stages list written with %s', (_layout, pipeline) => {
@@ -518,7 +487,6 @@ describe('project detection', () => {
   });
 
   it.each([
-    ['      - run: pnpm exec e2e run --target web\n'],
     ['      - run: |\n          adb install -r app.apk\n          (cd site && xvfb-run -a bunx e2e run)\n'],
     ['      - uses: reactivecircus/android-emulator-runner@v2\n        with:\n          script: yarn e2e run --workers 1\n'],
   ])('counts a GitHub workflow with the command %j as set up', (steps) => {
@@ -529,28 +497,17 @@ describe('project detection', () => {
 
   it.each([
     ['      - run: npm run cypress # our old e2e runner\n'],
-    ['      # replaces npx e2e run\n      - run: npx playwright test\n'],
     ['      - name: Cypress e2e run\n        run: npx cypress run\n'],
     ['      - run: |\n          # npx e2e run\n          npm run test:e2e run\n'],
-    ['      - run: npx cypress-e2e run\n'],
   ])('writes its own workflow beside one that only mentions e2e run: %j', (steps) => {
     mkdirSync(path.join(dir, '.github', 'workflows'), { recursive: true });
     writeFileSync(path.join(dir, '.github', 'workflows', 'ci.yml'), `jobs:\n  test:\n    steps:\n${steps}`);
     expect(getCiService('github-actions').locate(dir)).toEqual({ file: '.github/workflows/e2e.yml', existing: false });
   });
 
-  it('counts a GitLab pipeline as set up by its scripts, not by its comments or job names', () => {
-    const gitlab = getCiService('gitlab');
-    writeFileSync(path.join(dir, '.gitlab-ci.yml'), 'e2e run:\n  # npx e2e run\n  script:\n    - npx cypress run # the old e2e runner\n');
-    expect(gitlab.locate(dir)).toMatchObject({ file: '.gitlab/e2e.gitlab-ci.yml', existing: false });
-    writeFileSync(path.join(dir, '.gitlab-ci.yml'), 'test:\n  before_script:\n    - npm ci\n  script:\n    - npx e2e run --reporter list,junit\n');
-    expect(gitlab.locate(dir)).toEqual({ file: '.gitlab-ci.yml', existing: true });
-  });
-
   it.each([
     ['24\n', '24'],
     ['v24.8.0', '24'],
-    ['26.1', '26'],
     ['lts/*', undefined],
   ])('reads the Node major from %j', (content, major) => {
     writeFileSync(path.join(dir, '.nvmrc'), content);

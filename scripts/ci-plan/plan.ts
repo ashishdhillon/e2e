@@ -67,6 +67,7 @@ export const INSTALL_SMOKE: readonly string[] = [
   '@e2e-dev/desktop',
   '@e2e-dev/desktop-darwin-arm64',
   '@e2e-dev/desktop-darwin-x64',
+  '@e2e-dev/desktop-win32-x64',
 ];
 
 /** Packages of the `packages` leg whose tests launch Chromium; the others fake every browser they lease. */

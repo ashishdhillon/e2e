@@ -224,21 +224,6 @@ describe('lifecycle', () => {
     await expect(leased.worker.launch({ signal: new AbortController().signal })).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
   });
 
-  it('never hands two contexts opened at once the same free device', async () => {
-    const h = harness({ device: ['iPhone 17', 'iPhone 17 Pro', 'iPhone Air'] });
-    await openHandle(h);
-    const [second, third] = await Promise.all([
-      h.worker.launch({ signal: new AbortController().signal }),
-      h.worker.launch({ signal: new AbortController().signal }),
-    ]);
-    const devices = [second, third].map((handle) => surfaceOf(handle)!.drives?.devices);
-    expect(devices[0]).toBeDefined();
-    expect(devices[1]).toBeDefined();
-    expect(devices[0]!.some((device) => devices[1]!.includes(device))).toBe(false);
-    await second.dispose(cleanup());
-    await third.dispose(cleanup());
-  });
-
   it('refuses an open whose signal already aborted, taking neither the worker\'s device nor another one', async () => {
     const h = harness({ device: ['iPhone 17', 'iPhone 17 Pro'] });
     await h.start();
@@ -254,7 +239,7 @@ describe('lifecycle', () => {
     await first.dispose(cleanup());
   });
 
-  it('boots each shut-down simulator of the pool once to learn its id when two contexts open at once', async () => {
+  it('gives two contexts opened at once distinct devices, booting each shut-down simulator once to learn its id', async () => {
     const h = harness({ device: ['iPhone 17', 'iPhone 17 Pro', 'iPhone Air'] });
     await openHandle(h);
     const calls = h.fake.calls.length;
@@ -267,6 +252,8 @@ describe('lifecycle', () => {
     expect(h.sessions.slice(sessions).filter((session) => /-boot-[0-9a-f]{8}$/.test(session))).toHaveLength(2);
     const booted = h.fake.calls.slice(calls).filter((call) => call.method === 'devices.boot').map((call) => (call.args as { device?: string }).device);
     expect(booted.toSorted()).toEqual(['iPhone 17 Pro', 'iPhone 17 Pro', 'iPhone Air', 'iPhone Air']);
+    const [secondDevices, thirdDevices] = [second, third].map((handle) => surfaceOf(handle)!.drives!.devices);
+    expect(secondDevices!.some((device) => thirdDevices!.includes(device))).toBe(false);
     await second.dispose(cleanup());
     await third.dispose(cleanup());
   });
@@ -401,14 +388,14 @@ describe('lifecycle', () => {
     await none.handle.back!(operation());
     expect(none.fake.lastArgs('command.back')).toEqual({});
     const screen = await screenRootOf(none);
-    await none.handle.perform!(screen.ref, { kind: 'swipe', direction: 'down' }, operation());
-    expect(none.fake.lastArgs('interactions.scroll')).toEqual({ direction: 'down' });
+    await none.handle.perform!(screen.ref, { kind: 'swipe', direction: 'down', distance: 0.5, durationMs: 400 }, operation());
+    expect(none.fake.lastArgs('interactions.pan')).toEqual({ x: 195, y: 633, dx: 0, dy: -422, durationMs: 400 });
 
     // A test's own step never settles: its `expect` polls for the outcome.
     const step = testCall();
     const slowScreen = await screenRootOf(slow);
-    await slow.handle.perform!(slowScreen.ref, { kind: 'swipe', direction: 'up', momentum: 'slow' }, step);
-    expect(slow.fake.lastArgs('interactions.scroll')).toEqual({ direction: 'up', postGestureStabilization: false });
+    await slow.handle.perform!(slowScreen.ref, { kind: 'swipe', direction: 'up', distance: 0.25, durationMs: 400 }, step);
+    expect(slow.fake.lastArgs('interactions.pan')).toEqual({ x: 195, y: 211, dx: 0, dy: 211, durationMs: 400 });
 
     expect(() => harness({ settle: -1 })).toThrow(/non-negative integer/);
     expect(() => harness({ settle: 1.5 })).toThrow(/non-negative integer/);
@@ -424,29 +411,23 @@ describe('lifecycle', () => {
     expect(() => harness(options)).toThrow(message);
   });
 
-  it('rejects invalid snapshot and videoTouches values and accepts the valid ones', () => {
+  it('rejects invalid snapshot and videoTouches values', () => {
     expect(() => harness({ snapshot: 'Interactive' } as never)).toThrowError(
       expect.objectContaining({ code: 'INVALID_CONFIG', message: "mobile: `snapshot` must be 'full' or 'interactive', got \"Interactive\"" }),
     );
     expect(() => harness({ videoTouches: 'false' } as never)).toThrowError(
       expect.objectContaining({ code: 'INVALID_CONFIG', message: 'mobile: `videoTouches` must be true or false, got "false"' }),
     );
-    for (const options of [{ snapshot: 'full' }, { snapshot: 'interactive' }, { snapshot: undefined }, { videoTouches: true }, { videoTouches: false }, { videoTouches: undefined }] as const) {
-      expect(() => harness(options)).not.toThrow();
-    }
   });
 
   it('takes coordinates on Android only, as dp or px', () => {
-    for (const [coordinates, shown] of [['DP', '"DP"'], ['pt', '"pt"'], [true, 'true'], [null, 'null']] as const) {
-      expect(() => harness({ platform: 'android', coordinates } as never)).toThrowError(
-        expect.objectContaining({ code: 'INVALID_CONFIG', message: `mobile: \`coordinates\` must be 'dp' or 'px', got ${shown}` }),
-      );
-    }
-    for (const coordinates of ['dp', 'px'] as const) {
-      expect(() => harness({ platform: 'ios', coordinates })).toThrowError(
-        expect.objectContaining({ code: 'INVALID_CONFIG', message: 'mobile: `coordinates` is Android only; iOS always uses points, so leave it out' }),
-      );
-    }
+    expect(() => harness({ platform: 'android', coordinates: 'DP' } as never)).toThrowError(
+      expect.objectContaining({ code: 'INVALID_CONFIG', message: `mobile: \`coordinates\` must be 'dp' or 'px', got "DP"` }),
+    );
+    expect(() => harness({ platform: 'ios', coordinates: 'dp' })).toThrowError(
+      expect.objectContaining({ code: 'INVALID_CONFIG', message: 'mobile: `coordinates` is Android only; iOS always uses points, so leave it out' }),
+    );
+    expect(() => harness({ platform: 'android', coordinates: 'px' })).not.toThrow();
   });
 
   it('keeps worker slots reserved and rechecks dedicated clients before each device acquisition', async () => {

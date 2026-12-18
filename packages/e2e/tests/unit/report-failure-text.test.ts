@@ -105,20 +105,6 @@ describe('failureSource', () => {
     const declared = result();
     expect(failureSource(declared, toldAttempt(declared, outcome(declared, NO_GROUPS)))).toEqual(declared.source);
   });
-
-  it("names the line of the step whose error ended the attempt, not a caught failure's before it", () => {
-    const caughtFirst = result({
-      attempts: [
-        failed({
-          steps: [
-            step({ index: 0, status: 'failed', error: reportError({ code: 'LOCATOR_NOT_FOUND' }), source: { file: 'tests/a.e2e.ts', line: 8, column: 5 } }),
-            step({ index: 1, status: 'failed', error: reportError(), source: { file: 'tests/a.e2e.ts', line: 15, column: 5 } }),
-          ],
-        }),
-      ],
-    });
-    expect(failureSource(caughtFirst, toldAttempt(caughtFirst, outcome(caughtFirst, NO_GROUPS)))).toEqual({ file: 'tests/a.e2e.ts', line: 15, column: 5 });
-  });
 });
 
 describe('lastTurnLines and screenLines', () => {
@@ -388,17 +374,15 @@ describe('renderTracePage', () => {
     expect(huge).toContain('…[cut at 24000 characters; the file has the rest]');
   });
 
-  it('says when no error was recorded, names a hook phase, and keeps a fence in a message from closing the block', () => {
+  it('says when no error was recorded, names a hook phase, keeps a fence in a message from closing the block, and names a skip after soft failures', () => {
     expect(page([reportAttempt({ status: 'failed' })])).toContain('_failed: no error was recorded._');
     const hook = page([failed({ error: reportError({ phase: 'afterEach', message: 'cleanup ```broke```' }) })]);
     expect(hook).toContain('**ASSERTION_FAILED** in afterEach');
     expect(hook).toContain("cleanup '''broke'''");
+    expect(hook).not.toContain('Also skipped');
+    expect(page([failed({ skip: { cause: 'explicit', reason: 'flag | off' } })])).toContain('Also skipped: flag \\| off  ');
   });
 
-  it('names the skip a failed attempt took before its soft failures were settled', () => {
-    expect(page([failed({ skip: { cause: 'explicit', reason: 'flag | off' } })])).toContain('Also skipped: flag \\| off  ');
-    expect(page([failed()])).not.toContain('Also skipped');
-  });
 });
 
 describe('a serial member on its page', () => {

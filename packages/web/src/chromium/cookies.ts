@@ -56,7 +56,8 @@ export async function setCookies(
       ...(cookie.secure === false && url.protocol === 'https:' ? {} : { url: url.href }),
       domain: url.hostname,
       secure: effectiveSecure,
-      path: url.pathname.slice(0, url.pathname.lastIndexOf('/') + 1),
+      // RFC 6265 default-path, as Playwright 1.66 sets it: `/api/login` scopes to `/api`, not `/api/`.
+      path: url.pathname.lastIndexOf('/') > 0 ? url.pathname.slice(0, url.pathname.lastIndexOf('/')) : '/',
     };
   });
   await root.send('Storage.setCookies', { cookies: batch, ...(browserContextId === undefined ? {} : { browserContextId }) });

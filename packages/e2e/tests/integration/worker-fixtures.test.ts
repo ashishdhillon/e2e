@@ -31,34 +31,49 @@ describe('worker fixtures', () => {
       ['../support.mjs?variant=base', '?variant=base'],
       ['../forward.mjs?e2e=blue', '?variant=base'],
       ['../support.mjs?variant=base&e2e=blue', '?variant=base&e2e=blue'],
-    ];
+      ['../forward.mjs?e2e=blue', '?variant=base'],
+      ['../support.mjs?variant=base&e2e=blue', '?variant=base&e2e=blue'],
+    ] as const;
     const tests = Object.fromEntries(imports.map(([specifier, search], index) => [
       `tests/${index}.e2e.ts`,
       `import { expect } from 'e2e';
-import { test } from ${JSON.stringify(specifier)};
-test('gets the fixture for its import', ({ value }) => {
-  expect(new URL(value).search).toBe(${JSON.stringify(search)});
+import { test, url } from ${JSON.stringify(specifier)};
+test('gets the fixture for its import', async ({ value }) => {
+  const expected = new URLSearchParams(${JSON.stringify(search)});
+  const fixture = new URL(value);
+  expect(fixture.searchParams.get('variant')).toBe(expected.get('variant'));
+  expect(fixture.searchParams.get('e2e')).toBe(expected.get('e2e'));
+  expect((await import(url)).test).toBe(test);
 });
 `,
     ]));
     const project = createProject({
       ...tests,
       'e2e.config.ts': workerFakeConfigSource(1),
-      'forward.mjs': "export { test } from './support.mjs?variant=base';",
+      'forward.mjs': "export { test, url } from './support.mjs?variant=base';",
       'support.mjs': `import { test as base } from 'e2e';
 import { appendFileSync } from 'node:fs';
+export const url = import.meta.url;
 export const test = base.extend({
   value: [async ({}, use) => {
     appendFileSync('setups.txt', new URL(import.meta.url).search + '\\n');
     await use(import.meta.url);
   }, { scope: 'worker' }],
 });
-test.beforeEach(() => {});
+test.beforeEach(() => { appendFileSync('hooks.txt', import.meta.url + '\\n'); });
 `,
     });
     try {
       runFixtureCLI(project.dir);
-      expect(readFileSync(path.join(project.dir, 'setups.txt'), 'utf8')).toBe('?variant=base\n?variant=base&e2e=blue\n');
+      const hooks = readFileSync(path.join(project.dir, 'hooks.txt'), 'utf8').trim().split('\n').map((url) => new URL(url).search);
+      expect(hooks).toHaveLength(imports.length);
+      for (const [index, [, search]] of imports.entries()) {
+        const query = new URLSearchParams(hooks[index]);
+        const expected = [...new URLSearchParams(search)];
+        if (index > 0) expected.push(['e2e', expect.any(String)]);
+        expect([...query]).toEqual(expected);
+      }
+      expect(readFileSync(path.join(project.dir, 'setups.txt'), 'utf8').trim().split('\n')).toEqual([hooks[0], hooks[2]]);
     } finally {
       project.cleanup();
     }

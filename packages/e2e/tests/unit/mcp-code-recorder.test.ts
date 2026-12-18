@@ -72,47 +72,45 @@ describe('run_code recorder', () => {
     expect(await recorder.end(new AbortController().signal)).toEqual({ unawaited: 0, lost: undefined });
   });
 
-  it('keeps each stopRecording as an action, though it answers with the videos', async () => {
+  it('keeps a test API call that answers but acts as an action, and a plain answer as a read', async () => {
     const recorder = recording();
-    let take = 0;
     const screen = recorder.wrap({
-      startRecording: () => Promise.resolve(),
-      stopRecording: () => Promise.resolve([{ path: `/artifacts/take-${String(++take)}.mp4` }]),
+      ...fakeScreen(),
+      stopRecording: () => Promise.resolve([{ path: '/artifacts/take-1.mp4' }]),
+      webMcp: {
+        listTools: async () => ['pay'],
+        callTool: async (name: string) => ({ name, ok: true }),
+      },
     }, 'screen', true);
-    await screen.startRecording();
     expect(await screen.stopRecording()).toEqual([{ path: '/artifacts/take-1.mp4' }]);
-    await screen.startRecording();
-    await screen.stopRecording();
-    expect(sources(recorder.outcomes)).toEqual(['await screen.startRecording();', 'await screen.stopRecording();', 'await screen.startRecording();', 'await screen.stopRecording();']);
+    expect(await screen.getByRole('row').screenshot('row')).toBe('/artifacts/row.png');
+    await screen.webMcp.listTools();
+    await screen.webMcp.callTool('pay');
+    expect(sources(recorder.outcomes)).toEqual([
+      'await screen.stopRecording();',
+      "await screen.getByRole('row').screenshot('row');",
+      'read: await screen.webMcp.listTools();',
+      "await screen.webMcp.callTool('pay');",
+    ]);
   });
 
-  it('tells a read of what the app logged from an action on the app', async () => {
+  it('reads what the app or a screen the code was given logged, and acts on the app or a service that happens to be named app', async () => {
     const recorder = recording();
     const { logs, errors, report } = logStreams();
     report('ready');
     const app = recorder.wrap({ open: () => Promise.resolve(), logs, errors }, 'app');
     await app.open();
     await app.logs.snapshot();
-    await app.errors.snapshot();
-    await app.logs.watch().snapshot();
-    expect(sources(recorder.outcomes)).toEqual([
-      'await app.open();',
-      'read: await app.logs.snapshot();',
-      'read: await app.errors.snapshot();',
-      'read: await app.logs.watch().snapshot();',
-    ]);
-  });
-
-  it('reads what a screen the code was given logged, and acts on a service that happens to be named app', async () => {
-    const recorder = recording();
-    const { logs, errors } = logStreams();
-    const context = recorder.wrap({ newScreen: () => Promise.resolve({ logs, errors, close: () => Promise.resolve() }) }, 'context');
+    const screen = logStreams();
+    const context = recorder.wrap({ newScreen: () => Promise.resolve({ logs: screen.logs, errors: screen.errors, close: () => Promise.resolve() }) }, 'context');
     const popup = await context.newScreen();
     await popup.errors.snapshot();
     await popup.logs.watch().snapshot();
     const services = recorder.wrap({ app: { logs: { snapshot: () => Promise.resolve(['sent']) } } }, 'services');
     await services.app.logs.snapshot();
     expect(sources(recorder.outcomes)).toEqual([
+      'await app.open();',
+      'read: await app.logs.snapshot();',
       'const newScreen1 = await context.newScreen();',
       'read: await newScreen1.errors.snapshot();',
       'read: await newScreen1.logs.watch().snapshot();',
@@ -143,29 +141,6 @@ describe('run_code recorder', () => {
     await new Promise((resolve) => setImmediate(resolve));
     report('after the call');
     expect(seen).toEqual([]);
-  });
-
-  it('keeps WebMCP calls that return data and treats tool discovery as a read', async () => {
-    const recorder = recording();
-    const screen = recorder.wrap({
-      webMcp: {
-        listTools: async () => ['pay'],
-        callTool: async (name: string) => ({ name, ok: true }),
-      },
-    }, 'screen', true);
-    await screen.webMcp.listTools();
-    await screen.webMcp.callTool('pay');
-    expect(sources(recorder.outcomes)).toEqual([
-      'read: await screen.webMcp.listTools();',
-      "await screen.webMcp.callTool('pay');",
-    ]);
-  });
-
-  it('keeps a locator screenshot as an action, though it answers with a path', async () => {
-    const recorder = recording();
-    const screen = recorder.wrap(fakeScreen(), 'screen', true);
-    expect(await screen.getByRole('row').screenshot('row')).toBe('/artifacts/row.png');
-    expect(sources(recorder.outcomes)).toEqual(["await screen.getByRole('row').screenshot('row');"]);
   });
 
   it('hands the real object what the code holds wrapped, and leaves the rest as it is', async () => {

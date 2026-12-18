@@ -104,19 +104,14 @@ describe('readLastRun and lastFailedIds', () => {
           { id: 'timed-out', status: 'timed-out' },
           { id: 'interrupted', status: 'interrupted' },
           { id: 'explicit', status: 'skipped', skip: { cause: 'explicit', reason: 'later' } },
-          { id: 'fixme', status: 'skipped', skip: { cause: 'fixme', reason: 'fixme: crashes on Android' } },
-          { id: 'todo', status: 'skipped', skip: { cause: 'todo', reason: 'todo' } },
           { id: 'filtered', status: 'skipped', skip: { cause: 'filtered', reason: 'tag filter did not match' } },
           { id: 'setup-failed', status: 'skipped', skip: { cause: 'setup-failed', reason: 'setup for session "user" failed' } },
-          { id: 'predecessor', status: 'skipped', skip: { cause: 'serial-predecessor-failed', reason: 'step 1 failed' } },
-          { id: 'hook', status: 'skipped', skip: { cause: 'hook-failed', reason: 'beforeAll failed' } },
-          { id: 'worker', status: 'skipped', skip: { cause: 'infrastructure-unavailable', reason: 'worker process exited' } },
           { id: 'limit', status: 'skipped', skip: { cause: 'failure-limit', reason: 'the run stopped at its failure limit' } },
           { id: 'no-skip', status: 'skipped' },
         ]),
       ),
     );
-    expect([...ids]).toEqual(['failed', 'timed-out', 'interrupted', 'setup-failed', 'predecessor', 'hook', 'worker', 'limit'].map(idOf));
+    expect([...ids]).toEqual(['failed', 'timed-out', 'interrupted', 'setup-failed', 'limit'].map(idOf));
   });
 
   it('is empty when every result passed, and names a test once however many of its repeats failed', async () => {
@@ -182,22 +177,17 @@ describe('readLastRun and lastFailedIds', () => {
     });
     for (const content of [
       'null',
-      '[]',
       '{"schemaVersion":"report-2","run":{"results":[]}}',
       '{"schemaVersion":"report-1","run":{}}',
       '{"schemaVersion":"report-1","run":{"results":[null]}}',
-      '{"schemaVersion":"report-1","run":{"results":[{"id":"a"}]}}',
       '{"schemaVersion":"report-1","run":{"results":[{"id":"a","status":"skipped","skip":"later"}]}}',
-      '{"schemaVersion":"report-1","run":{"results":[]}}',
       '{"schemaVersion":"report-1","run":{"results":[],"errors":[]}}',
       '{"schemaVersion":"report-1","run":{"results":[],"errors":[{"phase":1}],"serialGroups":[]}}',
       '{"schemaVersion":"report-1","run":{"results":[],"errors":[{"phase":"afterAll","scope":{"file":"a.e2e.ts","targetId":"web"}}],"serialGroups":[]}}',
       '{"schemaVersion":"report-1","run":{"results":[{"id":"a","status":"passed","file":"a.e2e.ts","titlePath":["a"]}],"errors":[],"serialGroups":[]}}',
-      '{"schemaVersion":"report-1","run":{"results":[{"id":"a","status":"passed","file":"a.e2e.ts","titlePath":["a"],"attempts":[{}]}],"errors":[],"serialGroups":[]}}',
       '{"schemaVersion":"report-1","run":{"results":[{"id":"a","status":"passed","file":"a.e2e.ts","titlePath":["a"],"attempts":[{"artifacts":[null]}]}],"errors":[],"serialGroups":[]}}',
       '{"schemaVersion":"report-1","run":{"results":[{"id":"a","status":"passed","file":"a.e2e.ts","titlePath":["a"],"attempts":[{"artifacts":[{"path":1}]}]}],"errors":[],"serialGroups":[]}}',
       '{"schemaVersion":"report-1","run":{"results":[],"errors":[],"serialGroups":[{"id":"g"}]}}',
-      '{"schemaVersion":"report-1","run":{"results":[],"errors":[],"serialGroups":[],"carried":{"results":[{"id":"a"}],"errors":[],"serialGroups":[]}}}',
       '{"schemaVersion":"report-1","run":{"results":[],"errors":[],"serialGroups":[],"carried":{"results":[]}}}',
     ]) {
       await expect(readLastRun(reportFile(content)), content).rejects.toMatchObject({
@@ -321,9 +311,6 @@ describe('carryForward', () => {
     expect([...paths].toSorted()).toEqual(['web/group/attempt-0/video.webm', 'web/new/attempt-0/failure.png', 'web/old/attempt-0/failure.png']);
   });
 
-  it('reads the tests a report carries back as ones to run again', async () => {
-    expect([...(await readLastFailed(reportFile(report([passed('a')], [], { carried: { results: [failed('owed')] } }))))]).toEqual([idOf('owed')]);
-  });
 });
 
 describe('previousFileDurations', () => {

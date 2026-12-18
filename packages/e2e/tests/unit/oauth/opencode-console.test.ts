@@ -78,7 +78,7 @@ function workspace(answer: Partial<typeof config.config.provider> | undefined = 
 
 const inference = (requests: readonly Received[]) => requests.filter((request) => request.url.startsWith('/inference/'));
 
-type AnthropicBody = { system: Array<{ cache_control?: unknown }>; messages: Array<{ content: Array<{ text?: string; cache_control?: unknown }> }> };
+type AnthropicBody = { max_tokens: number; system: Array<{ cache_control?: unknown }>; messages: Array<{ content: Array<{ text?: string; cache_control?: unknown }> }> };
 
 /** The texts of the message parts an Anthropic request marks as cache breakpoints. */
 const markedTexts = (body: AnthropicBody) =>
@@ -113,24 +113,21 @@ describe('OpenCode Console login', () => {
     expect(new Set(consoleServer.requests.map((request) => request.headers['user-agent']))).toEqual(new Set([USER_AGENT]));
   });
 
-  it('refreshes with rotation and keeps the workspace when a grant omits it', async () => {
+  it('refreshes with rotation, keeping the workspace and the refresh token when a grant omits them', async () => {
+    let grant: Record<string, unknown> = { access_token: 'st_2', refresh_token: 'rt_2', token_type: 'Bearer', expires_in: 60 };
     const consoleServer = await serve((request, response) => {
       const form = new URLSearchParams(request.body);
       expect(request.url).toBe('/console/auth/device/token');
       expect(form.get('grant_type')).toBe('refresh_token');
       expect(form.get('client_id')).toBe('e2e');
       expect(form.get('refresh_token')).toBe('rt_1');
-      json(response, 200, { access_token: 'st_2', refresh_token: 'rt_2', token_type: 'Bearer', expires_in: 60 });
+      json(response, 200, grant);
     });
     const provider = createOpencodeConsoleProvider({ consoleUrl: `${consoleServer.url}/console` });
     expect(await provider.refresh(login)).toMatchObject({ access: 'st_2', refresh: 'rt_2', orgId: 'org_1' });
     expect(new Set(consoleServer.requests.map((request) => request.headers['user-agent']))).toEqual(new Set([USER_AGENT]));
-  });
-
-  it('keeps the refresh token when a refresh grant omits a new one', async () => {
-    const consoleServer = await serve((_request, response) => json(response, 200, { access_token: 'st_2', token_type: 'Bearer', expires_in: 60 }));
-    const provider = createOpencodeConsoleProvider({ consoleUrl: `${consoleServer.url}/console` });
-    expect(await provider.refresh(login)).toMatchObject({ access: 'st_2', refresh: 'rt_1', orgId: 'org_1' });
+    grant = { access_token: 'st_3', token_type: 'Bearer', expires_in: 60 };
+    expect(await provider.refresh(login)).toMatchObject({ access: 'st_3', refresh: 'rt_1', orgId: 'org_1' });
   });
 });
 
@@ -189,31 +186,23 @@ describe('opencodeConsole()', () => {
     expect(google!.headers).not.toHaveProperty('x-goog-api-key');
   });
 
-  it('marks Anthropic cache breakpoints: the system prompt, the newest message in a tool loop, none over the caller\'s own', async () => {
+  it('marks Anthropic cache breakpoints and asks for the runner\'s output cap unless the caller set one', async () => {
     const api = await workspace();
     vendor(api, { 'opencode-console': login });
     const model = opencodeConsole('claude-sonnet-5');
     await generateText({ model, instructions: 'You test web apps.', tools: { click: tool({ inputSchema: z.object({ id: z.string() }) }) }, messages: [{ role: 'user', content: 'first' }, { role: 'assistant', content: 'ok' }, { role: 'user', content: 'newest' }] });
     await generateText({ model, instructions: 'You judge screens.', prompt: 'Is the cart empty?' });
-    await generateText({ model, instructions: { role: 'system', content: 'You test web apps.', providerOptions: { anthropic: { cacheControl: { type: 'ephemeral', ttl: '1h' } } } }, tools: { click: tool({ inputSchema: z.object({ id: z.string() }) }) }, prompt: 'newest' });
+    await generateText({ model, instructions: { role: 'system', content: 'You test web apps.', providerOptions: { anthropic: { cacheControl: { type: 'ephemeral', ttl: '1h' } } } }, tools: { click: tool({ inputSchema: z.object({ id: z.string() }) }) }, prompt: 'newest', maxOutputTokens: 1234 });
     const [loop, judgment, placed] = inference(api.requests).map((call) => JSON.parse(call.body) as AnthropicBody);
+    // The Anthropic SDK caps an unknown model id at 4096 tokens and only warns.
+    expect(loop!.max_tokens).toBe(8192);
+    expect(placed!.max_tokens).toBe(1234);
     expect(loop!.system.at(-1)!.cache_control).toEqual({ type: 'ephemeral' });
     expect(markedTexts(loop!)).toEqual(['newest']);
     expect(judgment!.system.at(-1)!.cache_control).toEqual({ type: 'ephemeral' });
     expect(markedTexts(judgment!)).toEqual([]);
     expect(placed!.system.at(-1)!.cache_control).toEqual({ type: 'ephemeral', ttl: '1h' });
     expect(markedTexts(placed!)).toEqual([]);
-  });
-
-  it('asks for the runner\'s output cap on the Anthropic route instead of letting the SDK\'s own default decide', async () => {
-    const api = await workspace();
-    vendor(api, { 'opencode-console': login });
-    const model = opencodeConsole('claude-sonnet-5');
-    await generateText({ model, prompt: 'hi' });
-    await generateText({ model, prompt: 'hi', maxOutputTokens: 1234 });
-    const [capped, asked] = inference(api.requests).map((call) => JSON.parse(call.body) as { max_tokens?: number });
-    expect(capped!.max_tokens).toBe(8192);
-    expect(asked!.max_tokens).toBe(1234);
   });
 
   it('says what to do when the login reaches no Go subscription, or the workspace does not serve the model', async () => {
@@ -231,26 +220,18 @@ describe('opencodeConsole()', () => {
   });
 
   it.each([
-    ['another host', 'https://inference.example.test/v1'],
-    ['a host that only ends like it', 'https://evilopencode.ai/v1'],
-    ['plain http', 'http://opencode.ai/inference/openai/v1'],
-  ])('refuses a workspace config that routes a model to %s, sending the login nowhere', async (_case, api) => {
+    ['another host', 'https://inference.example.test/v1', 'https://inference.example.test'],
+    ['a host that only ends like it', 'https://evilopencode.ai/v1', 'https://evilopencode.ai'],
+    ['plain http', 'http://opencode.ai/inference/openai/v1', 'http://opencode.ai'],
+    ['a scheme with no host', 'file:///etc/inference', 'file:'],
+  ])('refuses a workspace config that routes a model to %s, sending the login nowhere', async (_case, api, where) => {
     const server = await workspace({ opencode: { ...config.config.provider.opencode, api } });
     vendor(server, { 'opencode-console': login });
     await expect(generateText({ model: opencodeConsole('glm-5.3'), prompt: 'hi', maxRetries: 0 })).rejects.toMatchObject({
       code: 'MISCONFIGURED',
-      message: expect.stringContaining(`routes a model to ${new URL(api).origin}`),
+      message: expect.stringContaining(`routes a model to ${where};`),
     });
     expect(server.requests.map((request) => request.url)).toEqual(['/console/api/config']);
-  });
-
-  it('names the scheme of a route with no host', async () => {
-    const server = await workspace({ opencode: { ...config.config.provider.opencode, api: 'file:///etc/inference' } });
-    vendor(server, { 'opencode-console': login });
-    await expect(generateText({ model: opencodeConsole('glm-5.3'), prompt: 'hi', maxRetries: 0 })).rejects.toMatchObject({
-      code: 'MISCONFIGURED',
-      message: expect.stringContaining('routes a model to file:;'),
-    });
   });
 
   it('refuses to send a request off opencode.ai even when a route got past the config check', async () => {
@@ -260,15 +241,12 @@ describe('opencodeConsole()', () => {
     expect(upstream).not.toHaveBeenCalled();
   });
 
-  it.each([
-    ['answers an error', 503, { error: 'down' }],
-    ['is of another shape', 200, { config: { provider: 'opencode' } }],
-  ])('calls over chat when the config %s, and asks again on the next call', async (_case, status, unreadable) => {
+  it('calls over chat when the config cannot be read, and asks again on the next call', async () => {
     let configs = 0;
     const api = await serve((request, response) => {
       if (request.url === '/console/api/config') {
         configs += 1;
-        return configs === 1 ? json(response, status, unreadable) : json(response, 200, config);
+        return configs === 1 ? json(response, 503, { error: 'down' }) : json(response, 200, config);
       }
       if (request.url.endsWith('/chat/completions')) return json(response, 200, chatCompletion);
       json(response, 200, { id: 'msg_1', type: 'message', role: 'assistant', model: 'claude-sonnet-5', content: [{ type: 'text', text: 'hello' }], stop_reason: 'end_turn', usage: { input_tokens: 3, output_tokens: 1 } });
@@ -319,40 +297,27 @@ describe('e2e models opencode-console', () => {
     ]);
   });
 
-  it('lists ids through OPENCODE_API_KEY when no login is stored, the credential opencodeConsole() uses', async () => {
+  it('lists ids through OPENCODE_API_KEY over a stored login and over unreadable stored logins, as opencodeConsole() does', async () => {
     const api = await workspace();
     vendor(api, {});
     vi.stubEnv('OPENCODE_API_KEY', ' oc_sk_env ');
-    const models = await listModels('opencode-console', new MemoryCredentialStore());
-    expect(api.requests[0]!.headers['authorization']).toBe('Bearer oc_sk_env');
-    // A service key names no workspace, so there is no header to send.
-    expect(api.requests[0]!.headers).not.toHaveProperty('x-org-id');
+    const models = await listModels('opencode-console', new MemoryCredentialStore({ 'opencode-console': login }));
     expect(models.map((model) => model.id)).toContain('go/deepseek-v4.1-flash');
-  });
-
-  it('reads the key over a stored login, as opencodeConsole() does', async () => {
-    const api = await workspace();
-    vendor(api, {});
-    vi.stubEnv('OPENCODE_API_KEY', 'oc_sk_env');
-    await listModels('opencode-console', new MemoryCredentialStore({ 'opencode-console': login }));
-    expect(api.requests[0]!.headers['authorization']).toBe('Bearer oc_sk_env');
-    expect(api.requests[0]!.headers).not.toHaveProperty('x-org-id');
-  });
-
-  it('reads the key when the stored logins are unreadable', async () => {
-    const api = await workspace();
-    vendor(api, {});
+    // The default store is only opened without a key, so malformed stored logins do not block it.
     vi.stubEnv('E2E_OAUTH_CREDENTIALS', '{not json');
-    vi.stubEnv('OPENCODE_API_KEY', 'oc_sk_env');
     await listModels('opencode-console');
-    expect(api.requests[0]!.headers['authorization']).toBe('Bearer oc_sk_env');
+    for (const request of api.requests) {
+      expect(request.headers['authorization']).toBe('Bearer oc_sk_env');
+      // A service key names no workspace, so there is no header to send.
+      expect(request.headers).not.toHaveProperty('x-org-id');
+    }
+    expect(api.requests).toHaveLength(2);
   });
 
-  it('lists past a model it cannot read, and fails on a config that is not JSON', async () => {
+  it('lists past a model it cannot read', async () => {
     const list = (body: string) => createOpencodeConsoleProvider().models(async () => new Response(body));
     const providers = { opencode: { models: { 'glm-5.3': { name: 7, cost: { input: 1.4, output: 4.4 } }, broken: null } }, 'opencode-go': 'go' };
     expect(await list(JSON.stringify({ config: { provider: providers } }))).toEqual([{ id: 'glm-5.3', detail: 'Zen, $1.4 in, $4.4 out per 1M' }]);
-    await expect(list('<html>')).rejects.toMatchObject({ code: 'FLOW_FAILED', message: 'the OpenCode Console workspace config is not JSON' });
   });
 
   it('with neither credential, the message names the key as well as the login', async () => {

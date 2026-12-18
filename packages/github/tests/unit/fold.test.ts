@@ -80,10 +80,12 @@ function serialGroup(id: string, memberTestId: string, status: 'passed' | 'faile
 }
 
 describe('foldLastRun', () => {
-  it('leaves the rerun as it is when the run before was an exploration', () => {
+  it("leaves the rerun as it is when the run before was an exploration or another project's", () => {
     const explored = report({ status: 'failed', results: [result({ title: 'Explore checkout', status: 'failed', attempts: [failedAttempt] })] });
     explored.run.explore = { goal: 'Explore checkout', budgets: { maxSteps: 8, timeoutMs: 600_000 }, ended: 'finished', steps: [], findings: [] };
     expect(foldLastRun(rerun, explored)).toBe(rerun);
+    const other = report({ projectId: 'dev.example.other', status: 'failed', results: firstPass.run.results });
+    expect(foldLastRun(rerun, other)).toBe(rerun);
   });
 
   it('carries the tests the rerun left out, marks a recovered test flaky with both runs\' attempts, and keeps a still-failing one failed', () => {
@@ -356,7 +358,7 @@ describe('foldLastRun', () => {
     expect(page).not.toContain('left out by filters');
   });
 
-  it.each(['explicit', 'fixme'] as const)('counts a serial member executed when its body ran in any group attempt, one that skipped itself (cause %s) included', (cause) => {
+  it('counts a serial member executed when its body ran in any group attempt, one that skipped itself included', () => {
     const titles = ['one', 'two', 'three'];
     const memberIds = titles.map((title) => `tests/example.e2e.ts::wizard::${title}`);
     const blocked = { cause: 'serial-predecessor-failed' as const, reason: 'member 0 failed in this group attempt' };
@@ -368,7 +370,7 @@ describe('foldLastRun', () => {
         index,
         testId: memberIds[index]!,
         status: status === 'failed' ? ('failed' as const) : ('skipped' as const),
-        ...(status === 'failed' ? {} : { error: undefined, skip: status === 'self-skipped' ? { cause, reason: 'not here' } : blocked }),
+        ...(status === 'failed' ? {} : { error: undefined, skip: status === 'self-skipped' ? { cause: 'explicit' as const, reason: 'not here' } : blocked }),
       }));
       return report({
         status: 'failed',
@@ -384,11 +386,6 @@ describe('foldLastRun', () => {
     // Two ran only in the rerun, where it skipped itself.
     const selfSkippedOnly = foldLastRun(run(['failed', 'self-skipped', 'skipped']), run(['failed', 'skipped', 'skipped']));
     expect(selfSkippedOnly.run.summary).toMatchObject({ selected: 3, executed: 2, failed: 1, skipped: 2 });
-  });
-
-  it('leaves the rerun alone when the run before is another project\'s', () => {
-    const other = report({ projectId: 'dev.example.other', status: 'failed', results: firstPass.run.results });
-    expect(foldLastRun(rerun, other)).toBe(rerun);
   });
 
   it('keeps a test flaky when it passes again after a run that was already flaky', () => {

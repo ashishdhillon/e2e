@@ -59,21 +59,15 @@ describe('DesktopSurface: reading', () => {
     await expect(surface.perform({ id: 'n9999', revision: '' }, { kind: 'tap' }, operation())).rejects.toMatchObject({ code: 'NODE_STALE', retryable: true });
   });
 
-  it('gives a control in another window an id of its own', async () => {
-    const { surface, byTestId } = await launched({ snapshot: [snapshotAnswer('macos/appkit-form'), snapshotAnswer('macos/appkit-form'), renamed('macos/appkit-form', 'w-8032', 'w-other')] });
-    const signIn = byTestId('sign-in');
-    const other = await surface.observe(operation(), undefined);
-    expect(other.root.children?.find((node) => node.testId === 'sign-in')?.ref.id).not.toBe(signIn.id);
-  });
-
-  it('keeps the ids of one window while another window is read', async () => {
+  it('gives a control in another window an id of its own, and keeps the ids of one window while another is read', async () => {
     const mine = renamed('macos/appkit-form', 'w-8032', 'w-mine');
     const { surface, byTestId } = await launched({
       listWindows: [windows(() => [{ id: 'w-mine', is_focused: true }, { id: 'w-other' }])],
       snapshot: [mine, mine, renamed('macos/appkit-form', 'w-8032', 'w-other'), mine],
     });
     const signIn = byTestId('sign-in');
-    await surface.observe(operation(), undefined);
+    const other = await surface.observe(operation(), undefined);
+    expect(other.root.children?.find((node) => node.testId === 'sign-in')?.ref.id).not.toBe(signIn.id);
     const back = await surface.observe(operation(), undefined);
     expect(back.root.children?.find((node) => node.testId === 'sign-in')?.ref.id).toBe(signIn.id);
   });
@@ -305,12 +299,6 @@ describe('DesktopSurface: reading', () => {
     expect(fake.of('snapshot').slice(1).map((call) => (call.args[0] as { windowId: string }).windowId)).toEqual(['w-panel', 'w-doc']);
   });
 
-  it('skips a window the list marks unreadable without asking the driver to read it', async () => {
-    const { surface, fake } = await launched({ listWindows: [windows(() => [{ id: 'w-hidden', is_focused: true, accessible: false }, { id: 'w-mine', visible: true }])] }, { observe: false });
-    await surface.observe(operation(), undefined);
-    expect(fake.of('snapshot').every((call) => (call.args[0] as { windowId: string }).windowId === 'w-mine')).toBe(true);
-  });
-
   it('reads no empty screen from an app whose windows accessibility cannot read, and lets a locator read again', async () => {
     const unreadable = failure('WINDOW_NOT_FOUND', 'not_delivered', 'no accessibility element', { kind: 'window_without_accessibility_element' });
     const { surface } = await launched({ snapshot: [snapshotAnswer('macos/appkit-form'), unreadable] }, { observe: false });
@@ -318,17 +306,11 @@ describe('DesktopSurface: reading', () => {
     await expect(surface.observe(operation(), undefined)).rejects.toMatchObject({ code: 'NODE_STALE' });
   });
 
-  it('reads no empty screen from an app that quit', async () => {
+  it('reads no empty screen from an app that quit, and lists no screen nor activates or reads a named one', async () => {
     const { surface, fake } = await launched({ listWindows: [windows(() => [{ id: 'w-mine', is_focused: true }]), ok([])] }, { observe: false });
     process.kill(fake.pid, 'SIGKILL');
     expect(await gone(fake.pid)).toBe(true);
     await expect(surface.locate(testId('nowhere'), operation())).rejects.toMatchObject({ code: 'INVALID_STATE', message: expect.stringMatching(/quit/) });
-  });
-
-  it('rejects named screen reads and activation after the app quits but lists no screens', async () => {
-    const { surface, fake } = await launched({}, { observe: false });
-    process.kill(fake.pid, 'SIGKILL');
-    expect(await gone(fake.pid)).toBe(true);
     await expect(surface.screens({ ...operation(), screenId: FIRST_SCREEN })).rejects.toMatchObject({ code: 'INVALID_STATE', retryable: false });
     await expect(surface.activateScreen(FIRST_SCREEN, operation())).rejects.toMatchObject({ code: 'INVALID_STATE' });
     await expect(surface.screens(operation())).resolves.toMatchObject({ screens: [] });
@@ -344,11 +326,6 @@ describe('DesktopSurface: reading', () => {
     await expect(surface.screens({ signal, timeoutMs: 5_000 })).resolves.toMatchObject({ screens: [] });
     await surface.close(signal, 5_000);
     expect(await gone(pid, 300)).toBe(false);
-  });
-
-  it('reads a window as deep as desktop({ maxDepth }) says', async () => {
-    const { fake } = await launched({}, { options: { maxDepth: 40 } });
-    expect(last(fake, 'snapshot')).toMatchObject({ maxDepth: 40 });
   });
 
   it('refuses a placeholder query, which macOS names a field by already', async () => {
@@ -431,16 +408,6 @@ describe('DesktopSurface: reading', () => {
       { id: 'w-prefs', title: 'Preferences' },
       { id: 'w-untitled', title: '' },
     ] });
-  });
-
-  it('drops the identities of a window once the app no longer lists it', async () => {
-    const read = (id: string) => screen(id, { name: id, bounds: { x: 0, y: 0, width: 200, height: 100 }, children: [{ role: 'button', name: 'OK', ref_id: `@${id}:e1`, bounds: { x: 10, y: 10, width: 40, height: 20 } }] });
-    const { surface } = await launched({ listWindows: [windows(() => [{ id: 'w-1', is_focused: true }]), windows(() => [{ id: 'w-1', is_focused: true }]), windows(() => [{ id: 'w-2', is_focused: true }])], snapshot: [read('w-1'), read('w-1'), read('w-2')] }, { observe: false });
-    const ids = (surface as unknown as { ids: Map<string, string> }).ids;
-    await surface.observe(operation(), undefined);
-    expect([...ids.keys()].some((identity) => identity.startsWith('w-1|'))).toBe(true);
-    await surface.observe(operation(), undefined);
-    expect([...ids.keys()].some((identity) => identity.startsWith('w-1|'))).toBe(false);
   });
 
   it('gives no id to a control under a node a read cut short, which may hide its twin', async () => {

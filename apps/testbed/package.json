@@ -30,13 +30,13 @@
     "@e2e-dev/notte": "workspace:*",
     "@e2e-dev/web": "workspace:*",
     "e2e": "workspace:*",
-    "resend": "6.45.0"
+    "resend": "6.48.0"
   },
   "devDependencies": {
-    "@ai-sdk/devtools": "1.0.99",
+    "@ai-sdk/devtools": "1.0.105",
     "@swc/anyfiles-image": "0.4.0",
     "@types/node": "26.6.12",
-    "ai": "7.1.5",
+    "ai": "7.1.11",
     "typescript": "7.0.2",
     "zod": "4.6.7"
   }

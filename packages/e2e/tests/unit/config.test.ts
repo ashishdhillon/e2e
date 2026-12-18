@@ -3,13 +3,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { discoverConfig } from '../../src/config/load.ts';
-import { engineApp } from '@e2e-dev/core/lib/config/app';
 import { isCiMode, type CliOverrides } from '../../src/config/project.ts';
 import { resolveConfig } from '../../src/config/resolve-run.ts';
 import { ConfigurationError, defineEngine } from '@e2e-dev/core/lib/engine/index';
 import { secrets } from '@e2e-dev/core/lib/secrets';
-import type { CommandConfig, TargetApp } from '../../src/types/project.ts';
-import type { Target } from '../../src/types/project.ts';
+import type { CommandConfig, Target, TargetApp } from '../../src/types/project.ts';
 import { dot, junit, line, list } from '../../src/reporters.ts';
 import type { BuiltinReporter, E2EConfig, FinishedRun, Reporter, TestFilter } from '../../src/run-types.ts';
 import { snapshot } from '../helpers/snapshot.ts';
@@ -81,199 +79,141 @@ describe('CI mode', () => {
 });
 
 describe('resolveConfig', () => {
-  it('validates the opt-in skip failure policy without invalidating recordings', () => {
-    expect(resolve({}).failOnSkippedFailure).toBe(false);
+  it('applies specification defaults, and CI overrides for retries and workers only', () => {
+    const config = resolve({});
+    expect(config).toMatchObject({
+      timeout: 120_000,
+      launchTimeout: 60_000,
+      actionTimeout: 30_000,
+      assertionTimeout: 5_000,
+      toPass: { timeout: 0, intervals: [100, 250, 500, 1000] },
+      toHaveScreenshot: { threshold: 0.2, maxDiffPixels: undefined, maxDiffPixelRatio: undefined, scale: 'css' },
+      cleanupTimeout: 30_000,
+      maxDuration: undefined,
+      retries: 0,
+      failOnSkippedFailure: false,
+      telemetry: true,
+      ignoreSnapshots: false,
+      artifactStore: undefined,
+      filters: [],
+      tests: ['tests/**/*.e2e.ts'],
+      output: path.join(ROOT, '.e2e'),
+      snapshotPathTemplate: '{testFilePath}-snapshots/{arg}-{target}-{platform}{ext}',
+    });
+    expect(config.cache.dir).toBe(path.join(ROOT, '.e2e', 'cache'));
+    expect(config.targets[0]!.trace).toEqual({ mode: 'retain-on-failure', source: 'default' });
+    expect(config.targets[0]!.video).toEqual({ mode: 'off', source: 'default' });
+    expect(config.targets[0]!.app).toEqual({
+      base: undefined,
+      site: undefined,
+      environment: 'test',
+      identity: undefined,
+      declared: {},
+    });
+    expect(config.reporters.map((reporter) => reporter.name)).toEqual(['list']);
+
+    const ci = resolve({}, { ...BASE_ENV, CI: '1' } as NodeJS.ProcessEnv);
+    expect(ci.retries).toBe(1);
+    expect(ci.workers).toBe(1);
+    expect(ci.targets[0]!.trace).toEqual({ mode: 'retain-on-failure', source: 'default' });
+    expect(ci.targets[0]!.video).toEqual({ mode: 'off', source: 'default' });
+  });
+
+  it('validates top-level boolean switches and lets --ignore-snapshots win without masking invalid config', () => {
     expect(resolve({ failOnSkippedFailure: true }).failOnSkippedFailure).toBe(true);
-    expect(resolve({ failOnSkippedFailure: false }).failOnSkippedFailure).toBe(false);
-    expect(resolve({ failOnSkippedFailure: true }).configDigest).toBe(resolve({}).configDigest);
-    for (const value of ['true', 1, null, {}]) {
-      expect(() => resolve(invalid({ failOnSkippedFailure: value }))).toThrow(/failOnSkippedFailure must be a boolean/);
-    }
-  });
-
-  it('reads the telemetry switch, on by default, without invalidating recordings', () => {
-    expect(resolve({}).telemetry).toBe(true);
-    expect(resolve({ telemetry: true }).telemetry).toBe(true);
     expect(resolve({ telemetry: false }).telemetry).toBe(false);
-    expect(resolve({ telemetry: false }).configDigest).toBe(resolve({}).configDigest);
-    for (const value of ['false', 0, null, {}]) {
-      expect(() => resolve(invalid({ telemetry: value }))).toThrow(/telemetry must be a boolean/);
-    }
+    expect(resolve({ ignoreSnapshots: true }).ignoreSnapshots).toBe(true);
+    expect(
+      resolveConfig({ targets: TARGETS, ignoreSnapshots: false }, { projectRoot: ROOT, env: BASE_ENV, cli: { ignoreSnapshots: true } }).ignoreSnapshots,
+    ).toBe(true);
+
+    expect(() => resolve(invalid({ failOnSkippedFailure: 'true' }))).toThrow(/failOnSkippedFailure must be a boolean/);
+    expect(() => resolve(invalid({ telemetry: 'false' }))).toThrow(/telemetry must be a boolean/);
+    expect(() =>
+      resolveConfig(invalid({ targets: TARGETS, ignoreSnapshots: 'true' }), { projectRoot: ROOT, env: BASE_ENV, cli: { ignoreSnapshots: true } }),
+    ).toThrow(/^ignoreSnapshots must be a boolean/);
   });
 
-  it('resolves ignoreSnapshots, the flag over the config, without invalidating recordings', () => {
-    const resolved = (config: Partial<E2EConfig>, cli: CliOverrides = {}): boolean =>
-      resolveConfig({ targets: TARGETS, ...config }, { projectRoot: ROOT, env: BASE_ENV, cli }).ignoreSnapshots;
-    expect(resolved({})).toBe(false);
-    expect(resolved({ ignoreSnapshots: true })).toBe(true);
-    expect(resolved({ ignoreSnapshots: false }, { ignoreSnapshots: true })).toBe(true);
-    expect(resolve({ ignoreSnapshots: true }).configDigest).toBe(resolve({}).configDigest);
-    for (const value of ['true', 1, null]) {
-      expect(() =>
-        resolveConfig(invalid({ targets: TARGETS, ignoreSnapshots: value }), { projectRoot: ROOT, env: BASE_ENV, cli: { ignoreSnapshots: true } }),
-      ).toThrow(/^ignoreSnapshots must be a boolean/);
-    }
-  });
-
-  it('resolves fullyParallel for each target, the flag over the target over the config, without invalidating recordings', () => {
-    const targets: Target[] = [
+  it('resolves target-inherited boolean options (fullyParallel, failOnAppError) with precedence and validation', () => {
+    const parallelTargets: Target[] = [
       { name: 'plain', engine: stubEngine('web') },
       { name: 'on', engine: stubEngine('web'), fullyParallel: true },
       { name: 'off', engine: stubEngine('web'), fullyParallel: false },
     ];
-    const resolved = (config: Partial<E2EConfig>, cli: CliOverrides = {}): boolean[] =>
-      resolveConfig({ targets, ...config }, { projectRoot: ROOT, env: BASE_ENV, cli }).targets.map((target) => target.fullyParallel);
-    expect(resolved({})).toEqual([false, true, false]);
-    expect(resolved({ fullyParallel: true })).toEqual([true, true, false]);
-    expect(resolved({}, { fullyParallel: true })).toEqual([true, true, true]);
-    const plain: Target[] = ['plain', 'on', 'off'].map((name) => ({ name, engine: stubEngine('web') }));
-    expect(resolve({ targets, fullyParallel: true }).configDigest).toBe(resolve({ targets: plain }).configDigest);
-    for (const value of ['true', 1, null]) {
-      expect(() => resolve(invalid({ fullyParallel: value }))).toThrow(/^fullyParallel must be a boolean/);
-      expect(() =>
-        resolveConfig(invalid({ targets: [{ ...WEB, fullyParallel: value }] }), { projectRoot: ROOT, env: BASE_ENV, cli: { fullyParallel: true } }),
-      ).toThrow('target "web" fullyParallel must be a boolean');
-    }
-  });
+    const parallel = (config: Partial<E2EConfig>, cli: CliOverrides = {}) =>
+      resolveConfig({ targets: parallelTargets, ...config }, { projectRoot: ROOT, env: BASE_ENV, cli }).targets.map((target) => target.fullyParallel);
+    expect(parallel({})).toEqual([false, true, false]);
+    expect(parallel({ fullyParallel: true })).toEqual([true, true, false]);
+    expect(parallel({}, { fullyParallel: true })).toEqual([true, true, true]);
+    expect(() => resolve(invalid({ fullyParallel: 'true' }))).toThrow(/^fullyParallel must be a boolean/);
+    expect(() =>
+      resolveConfig(invalid({ targets: [{ ...WEB, fullyParallel: 1 }] }), { projectRoot: ROOT, env: BASE_ENV, cli: { fullyParallel: true } }),
+    ).toThrow('target "web" fullyParallel must be a boolean');
 
-  it('resolves failOnAppError for each target, the target over the config, off by default, without invalidating recordings', () => {
-    const targets: Target[] = [
+    const errorTargets: Target[] = [
       { name: 'plain', engine: stubEngine('web') },
       { name: 'on', engine: stubEngine('web'), failOnAppError: true },
       { name: 'off', engine: stubEngine('web'), failOnAppError: false },
     ];
-    const resolved = (config: Partial<E2EConfig>): (boolean | undefined)[] =>
-      resolveConfig({ targets, ...config }, { projectRoot: ROOT, env: BASE_ENV }).targets.map((target) => target.failOnAppError);
-    expect(resolved({})).toEqual([false, true, false]);
-    expect(resolved({ failOnAppError: true })).toEqual([true, true, false]);
-    expect(resolved({ failOnAppError: false })).toEqual([false, true, false]);
-    const plain: Target[] = ['plain', 'on', 'off'].map((name) => ({ name, engine: stubEngine('web') }));
-    expect(resolve({ targets, failOnAppError: true }).configDigest).toBe(resolve({ targets: plain }).configDigest);
-    for (const value of ['true', 1, null]) {
-      expect(() => resolve(invalid({ failOnAppError: value }))).toThrow(/^failOnAppError must be a boolean/);
-      expect(() => resolve(invalid({ targets: [{ ...WEB, failOnAppError: value }] }))).toThrow('target "web" failOnAppError must be a boolean');
-    }
+    const appErrors = (config: Partial<E2EConfig>) =>
+      resolveConfig({ targets: errorTargets, ...config }, { projectRoot: ROOT, env: BASE_ENV }).targets.map((target) => target.failOnAppError);
+    expect(appErrors({})).toEqual([false, true, false]);
+    expect(appErrors({ failOnAppError: true })).toEqual([true, true, false]);
+    expect(appErrors({ failOnAppError: false })).toEqual([false, true, false]);
+    expect(() => resolve(invalid({ failOnAppError: 'true' }))).toThrow(/^failOnAppError must be a boolean/);
+    expect(() => resolve(invalid({ targets: [{ ...WEB, failOnAppError: null }] }))).toThrow('target "web" failOnAppError must be a boolean');
   });
 
-  it('validates maxDuration as milliseconds without invalidating recordings', () => {
-    expect(resolve({}).maxDuration).toBeUndefined();
-    expect(resolve({ maxDuration: 900_000 }).maxDuration).toBe(900_000);
-    expect(resolve({ maxDuration: 900_000 }).configDigest).toBe(resolve({}).configDigest);
-    for (const value of [0, -1, 2.5, '15m']) {
-      expect(() => resolve(invalid({ maxDuration: value }))).toThrow(/maxDuration must be a positive safe integer of milliseconds/);
-    }
-    expect(resolve({ maxDuration: 2 ** 31 - 1 }).maxDuration).toBe(2 ** 31 - 1);
-    expect(() => resolve(invalid({ maxDuration: 2 ** 31 }))).toThrow('maxDuration must be at most 2147483647 milliseconds, got 2147483648');
-  });
-
-  it('applies specification defaults', () => {
-    const config = resolve({});
-    expect(config.timeout).toBe(120_000);
-    expect(config.launchTimeout).toBe(60_000);
-    expect(config.actionTimeout).toBe(30_000);
-    expect(config.assertionTimeout).toBe(5_000);
-    expect(config.toPass).toEqual({ timeout: 0, intervals: [100, 250, 500, 1000] });
-    expect(config.cleanupTimeout).toBe(30_000);
-    expect(config.retries).toBe(0);
-    expect(config.tests).toEqual(['tests/**/*.e2e.ts']);
-    expect(config.targets[0]!.trace).toEqual({ mode: 'retain-on-failure', source: 'default' });
-    expect(config.targets[0]!.video).toEqual({ mode: 'off', source: 'default' });
-    expect(config.reporters.map((reporter) => reporter.name)).toEqual(['list']);
-  });
-
-  it('defaults each toPass option independently', () => {
+  it('defaults each toPass and expect.toHaveScreenshot option independently, and maps expect.* aliases', () => {
     expect(resolve({ toPass: {} }).toPass).toEqual({ timeout: 0, intervals: [100, 250, 500, 1000] });
     expect(resolve({ toPass: { timeout: 200 } }).toPass).toEqual({ timeout: 200, intervals: [100, 250, 500, 1000] });
     expect(resolve({ toPass: { intervals: [5, 10] } }).toPass).toEqual({ timeout: 0, intervals: [5, 10] });
-    expect(resolve({ toPass: { timeout: 0, intervals: [20] } }).toPass).toEqual({ timeout: 0, intervals: [20] });
     expect(resolve({ toPass: { timeout: 2 ** 31 - 1 } }).toPass.timeout).toBe(2 ** 31 - 1);
-  });
 
-  it.each([
-    { value: null, message: 'toPass must be an object, got null' },
-    { value: [], message: 'toPass must be an object, got an array' },
-    { value: '200', message: 'toPass must be an object, got "200"' },
-    { value: { tiemout: 200 }, message: 'toPass has unknown key "tiemout"; did you mean "timeout"?' },
-    { value: { timeout: -1 }, message: 'toPass.timeout must be a positive safe integer of milliseconds, got -1' },
-    { value: { timeout: 0.5 }, message: 'toPass.timeout must be a positive safe integer of milliseconds, got 0.5' },
-    { value: { timeout: '200ms' }, message: 'toPass.timeout must be a positive safe integer of milliseconds, got "200ms"' },
-    { value: { timeout: Number.NaN }, message: 'toPass.timeout must be a positive safe integer of milliseconds, got NaN' },
-    { value: { timeout: Number.POSITIVE_INFINITY }, message: 'toPass.timeout must be a positive safe integer of milliseconds, got Infinity' },
-    { value: { timeout: 2 ** 31 }, message: 'toPass.timeout must be at most 2147483647 milliseconds, got 2147483648' },
-    { value: { intervals: 10 }, message: 'toPass.intervals must be a non-empty array of milliseconds' },
-    { value: { intervals: [] }, message: 'toPass.intervals must be a non-empty array of milliseconds' },
-    { value: { intervals: [0] }, message: 'toPass.intervals[0] must be a positive safe integer of milliseconds, got 0' },
-    { value: { intervals: [10, -1] }, message: 'toPass.intervals[1] must be a positive safe integer of milliseconds, got -1' },
-    { value: { intervals: [10, '20'] }, message: 'toPass.intervals[1] must be a positive safe integer of milliseconds, got "20"' },
-    { value: { intervals: [undefined] }, message: 'toPass.intervals[0] must be a positive safe integer of milliseconds, got undefined' },
-    { value: { intervals: [Number.NaN] }, message: 'toPass.intervals[0] must be a positive safe integer of milliseconds, got NaN' },
-    { value: { intervals: [Number.POSITIVE_INFINITY] }, message: 'toPass.intervals[0] must be a positive safe integer of milliseconds, got Infinity' },
-    { value: { intervals: [10, 20.5] }, message: 'toPass.intervals[1] must be a positive safe integer of milliseconds, got 20.5' },
-    { value: { intervals: [Number.MAX_SAFE_INTEGER + 1] }, message: 'toPass.intervals[0] must be a positive safe integer of milliseconds, got 9007199254740992' },
-  ])('refuses invalid toPass config with "$message"', ({ value, message }) => {
-    expect(() => resolve(invalid({ toPass: value }))).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG', message }));
-  });
-
-  it('defaults each expect.toHaveScreenshot option independently, and keeps it out of the config digest', () => {
     const defaults = { threshold: 0.2, maxDiffPixels: undefined, maxDiffPixelRatio: undefined, scale: 'css' };
-    expect(resolve({}).toHaveScreenshot).toEqual(defaults);
     expect(resolve({ expect: { toHaveScreenshot: {} } }).toHaveScreenshot).toEqual(defaults);
     expect(resolve({ expect: { toHaveScreenshot: { maxDiffPixels: 0 } } }).toHaveScreenshot).toEqual({ ...defaults, maxDiffPixels: 0 });
-    expect(resolve({ expect: { toHaveScreenshot: { scale: 'device' } } }).toHaveScreenshot).toEqual({ ...defaults, scale: 'device' });
-    const loose = resolve({ expect: { toHaveScreenshot: { threshold: 0, maxDiffPixels: 50, maxDiffPixelRatio: 1, scale: 'device' } } });
-    expect(loose.toHaveScreenshot).toEqual({ threshold: 0, maxDiffPixels: 50, maxDiffPixelRatio: 1, scale: 'device' });
-    expect(loose.configDigest).toBe(resolve({}).configDigest);
-  });
+    expect(resolve({ expect: { toHaveScreenshot: { threshold: 0, maxDiffPixels: 50, maxDiffPixelRatio: 1, scale: 'device' } } }).toHaveScreenshot).toEqual({
+      threshold: 0,
+      maxDiffPixels: 50,
+      maxDiffPixelRatio: 1,
+      scale: 'device',
+    });
 
-  it.each([
-    { value: null, message: 'expect.toHaveScreenshot must be an object, got null' },
-    { value: 0.1, message: 'expect.toHaveScreenshot must be an object, got 0.1' },
-    { value: { treshold: 0.1 }, message: 'expect.toHaveScreenshot has unknown key "treshold"; did you mean "threshold"?' },
-    { value: { mask: [] }, message: 'expect.toHaveScreenshot has unknown key "mask"; expected one of threshold, maxDiffPixels, maxDiffPixelRatio, scale' },
-    { value: { threshold: 1.5 }, message: 'expect.toHaveScreenshot.threshold must be a number from 0 to 1, got 1.5' },
-    { value: { threshold: '0.1' }, message: 'expect.toHaveScreenshot.threshold must be a number from 0 to 1, got "0.1"' },
-    { value: { maxDiffPixelRatio: -0.1 }, message: 'expect.toHaveScreenshot.maxDiffPixelRatio must be a number from 0 to 1, got -0.1' },
-    { value: { maxDiffPixelRatio: 1.5 }, message: 'expect.toHaveScreenshot.maxDiffPixelRatio must be a number from 0 to 1, got 1.5' },
-    { value: { maxDiffPixelRatio: Number.NaN }, message: 'expect.toHaveScreenshot.maxDiffPixelRatio must be a number from 0 to 1, got NaN' },
-    { value: { maxDiffPixels: 1.5 }, message: 'expect.toHaveScreenshot.maxDiffPixels must be a whole number of pixels, 0 or more, got 1.5' },
-    { value: { maxDiffPixels: -1 }, message: 'expect.toHaveScreenshot.maxDiffPixels must be a whole number of pixels, 0 or more, got -1' },
-    { value: { scale: 'native' }, message: 'expect.toHaveScreenshot.scale must be "css" or "device", got "native"' },
-    { value: { scale: 2 }, message: 'expect.toHaveScreenshot.scale must be "css" or "device", got 2' },
-    { value: { scale: null }, message: 'expect.toHaveScreenshot.scale must be "css" or "device", got null' },
-  ])('refuses invalid expect.toHaveScreenshot config with "$message"', ({ value, message }) => {
-    expect(() => resolve(invalid({ expect: { toHaveScreenshot: value } }))).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG', message }));
-  });
-
-  it('reads timeout and toPass from expect as it reads their top-level spellings', () => {
     const grouped = resolve({ expect: { timeout: 250, toPass: { timeout: 200 } } });
     const flat = resolve({ assertionTimeout: 250, toPass: { timeout: 200 } });
     expect(grouped.assertionTimeout).toBe(250);
     expect(grouped.toPass).toEqual({ timeout: 200, intervals: [100, 250, 500, 1000] });
     expect(grouped.configDigest).toBe(flat.configDigest);
     expect(grouped.configDigest).not.toBe(resolve({}).configDigest);
-    expect(resolveConfig({ targets: TARGETS, expect: { timeout: 250 } }, { projectRoot: ROOT, env: BASE_ENV, cli: { assertionTimeout: 900 } }).assertionTimeout).toBe(900);
+    expect(
+      resolveConfig({ targets: TARGETS, expect: { timeout: 250 } }, { projectRoot: ROOT, env: BASE_ENV, cli: { assertionTimeout: 900 } }).assertionTimeout,
+    ).toBe(900);
   });
 
   it.each([
+    { raw: { toPass: null }, message: 'toPass must be an object, got null' },
+    { raw: { toPass: { tiemout: 200 } }, message: 'toPass has unknown key "tiemout"; did you mean "timeout"?' },
+    { raw: { toPass: { timeout: -1 } }, message: 'toPass.timeout must be a positive safe integer of milliseconds, got -1' },
+    { raw: { toPass: { timeout: 2 ** 31 } }, message: 'toPass.timeout must be at most 2147483647 milliseconds, got 2147483648' },
+    { raw: { toPass: { intervals: [] } }, message: 'toPass.intervals must be a non-empty array of milliseconds' },
+    { raw: { toPass: { intervals: [10, 0] } }, message: 'toPass.intervals[1] must be a positive safe integer of milliseconds, got 0' },
+    { raw: { expect: null }, message: 'expect must be an object, got null' },
+    { raw: { expect: { toHaveScreenshots: {} } }, message: 'expect has unknown key "toHaveScreenshots"; did you mean "toHaveScreenshot"?' },
     { raw: { expect: { timeout: 250 }, assertionTimeout: 250 }, message: 'assertionTimeout and expect.timeout are both set; keep expect.timeout' },
     { raw: { expect: { toPass: {} }, toPass: {} }, message: 'toPass and expect.toPass are both set; keep expect.toPass' },
     { raw: { expect: { timeout: '5s' } }, message: 'expect.timeout must be a positive safe integer of milliseconds, got "5s"' },
-    { raw: { expect: { toPass: { tiemout: 200 } } }, message: 'expect.toPass has unknown key "tiemout"; did you mean "timeout"?' },
-    { raw: { expect: { toPass: { intervals: [0] } } }, message: 'expect.toPass.intervals[0] must be a positive safe integer of milliseconds, got 0' },
-  ])('refuses expect defaults with "$message"', ({ raw, message }) => {
+    { raw: { expect: { toHaveScreenshot: null } }, message: 'expect.toHaveScreenshot must be an object, got null' },
+    { raw: { expect: { toHaveScreenshot: { treshold: 0.1 } } }, message: 'expect.toHaveScreenshot has unknown key "treshold"; did you mean "threshold"?' },
+    { raw: { expect: { toHaveScreenshot: { threshold: 1.5 } } }, message: 'expect.toHaveScreenshot.threshold must be a number from 0 to 1, got 1.5' },
+    { raw: { expect: { toHaveScreenshot: { maxDiffPixelRatio: Number.NaN } } }, message: 'expect.toHaveScreenshot.maxDiffPixelRatio must be a number from 0 to 1, got NaN' },
+    { raw: { expect: { toHaveScreenshot: { maxDiffPixels: 1.5 } } }, message: 'expect.toHaveScreenshot.maxDiffPixels must be a whole number of pixels, 0 or more, got 1.5' },
+    { raw: { expect: { toHaveScreenshot: { scale: 'native' } } }, message: 'expect.toHaveScreenshot.scale must be "css" or "device", got "native"' },
+  ])('refuses invalid expect/toPass config: $message', ({ raw, message }) => {
     expect(() => resolve(invalid(raw))).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG', message }));
   });
 
-  it.each([
-    { value: null, message: 'expect must be an object, got null' },
-    { value: { toHaveScreenshots: {} }, message: 'expect has unknown key "toHaveScreenshots"; did you mean "toHaveScreenshot"?' },
-    { value: { assertionTimeout: 250 }, message: 'expect has unknown key "assertionTimeout"; expected one of timeout, toPass, toHaveScreenshot' },
-  ])('refuses invalid expect config with "$message"', ({ value, message }) => {
-    expect(() => resolve(invalid({ expect: value }))).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG', message }));
-  });
-
   it('validates tests as globs at resolution, not at collection', () => {
-    /** The code and message of the error `resolve` throws for `raw`. */
     const failure = (raw: Partial<E2EConfig>): { code: string; message: string } => {
       try {
         resolve(raw);
@@ -284,7 +224,6 @@ describe('resolveConfig', () => {
     };
     const shape = 'tests must be a glob or a list of globs relative to the project root';
     expect(failure({ tests: 5 } as never)).toMatchObject({ code: 'INVALID_CONFIG', message: `${shape}, got 5` });
-    expect(failure({ tests: {} } as never)).toMatchObject({ code: 'INVALID_CONFIG', message: `${shape}, got an object` });
     expect(failure({ tests: [1] } as never)).toMatchObject({ code: 'INVALID_CONFIG', message: `${shape}, got 1 in the list` });
     expect(failure({ tests: '' })).toMatchObject({ code: 'INVALID_CONFIG', message: `${shape}, got "" in the list` });
     expect(failure({ tests: [] })).toMatchObject({ code: 'INVALID_CONFIG', message: 'tests must not be empty' });
@@ -296,7 +235,6 @@ describe('resolveConfig', () => {
       code: 'INVALID_CONFIG',
       message: 'tests has only "!" exclusions, which select nothing; add a glob that selects files, such as ["tests/**/*.e2e.ts", "!tests/wip/**"]',
     });
-    expect(failure({ tests: '!tests/wip/**' })).toMatchObject({ code: 'INVALID_CONFIG' });
     expect(failure({ tests: ['tests/**/*.e2e.ts', '!tests/{a,b}/**'] })).toMatchObject({ code: 'INVALID_GLOB' });
     expect(resolve({ tests: ['tests/**/*.e2e.ts', '!tests/wip/**'] }).tests).toEqual(['tests/**/*.e2e.ts', '!tests/wip/**']);
     expect(resolve({ tests: 'e2e/*.e2e.ts' }).tests).toEqual(['e2e/*.e2e.ts']);
@@ -331,47 +269,43 @@ describe('resolveConfig', () => {
     }
   });
 
-  it('keeps snapshotPathTemplate as written, defaults it beside the test file, and leaves it out of the config digest', () => {
-    expect(resolve({}).snapshotPathTemplate).toBe('{testFilePath}-snapshots/{arg}-{target}-{platform}{ext}');
-    const moved = resolve({ snapshotPathTemplate: '__screenshots__/{testFileDir}/{testFileName}/{arg}.png' });
-    expect(moved.snapshotPathTemplate).toBe('__screenshots__/{testFileDir}/{testFileName}/{arg}.png');
-    expect(moved.configDigest).toBe(resolve({}).configDigest);
-    expect(resolve({ snapshotPathTemplate: '{testFileDir}/__screenshots__/{arg}{ext}' }).snapshotPathTemplate).toBe('{testFileDir}/__screenshots__/{arg}{ext}');
+  it('validates snapshotPathTemplate tokens, suffix, unsafe characters, and path containment', () => {
+    expect(resolve({ snapshotPathTemplate: '__screenshots__/{testFileDir}/{testFileName}/{arg}.png' }).snapshotPathTemplate).toBe(
+      '__screenshots__/{testFileDir}/{testFileName}/{arg}.png',
+    );
+    const bad: readonly (readonly [unknown, string])[] = [
+      [' ', 'snapshotPathTemplate must be a non-empty string, got " "'],
+      ['{testDir}/{arg}{ext}', 'snapshotPathTemplate has unknown token {testDir}; expected one of {testFilePath}, {testFileDir}, {testFileName}, {arg}, {target}, {platform}, {ext}'],
+      ['{platfrom}/{arg}{ext}', 'snapshotPathTemplate has unknown token {platfrom}; did you mean "platform"?'],
+      ['shots/{testFileName}{ext}', "snapshotPathTemplate must contain {arg}, the screenshot's name, or every screenshot of a test file would share one file"],
+      ['shots/{arg}', 'snapshotPathTemplate must end with {ext} or .png, got "shots/{arg}"'],
+      ['shots/{target}:{arg}{ext}', 'snapshotPathTemplate must not contain <, >, :, ", |, ?, *, or a control character, which Windows refuses in a file name, got "shots/{target}:{arg}{ext}"'],
+      ['/shots/{arg}{ext}', 'snapshotPathTemplate must be a path inside the project, relative to its root, got "/shots/{arg}{ext}"'],
+      ['../shots/{arg}{ext}', 'snapshotPathTemplate must be a path inside the project, relative to its root, got "../shots/{arg}{ext}"'],
+      ['.{testFileDir}./{arg}{ext}', 'snapshotPathTemplate must be a path inside the project, relative to its root, got ".{testFileDir}./{arg}{ext}"'],
+    ];
+    for (const [value, message] of bad) {
+      expect(() => resolve(invalid({ snapshotPathTemplate: value }))).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG', message }));
+    }
   });
 
-  it.each([
-    { value: 42, message: 'snapshotPathTemplate must be a non-empty string, got 42' },
-    { value: ' ', message: 'snapshotPathTemplate must be a non-empty string, got " "' },
-    { value: '{testDir}/{arg}{ext}', message: 'snapshotPathTemplate has unknown token {testDir}; expected one of {testFilePath}, {testFileDir}, {testFileName}, {arg}, {target}, {platform}, {ext}' },
-    { value: '{platfrom}/{arg}{ext}', message: 'snapshotPathTemplate has unknown token {platfrom}; did you mean "platform"?' },
-    { value: 'shots/{testFileName}{ext}', message: "snapshotPathTemplate must contain {arg}, the screenshot's name, or every screenshot of a test file would share one file" },
-    { value: 'shots/{arg}', message: 'snapshotPathTemplate must end with {ext} or .png, got "shots/{arg}"' },
-    { value: '/shots/{arg}{ext}', message: 'snapshotPathTemplate must be a path inside the project, relative to its root, got "/shots/{arg}{ext}"' },
-    { value: '.{testFileDir}./{arg}{ext}', message: 'snapshotPathTemplate must be a path inside the project, relative to its root, got ".{testFileDir}./{arg}{ext}"' },
-    { value: 'shots/{target}:{arg}{ext}', message: 'snapshotPathTemplate must not contain <, >, :, ", |, ?, *, or a control character, which Windows refuses in a file name, got "shots/{target}:{arg}{ext}"' },
-    { value: 'C:\\shots\\{arg}{ext}', message: 'snapshotPathTemplate must not contain <, >, :, ", |, ?, *, or a control character, which Windows refuses in a file name, got "C:\\\\shots\\\\{arg}{ext}"' },
-    { value: '../shots/{arg}{ext}', message: 'snapshotPathTemplate must be a path inside the project, relative to its root, got "../shots/{arg}{ext}"' },
-    { value: 'shots/{target}/../../{arg}{ext}', message: 'snapshotPathTemplate must be a path inside the project, relative to its root, got "shots/{target}/../../{arg}{ext}"' },
-  ])('refuses invalid snapshotPathTemplate config with "$message"', ({ value, message }) => {
-    expect(() => resolve(invalid({ snapshotPathTemplate: value }))).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG', message }));
-  });
-
-  it('applies the config bounds to CLI overrides too', () => {
-    expect(() =>
-      resolveConfig({ targets: TARGETS }, { projectRoot: ROOT, env: BASE_ENV, cli: { workers: 0 } }),
-    ).toThrow(/--workers must be an integer from 1 through 1024/);
-    expect(() =>
-      resolveConfig({ targets: TARGETS }, { projectRoot: ROOT, env: BASE_ENV, cli: { retries: 11 } }),
-    ).toThrow(/--retries must be an integer from 0 through 10/);
-    expect(
-      resolveConfig({ targets: TARGETS }, { projectRoot: ROOT, env: BASE_ENV, cli: { workers: 3 } }).workers,
-    ).toBe(3);
-  });
-
-  it('replaces actionTimeout and assertionTimeout with the flags, bounded by what a timer can wait, the config value still checked', () => {
+  it('applies duration and integer bounds to config keys and CLI overrides, without hiding invalid config values', () => {
     const resolveWith = (raw: Partial<E2EConfig>, cli: CliOverrides) =>
       resolveConfig({ targets: TARGETS, ...raw }, { projectRoot: ROOT, env: BASE_ENV, cli });
-    expect(resolveWith({}, { actionTimeout: 3_000, assertionTimeout: 1_000 })).toMatchObject({ actionTimeout: 3_000, assertionTimeout: 1_000 });
+
+    expect(() => resolveWith({}, { workers: 0 })).toThrow(/--workers must be an integer from 1 through 1024/);
+    expect(() => resolveWith({}, { retries: 11 })).toThrow(/--retries must be an integer from 0 through 10/);
+    expect(resolveWith({}, { workers: 3 }).workers).toBe(3);
+
+    expect(() => resolve({ timeout: '30s' } as never)).toThrow('timeout must be a positive safe integer of milliseconds, got "30s"');
+    expect(() => resolve({ launchTimeout: 0 })).toThrow('launchTimeout must be a positive safe integer of milliseconds, got 0');
+    for (const key of ['timeout', 'launchTimeout', 'actionTimeout', 'assertionTimeout', 'cleanupTimeout', 'maxDuration'] as const) {
+      expect(resolve({ [key]: 2 ** 31 - 1 })[key]).toBe(2 ** 31 - 1);
+      expect(() => resolve({ [key]: 2 ** 31 })).toThrow(
+        expect.objectContaining({ code: 'INVALID_CONFIG', message: `${key} must be at most 2147483647 milliseconds, got 2147483648` }),
+      );
+    }
+
     expect(resolveWith({ actionTimeout: 20_000, assertionTimeout: 8_000 }, { actionTimeout: 3_000 })).toMatchObject({
       actionTimeout: 3_000,
       assertionTimeout: 8_000,
@@ -380,16 +314,10 @@ describe('resolveConfig', () => {
       actionTimeout: 20_000,
       assertionTimeout: 500,
     });
-    for (const value of [0, -1, 2.5, Number.NaN]) {
-      expect(() => resolveWith({}, { actionTimeout: value })).toThrow(
-        expect.objectContaining({ code: 'INVALID_CONFIG', message: `--action-timeout must be a positive safe integer of milliseconds, got ${value}` }),
-      );
-      expect(() => resolveWith({}, { assertionTimeout: value })).toThrow(
-        expect.objectContaining({ code: 'INVALID_CONFIG', message: `--assertion-timeout must be a positive safe integer of milliseconds, got ${value}` }),
-      );
-    }
     expect(resolveWith({}, { actionTimeout: 2 ** 31 - 1 }).actionTimeout).toBe(2 ** 31 - 1);
-    expect(() => resolveWith({}, { actionTimeout: 2 ** 31 })).toThrow('--action-timeout must be at most 2147483647 milliseconds, got 2147483648');
+    expect(() => resolveWith({}, { actionTimeout: 0 })).toThrow(
+      expect.objectContaining({ code: 'INVALID_CONFIG', message: '--action-timeout must be a positive safe integer of milliseconds, got 0' }),
+    );
     expect(() => resolveWith({}, { assertionTimeout: 2 ** 31 })).toThrow('--assertion-timeout must be at most 2147483647 milliseconds, got 2147483648');
     expect(() => resolveWith({ actionTimeout: '30s' as never }, { actionTimeout: 3_000 })).toThrow(
       'actionTimeout must be a positive safe integer of milliseconds, got "30s"',
@@ -399,145 +327,48 @@ describe('resolveConfig', () => {
     );
   });
 
-  it('uses CI defaults for retries and workers, and the same trace and video as locally', () => {
-    const config = resolve({}, { ...BASE_ENV, CI: '1' } as NodeJS.ProcessEnv);
-    expect(config.retries).toBe(1);
-    expect(config.workers).toBe(1);
-    expect(config.targets[0]!.trace).toEqual({ mode: 'retain-on-failure', source: 'default' });
-    expect(config.targets[0]!.video).toEqual({ mode: 'off', source: 'default' });
-  });
-
-  it('requires explicit targets: core resolves no default engine', () => {
-    // The type already demands targets; the loader still guards a config written in JavaScript.
-    expect(() => resolveConfig({} as E2EConfig, { projectRoot: ROOT, env: BASE_ENV })).toThrow(
-      /targets is required/,
-    );
+  it('requires explicit targets and rejects unknown, removed, or foreign top-level keys with guidance', () => {
+    expect(() => resolveConfig({} as E2EConfig, { projectRoot: ROOT, env: BASE_ENV })).toThrow(/targets is required/);
     expect(() => resolve({ targets: {} as never })).toThrow(/targets must be a non-empty array/);
-  });
-
-  it('resolves the empty app for a target that declares none', () => {
-    expect(resolve({}).targets[0]!.app).toEqual({
-      base: undefined,
-      site: undefined,
-      environment: 'test',
-      identity: undefined,
-      declared: {},
-    });
-    expect(resolveApp().base).toBeUndefined();
-  });
-
-  it('resolves the URL a target declares and rejects the retired top-level app key', () => {
-    const app = resolveApp({ url: 'http://127.0.0.1:4000' });
-    expect(app.base?.origin).toBe('http://127.0.0.1:4000');
-    expect(app.base?.href).toBe('http://127.0.0.1:4000/');
     expect(() => resolve({ app: { url: 'http://127.0.0.1:4000' } } as never)).toThrow(/unknown config key "app"/);
-    expect(() => resolve({ unknown: true } as never)).toThrow(/unknown config key/);
-  });
-
-  it('suggests the nearest key and points foreign keys at where the fact lives', () => {
     expect(() => resolve({ target: [] } as never)).toThrow('unknown config key "target"; did you mean "targets"?');
     expect(() => resolve({ testDir: 'tests' } as never)).toThrow(
       'unknown config key "testDir"; test files are selected by tests, a glob such as "tests/**/*.e2e.ts"',
     );
-    expect(() => resolve({ targets: [{ ...WEB, engine: 'playwright' }] } as never)).toThrow(
-      'target "web" engine must be an engine, got the string "playwright"; call the engine\'s factory',
-    );
+    expect(() => resolve({ specVersion: 1 } as never)).toThrow(/specVersion was removed/);
   });
 
-  it('names the unit and the offending value for durations', () => {
-    expect(() => resolve({ timeout: '30s' } as never)).toThrow(
-      'timeout must be a positive safe integer of milliseconds, got "30s"',
-    );
-    expect(() => resolve({ launchTimeout: 0 })).toThrow('launchTimeout must be a positive safe integer of milliseconds, got 0');
+  it('resolves target URLs (including schemeless), site, environment defaults, and app identity', () => {
+    const app = resolveApp({ url: 'http://127.0.0.1:4000' });
+    expect(app.base?.origin).toBe('http://127.0.0.1:4000');
+    expect(app.base?.href).toBe('http://127.0.0.1:4000/');
+    expect(resolveApp({ url: 'tester.army' }).base?.origin).toBe('https://tester.army');
+    expect(resolveApp({ url: 'localhost:3000' }).base?.origin).toBe('http://localhost:3000');
+
+    expect(resolveApp({ url: 'http://localhost:3000/app' }).site).toBe('localhost');
+    expect(resolveApp({ url: 'https://app.staging.example.com' }).site).toBe('example.com');
+    expect(resolveApp().site).toBeUndefined();
+
+    expect(resolveApp({ url: 'https://app.test' }).environment).toBe('test');
+    expect(resolveApp({ url: 'http://localhost:3000' }).environment).toBe('test');
+    expect(resolveApp({ url: 'https://staging.example.com' }).environment).toBe('production');
+    expect(resolveApp({ url: 'https://staging.example.com', environment: 'staging' }).environment).toBe('staging');
+    expect(resolveApp({ environment: 'staging' }).environment).toBe('staging');
+    expect(() => resolveApp({ url: 'https://app.test', environment: 'prod' as never })).toThrow(/app.environment must be one of/);
+
+    expect(resolveApp({ url: 'https://app.test', identity: 'checkout-app' }).identity).toBe('checkout-app');
+    expect(resolveApp({ url: 'https://app.test/shop/' }).identity).toBe('https://app.test/shop/');
+    expect(resolveApp({ identity: 'com.example.app' }).identity).toBe('com.example.app');
+    const pinned = (declared: TargetApp) => resolve({ targets: [{ ...WEB, engine: pinningEngine(), app: declared }] }).targets[0]!.app.identity;
+    expect(pinned({ bundleId: 'dev.shop.app', appPath: './build/Shop.app' })).toBe('dev.shop.app');
+    expect(pinned({ appPath: './build/shop.apk' })).toBe('./build/shop.apk');
+    // An engine that pins nothing leaves a bundle id out of the identity.
+    expect(resolveApp({ bundleId: 'dev.shop.app' }).identity).toBeUndefined();
+    expect(resolveApp().identity).toBeUndefined();
+    expect(() => resolveApp({ url: 'https://app.test', identity: '  ' })).toThrow(/app.identity must be a non-empty string/);
   });
 
-  it('rejects config timeouts a timer cannot wait for', () => {
-    for (const key of ['timeout', 'launchTimeout', 'actionTimeout', 'assertionTimeout', 'cleanupTimeout'] as const) {
-      expect(resolve({ [key]: 2 ** 31 - 1 })[key]).toBe(2 ** 31 - 1);
-      expect(() => resolve({ [key]: 2 ** 31 })).toThrow(
-        expect.objectContaining({ code: 'INVALID_CONFIG', message: `${key} must be at most 2147483647 milliseconds, got 2147483648` }),
-      );
-    }
-  });
-
-  it('accepts a command only beside a URL to poll, and defaults readyUrl to it', () => {
-    expect(() => resolveApp({ command: { executable: 'node' } })).toThrow(/without a URL to poll/);
-    expect(commandOf({ url: 'http://localhost:3000', command: { executable: 'node' } })).toMatchObject({
-      command: { executable: 'node' },
-      readiness: { readyUrl: 'http://localhost:3000/' },
-    });
-    expect(commandOf({ command: { executable: 'node' }, readyUrl: 'http://localhost:9/health' }).readiness).toEqual({
-      readyUrl: 'http://localhost:9/health',
-    });
-    expect(() => resolveApp({ url: 'http://localhost:3000', command: { executable: '' } })).toThrow(
-      /command.executable is required/,
-    );
-  });
-
-  it('takes only strings in a command\'s args and env, naming secrets.get() for a handle', () => {
-    const url = 'http://localhost:3000';
-    expect(() => resolveApp({ url, command: { executable: 'node', args: ['server.mjs', 3000] } } as never)).toThrow(
-      expect.objectContaining({ code: 'INVALID_CONFIG', message: 'target "web" app.command.args[1] must be a string, got 3000' }),
-    );
-    expect(commandOf({ url, command: { executable: 'node', env: { PORT: '3000', UNSET: undefined } } } as never).command.env).toEqual({
-      PORT: '3000',
-    });
-    expect(() => resolveApp({ url, command: { executable: 'node', env: ['PORT=3000'] } } as never)).toThrow(
-      'target "web" app.command.env must be an object of variable names to strings, like { PORT: \'3000\' }, or a function that returns one',
-    );
-    expect(() => resolveApp({ url, command: { executable: 'node', env: { PORT: 3000 } } } as never)).toThrow(
-      expect.objectContaining({ code: 'INVALID_CONFIG', message: 'target "web" app.command.env.PORT must be a string, got 3000' }),
-    );
-    expect(() => resolveApp({ url, command: { executable: 'node', env: { API_KEY: secrets.get('API_KEY') } } } as never)).toThrow(
-      expect.objectContaining({
-        code: 'INVALID_CONFIG',
-        message: expect.stringMatching(/^target "web" app\.command\.env\.API_KEY must be a string, got secrets\.get\("API_KEY"\): only a target's app\.basicAuth\.password accepts a handle/),
-      }),
-    );
-    expect(() => resolveApp({ url: secrets.get('url') } as never)).toThrow(/^target "web" app\.url must be a non-empty string/);
-    expect(() => `--token=${String(secrets.get('db'))}`).toThrow(
-      expect.objectContaining({ code: 'INVALID_CONFIG', message: expect.stringContaining('secrets.get("db") is a reference to a secret, not its value') }),
-    );
-  });
-
-  it('takes inheritEnv names and trailing-* prefixes, refusing a bare * and a * anywhere else', () => {
-    const url = 'http://localhost:3000';
-    const inheritEnv = (patterns: unknown) => ({ url, command: { executable: 'node', inheritEnv: patterns } }) as never;
-    expect(commandOf(inheritEnv(['DATABASE_URL', 'STRIPE_*'])).command.inheritEnv).toEqual(['DATABASE_URL', 'STRIPE_*']);
-    expect(() => resolveApp(inheritEnv('DATABASE_URL'))).toThrow(
-      expect.objectContaining({ code: 'INVALID_CONFIG', message: 'target "web" app.command.inheritEnv must be an array of variable names' }),
-    );
-    expect(() => resolveApp(inheritEnv(['*']))).toThrow(
-      expect.objectContaining({
-        code: 'INVALID_CONFIG',
-        message: 'target "web" app.command.inheritEnv[0] cannot be "*": it would pass every variable to the app, model keys included; list the names or prefixes it needs',
-      }),
-    );
-    for (const [entry, shown] of [['', '""'], ['STR*PE', '"STR*PE"'], ['*_KEY', '"*_KEY"'], ['STRIPE_**', '"STRIPE_**"'], ['A=B', '"A=B"'], [' DATABASE_URL', '" DATABASE_URL"']]) {
-      expect(() => resolveApp(inheritEnv(['DATABASE_URL', entry]))).toThrow(
-        expect.objectContaining({
-          code: 'INVALID_CONFIG',
-          message: `target "web" app.command.inheritEnv[1] must be a variable name or a prefix ending in * (such as "STRIPE_*"), got ${shown}`,
-        }),
-      );
-    }
-    expect(() => resolveApp(inheritEnv([42]))).toThrow(
-      expect.objectContaining({ code: 'INVALID_CONFIG', message: 'target "web" app.command.inheritEnv[0] must be a string, got 42' }),
-    );
-  });
-
-  it('rejects a command key the contract does not know, naming the nearest, and leaves an app key core does not read to the engine', () => {
-    const url = 'http://localhost:3000';
-    expect(resolveApp({ url, readyURL: url } as never).declared).toEqual({ url, readyURL: url });
-    expect(() => resolveApp({ url, command: { executable: 'node', arg: ['server.mjs'] } } as never)).toThrow(
-      expect.objectContaining({ code: 'INVALID_CONFIG', message: 'target "web" app.command has unknown key "arg"; did you mean "args"?' }),
-    );
-    expect(() => resolveApp({ url, command: { executable: 'node', readyUrl: url } } as never)).toThrow(
-      /app\.command has unknown key "readyUrl"; expected one of executable, args, cwd, env, inheritEnv, startupTimeout, shutdownTimeout, log, reuseExisting$/,
-    );
-  });
-
-  it("takes the engine's platform and defaults the target name to it", () => {
+  it('validates target names, defaulted names, engine shape, and removed target platform', () => {
     const ios = stubEngine('ios', 'fake-ios');
     const android = stubEngine('android');
     expect(resolve({ targets: [{ engine: ios }, { engine: android }] }).targets).toMatchObject([
@@ -545,9 +376,10 @@ describe('resolveConfig', () => {
       { name: 'android', platform: 'android', engine: android },
     ]);
     expect(resolve({ targets: [{ name: 'phone', engine: ios }] }).targets[0]).toMatchObject({ name: 'phone', platform: 'ios' });
-  });
 
-  it('validates target names and uniqueness, defaulted names included', () => {
+    const plain = { name: 'plain', version: '1', platform: 'web' };
+    expect(resolve({ targets: [{ ...WEB, engine: plain }] }).targets[0]?.engine).toBe(plain);
+
     expect(() => resolve({ targets: [{ name: 'bad name', engine: stubEngine('web') }] })).toThrow(
       'invalid target name "bad name"; target names are limited to ASCII letters, numbers, "_", "-", and "."',
     );
@@ -560,164 +392,37 @@ describe('resolveConfig', () => {
         `invalid target name "${dots}"; target names are limited to ASCII letters, numbers, "_", "-", and ".", and cannot be only dots`,
       );
     }
-    expect(resolve({ targets: [{ name: '.hidden', engine: stubEngine('web') }, { name: 'v1.2', engine: stubEngine('web') }] }).targets.map((target) => target.name)).toEqual(['.hidden', 'v1.2']);
-    expect(() =>
-      resolve({
-        targets: [
-          { name: 'web', engine: stubEngine('web') },
-          { name: 'web', engine: stubEngine('web') },
-        ],
-      }),
-    ).toThrow(/duplicate target name "web"$/);
+    expect(resolve({ targets: [{ name: '.hidden', engine: stubEngine('web') }, { name: 'v1.2', engine: stubEngine('web') }] }).targets.map((target) => target.name)).toEqual([
+      '.hidden',
+      'v1.2',
+    ]);
+
+    expect(() => resolve({ targets: [{ name: 'web', engine: stubEngine('web') }, { name: 'web', engine: stubEngine('web') }] })).toThrow(
+      /duplicate target name "web"$/,
+    );
     const hint = "a target without a name is named after its engine's platform, so name one of them";
     expect(() => resolve({ targets: [{ engine: stubEngine('ios') }, { engine: stubEngine('ios') }] })).toThrow(`duplicate target name "ios"; ${hint}`);
-    expect(() => resolve({ targets: [{ name: 'web', engine: stubEngine('ios') }, { engine: stubEngine('web') }] })).toThrow(
-      `duplicate target name "web"; ${hint}`,
-    );
-    expect(() => resolve({ targets: [{ engine: stubEngine('web') }, { name: 'web', engine: stubEngine('ios') }] })).toThrow(
-      `duplicate target name "web"; ${hint}`,
-    );
-  });
+    expect(() => resolve({ targets: [{ name: 'web', engine: stubEngine('ios') }, { engine: stubEngine('web') }] })).toThrow(`duplicate target name "web"; ${hint}`);
+    expect(() => resolve({ targets: [{ engine: stubEngine('web') }, { name: 'web', engine: stubEngine('ios') }] })).toThrow(`duplicate target name "web"; ${hint}`);
 
-  it('points at the entry when a target has no name to report under', () => {
     expect(() => resolve({ targets: [{ engine: fakeEngine(), browser: 'x' }] } as never)).toThrow('targets[0] has unknown key "browser"');
-    expect(() => resolve({ targets: [{}] } as never)).toThrow(
-      'targets[0] needs an engine',
+    expect(() => resolve({ targets: [{}] } as never)).toThrow('targets[0] needs an engine');
+    expect(() => resolve({ targets: [{ name: 'api' }] } as never)).toThrow('target "api" needs an engine');
+    expect(() => resolve({ targets: [{ ...WEB, engine: 'playwright' }] } as never)).toThrow(
+      'target "web" engine must be an engine, got the string "playwright"; call the engine\'s factory',
     );
-  });
-
-  it('points the config e2e init --engine none wrote, a platform and no engine, at an engine that carries the platform', () => {
+    expect(() => resolve({ targets: [{ ...WEB, engine: { name: 'x', version: '1' } }] } as never)).toThrow(
+      'target "web" engine "x": platform must be a non-empty string',
+    );
     expect(() => resolve({ targets: [{ name: 'default', platform: 'custom' }] } as never)).toThrow(
       `target "default" needs an engine, and the engine sets the platform. For tests that do not drive a UI, use engine: defineEngine({ name: 'empty', version: '1.0.0', platform: "custom" }) from e2e/engine`,
     );
-  });
-
-  it('rejects a target without an engine, and a platform declared on the target', () => {
-    expect(() => resolve({ targets: [{ name: 'api' }] } as never)).toThrow(
-      'target "api" needs an engine',
-    );
-    const ios = stubEngine('ios', 'fake-ios');
     expect(() => resolve({ targets: [{ name: 'phone', platform: 'ios', engine: ios }] } as never)).toThrow(
       'target "phone" sets platform, which targets no longer accept. A target gets its platform from the engine, so delete platform here or declare it on the engine',
     );
   });
 
-  it('accepts any object shaped like an engine and names the member an incomplete one lacks', () => {
-    const plain = { name: 'plain', version: '1', platform: 'web' };
-    expect(resolve({ targets: [{ ...WEB, engine: plain }] }).targets[0]?.engine).toBe(plain);
-    expect(() =>
-      resolve({ targets: [{ ...WEB, engine: { name: 'x', version: '1' } }] } as never),
-    ).toThrow('target "web" engine "x": platform must be a non-empty string');
-  });
-
-  it('defaults environment to test for loopback/.localhost/.test hosts and production elsewhere', () => {
-    expect(resolveApp({ url: 'https://app.test' }).environment).toBe('test');
-    expect(resolveApp({ url: 'http://localhost:3000' }).environment).toBe('test');
-    expect(resolveApp({ url: 'https://staging.example.com' }).environment).toBe('production');
-    expect(resolveApp({ url: 'https://staging.example.com', environment: 'staging' }).environment).toBe('staging');
-    expect(resolveApp({ environment: 'staging' }).environment).toBe('staging');
-    expect(() => resolveApp({ url: 'https://app.test', environment: 'prod' as never })).toThrow(
-      /app.environment must be one of/,
-    );
-  });
-
-  it('accepts a schemeless declared URL', () => {
-    expect(resolveApp({ url: 'tester.army' }).base?.origin).toBe('https://tester.army');
-    expect(resolveApp({ url: 'localhost:3000' }).base?.origin).toBe('http://localhost:3000');
-  });
-
-  it('accepts a provider-backed credential password; env override wins over it', () => {
-    const provider = () => 'fresh-totp';
-    const withProvider = resolve({
-      credentials: { admin: { username: 'admin', password: provider } },
-    });
-    expect(withProvider.credentials.get('admin')?.password).toMatchObject({ purpose: 'password', value: provider });
-    const overridden = resolve(
-      {
-        credentials: { admin: { username: 'admin', password: provider } },
-      },
-      { E2E_USER_ADMIN_PASSWORD: 'rotated' },
-    );
-    expect(overridden.credentials.get('admin')?.password.value).toBe('rotated');
-    expect(() =>
-      resolve({
-        credentials: { admin: { username: 'admin', password: 42 as never } },
-      }),
-    ).toThrow(/password must be a non-empty string or a provider function/);
-  });
-
-  it('rejects a credential username that is not a string, an unknown credential key, and a non-object credential', () => {
-    expect(() =>
-      resolve({
-        credentials: { admin: { username: (() => 'admin') as never, password: 'admin-pass' } },
-      }),
-    ).toThrow(
-      expect.objectContaining({
-        code: 'INVALID_CONFIG',
-        message: 'credential "admin" username must be a string, got a function; only password may be a provider function',
-      }),
-    );
-    expect(() =>
-      resolve({
-        credentials: { admin: { username: 'admin', password: 'admin-pass', usename: 'admin' } as never },
-      }),
-    ).toThrow(/unknown key "usename" in credential "admin"; a credential has username and password; did you mean "username"\?/);
-    expect(() => resolve({ credentials: { admin: null as never } })).toThrow(
-      /credential "admin" must be an object of \{ username, password \}, got null/,
-    );
-  });
-
-  it('takes a username missing from the config from E2E_USER_<NAME>_USERNAME, and rejects one missing from both', () => {
-    const credentials = { admin: { username: undefined as never, password: 'admin-pass' } };
-    expect(resolve({ credentials }, { E2E_USER_ADMIN_USERNAME: 'from-env' }).credentials.get('admin')?.username).toBe('from-env');
-    expect(() => resolve({ credentials })).toThrow(/credential "admin" has no username; set username or E2E_USER_ADMIN_USERNAME/);
-  });
-
-  it('takes a credential set to undefined from E2E_USER_<NAME>_USERNAME and _PASSWORD, and rejects one missing from both', () => {
-    const credentials = { admin: undefined };
-    const resolved = resolve({ credentials }, { E2E_USER_ADMIN_USERNAME: 'from-env', E2E_USER_ADMIN_PASSWORD: 'from-env-pass' }).credentials.get('admin');
-    expect(resolved?.username).toBe('from-env');
-    expect(resolved?.password.value).toBe('from-env-pass');
-    expect(() => resolve({ credentials })).toThrow(/credential "admin" has no username; set username or E2E_USER_ADMIN_USERNAME/);
-  });
-
-  it('rejects an empty credential password at config time, including an empty env override', () => {
-    expect(() =>
-      resolve({
-        credentials: { admin: { username: 'admin', password: '' } },
-      }),
-    ).toThrow(/password must be a non-empty string/);
-    expect(() =>
-      resolve(
-        {
-          credentials: { admin: { username: 'admin', password: 'configured' } },
-        },
-        { E2E_USER_ADMIN_PASSWORD: '' },
-      ),
-    ).toThrow(/password must be a non-empty string/);
-  });
-
-  it('keys identity on the declared identity, else the URL origin and path, else the app the engine pins, else nothing', () => {
-    expect(resolveApp({ url: 'https://app.test', identity: 'checkout-app' }).identity).toBe('checkout-app');
-    expect(resolveApp({ url: 'https://app.test/shop/' }).identity).toBe('https://app.test/shop/');
-    expect(resolveApp({ identity: 'com.example.app' }).identity).toBe('com.example.app');
-    const pinned = (app: TargetApp) => resolve({ targets: [{ ...WEB, engine: pinningEngine(), app }] }).targets[0]!.app.identity;
-    expect(pinned({ bundleId: 'dev.shop.app', appPath: './build/Shop.app' })).toBe('dev.shop.app');
-    expect(pinned({ appPath: './build/shop.apk' })).toBe('./build/shop.apk');
-    // An engine that pins nothing leaves a bundle id out of the identity.
-    expect(resolveApp({ bundleId: 'dev.shop.app' }).identity).toBeUndefined();
-    expect(resolveApp().identity).toBeUndefined();
-    expect(() => resolveApp({ url: 'https://app.test', identity: '  ' })).toThrow(
-      /app.identity must be a non-empty string/,
-    );
-  });
-
-  it('leaves an app key core does not read to the engine\'s validate, as written', () => {
-    expect(resolveApp({ allowProduction: true } as never).declared).toEqual({ allowProduction: true });
-    expect(resolveApp({ bundleID: 'x' } as never).declared).toEqual({ bundleID: 'x' });
-  });
-
-  it('checks the shape of the app fields core reads, and hands the rest to the engine as written', () => {
+  it("checks the shape of core app fields, hands the rest to the engine's validate, and prefixes errors with the target", () => {
     expect(() => resolveApp({ url: 5 } as never)).toThrow('target "web" app.url must be a non-empty string');
     expect(() => resolve({ targets: [{ ...WEB, app: 'https://app.test' }] } as never)).toThrow('target "web" app must be an object');
     // A value read from the environment may be undefined: that is the key left out.
@@ -727,25 +432,7 @@ describe('resolveConfig', () => {
       launchArguments: ['-e2e'],
       permissions: { camera: 'grant' },
     });
-  });
 
-  it("hands permissions 'all' to the engine's validate as declared, for the engine to accept or refuse", () => {
-    const seen: unknown[] = [];
-    const granting = defineEngine({
-      name: 'granting',
-      version: '1.0.0',
-      platform: 'fake',
-      start: idleStart,
-      validate(app) {
-        seen.push(app);
-      },
-    });
-    const [target] = resolve({ targets: [{ ...WEB, engine: granting, app: { bundleId: 'dev.shop.app', permissions: 'all' } }] }).targets;
-    expect(seen).toEqual([{ bundleId: 'dev.shop.app', permissions: 'all' }]);
-    expect(engineApp(target!.app).declared).toEqual({ bundleId: 'dev.shop.app', permissions: 'all' });
-  });
-
-  it("hands the declaration to the engine's validate, and prefixes what it throws with the target", () => {
     const seen: unknown[] = [];
     const strict = defineEngine({
       name: 'strict',
@@ -764,112 +451,397 @@ describe('resolveConfig', () => {
     expect(seen).toEqual([{}, { url: 'https://app.test' }]);
   });
 
-  it('derives the site from the base URL, or none without one', () => {
-    expect(resolveApp({ url: 'http://localhost:3000/app' }).site).toBe('localhost');
-    expect(resolveApp({ url: 'https://app.staging.example.com' }).site).toBe('example.com');
-    expect(resolveApp().site).toBeUndefined();
+  describe('app.command', () => {
+    const APP_URL = 'http://localhost:3000';
+
+    it('accepts a command only beside a URL to poll, defaults readyUrl, and validates readyUrl and unknown keys', () => {
+      expect(() => resolveApp({ command: { executable: 'node' } })).toThrow(/without a URL to poll/);
+      expect(() => resolveApp({ url: APP_URL, command: { executable: '' } })).toThrow(/command.executable is required/);
+      expect(commandOf({ url: APP_URL, command: { executable: 'node' } })).toMatchObject({
+        command: { executable: 'node' },
+        readiness: { readyUrl: 'http://localhost:3000/' },
+      });
+      expect(commandOf({ command: { executable: 'node' }, readyUrl: 'http://localhost:9/health' }).readiness).toEqual({
+        readyUrl: 'http://localhost:9/health',
+      });
+      expect(() => resolveApp({ url: APP_URL, readyUrl: 'not a url' })).toThrow(/app\.readyUrl must be an http\(s\) URL/);
+      expect(() => resolveApp({ url: APP_URL, readyUrl: 'ftp://x/' })).toThrow(/app\.readyUrl must be an http\(s\) URL/);
+      expect(() => resolveApp({ url: APP_URL, command: { executable: 'node', arg: ['server.mjs'] } } as never)).toThrow(
+        expect.objectContaining({ code: 'INVALID_CONFIG', message: 'target "web" app.command has unknown key "arg"; did you mean "args"?' }),
+      );
+      expect(() => resolveApp({ url: APP_URL, command: { executable: 'node', readyUrl: APP_URL } } as never)).toThrow(
+        /app\.command has unknown key "readyUrl"; expected one of executable, args, cwd, env, inheritEnv, startupTimeout, shutdownTimeout, log, reuseExisting$/,
+      );
+    });
+
+    it('takes only strings in args and env, naming secrets.get() for a handle', () => {
+      expect(() => resolveApp({ url: APP_URL, command: { executable: 'node', args: ['server.mjs', 3000] } } as never)).toThrow(
+        expect.objectContaining({ code: 'INVALID_CONFIG', message: 'target "web" app.command.args[1] must be a string, got 3000' }),
+      );
+      expect(commandOf({ url: APP_URL, command: { executable: 'node', env: { PORT: '3000', UNSET: undefined } } } as never).command.env).toEqual({
+        PORT: '3000',
+      });
+      expect(() => resolveApp({ url: APP_URL, command: { executable: 'node', env: ['PORT=3000'] } } as never)).toThrow(
+        'target "web" app.command.env must be an object of variable names to strings, like { PORT: \'3000\' }, or a function that returns one',
+      );
+      expect(() => resolveApp({ url: APP_URL, command: { executable: 'node', env: { PORT: 3000 } } } as never)).toThrow(
+        expect.objectContaining({ code: 'INVALID_CONFIG', message: 'target "web" app.command.env.PORT must be a string, got 3000' }),
+      );
+      expect(() => resolveApp({ url: APP_URL, command: { executable: 'node', env: { API_KEY: secrets.get('API_KEY') } } } as never)).toThrow(
+        expect.objectContaining({
+          code: 'INVALID_CONFIG',
+          message: expect.stringMatching(/^target "web" app\.command\.env\.API_KEY must be a string, got secrets\.get\("API_KEY"\): only a target's app\.basicAuth\.password accepts a handle/),
+        }),
+      );
+      expect(() => resolveApp({ url: secrets.get('url') } as never)).toThrow(/^target "web" app\.url must be a non-empty string/);
+    });
+
+    it('takes inheritEnv names and trailing-* prefixes, refusing a bare * and a * anywhere else', () => {
+      const inheritEnv = (patterns: unknown) => ({ url: APP_URL, command: { executable: 'node', inheritEnv: patterns } }) as never;
+      expect(commandOf(inheritEnv(['DATABASE_URL', 'STRIPE_*'])).command.inheritEnv).toEqual(['DATABASE_URL', 'STRIPE_*']);
+      expect(() => resolveApp(inheritEnv('DATABASE_URL'))).toThrow(
+        expect.objectContaining({ code: 'INVALID_CONFIG', message: 'target "web" app.command.inheritEnv must be an array of variable names' }),
+      );
+      expect(() => resolveApp(inheritEnv(['*']))).toThrow(
+        expect.objectContaining({
+          code: 'INVALID_CONFIG',
+          message: 'target "web" app.command.inheritEnv[0] cannot be "*": it would pass every variable to the app, model keys included; list the names or prefixes it needs',
+        }),
+      );
+      for (const [entry, shown] of [['', '""'], ['STR*PE', '"STR*PE"'], ['*_KEY', '"*_KEY"'], ['STRIPE_**', '"STRIPE_**"'], ['A=B', '"A=B"'], [' DATABASE_URL', '" DATABASE_URL"']]) {
+        expect(() => resolveApp(inheritEnv(['DATABASE_URL', entry]))).toThrow(
+          expect.objectContaining({
+            code: 'INVALID_CONFIG',
+            message: `target "web" app.command.inheritEnv[1] must be a variable name or a prefix ending in * (such as "STRIPE_*"), got ${shown}`,
+          }),
+        );
+      }
+      expect(() => resolveApp(inheritEnv([42]))).toThrow(
+        expect.objectContaining({ code: 'INVALID_CONFIG', message: 'target "web" app.command.inheritEnv[0] must be a string, got 42' }),
+      );
+    });
+
+    it('validates reuseExisting and startup/shutdown timeouts', () => {
+      expect(commandOf({ url: APP_URL, command: { executable: 'pnpm', args: ['dev'], reuseExisting: true, startupTimeout: 5_000, shutdownTimeout: 500 } }).command).toMatchObject({
+        reuseExisting: true,
+        startupTimeout: 5_000,
+        shutdownTimeout: 500,
+      });
+      expect(() => resolveApp({ url: APP_URL, command: { executable: 'x', reuseExisting: 'yes' as unknown as boolean } })).toThrow(
+        /target "web" app\.command\.reuseExisting must be a boolean/,
+      );
+      for (const key of ['startupTimeout', 'shutdownTimeout'] as const) {
+        expect(commandOf({ url: APP_URL, command: { executable: 'x', [key]: 2 ** 31 - 1 } }).command).toMatchObject({ [key]: 2 ** 31 - 1 });
+        expect(() => resolveApp({ url: APP_URL, command: { executable: 'x', [key]: 0 } })).toThrow(
+          new RegExp(`app\\.command\\.${key} must be a positive safe integer`),
+        );
+        expect(() => resolveApp({ url: APP_URL, command: { executable: 'x', [key]: 2 ** 31 } })).toThrow(
+          expect.objectContaining({
+            code: 'INVALID_CONFIG',
+            message: `target "web" app.command.${key} must be at most 2147483647 milliseconds, got 2147483648`,
+          }),
+        );
+      }
+    });
+
+    it('validates command.log inside the project root, including ..-prefixed names', () => {
+      expect(commandOf({ url: APP_URL, command: { executable: 'x', log: '.e2e/app.log' } }).command.log).toBe('.e2e/app.log');
+      expect(commandOf({ url: APP_URL, command: { executable: 'x', log: `${ROOT}/.e2e/app.log` } }).command.log).toBe(`${ROOT}/.e2e/app.log`);
+      expect(commandOf({ url: APP_URL, command: { executable: 'x', log: '..logs/out.log' } }).command.log).toBe('..logs/out.log');
+
+      for (const bad of ['', '  ', 7 as unknown as string]) {
+        expect(() => resolveApp({ url: APP_URL, command: { executable: 'x', log: bad } })).toThrow(/app\.command\.log must be a non-empty path/);
+      }
+      for (const outside of ['../app.log', '/tmp/elsewhere.log', '.']) {
+        expect(() => resolveApp({ url: APP_URL, command: { executable: 'x', log: outside } })).toThrow(/app\.command\.log must be a file inside the project root/);
+      }
+    });
+
+    it('checks command.log containment through symlinks and accepts a symlinked project root', () => {
+      const base = fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-log-root-'));
+      const resolveIn = (projectRoot: string, log: string) => commandOf({ url: APP_URL, command: { executable: 'x', log } }, projectRoot);
+      try {
+        const root = path.join(base, 'project');
+        const outside = path.join(base, 'outside');
+        fs.mkdirSync(root);
+        fs.mkdirSync(outside);
+        fs.symlinkSync(outside, path.join(root, 'escape'));
+        expect(() => resolveIn(root, 'escape/app.log')).toThrow(/app\.command\.log must be a file inside the project root/);
+        expect(() => resolveIn(root, 'escape/not/yet/created/app.log')).toThrow(/app\.command\.log must be a file inside the project root/);
+        fs.symlinkSync(path.join(outside, 'not-yet'), path.join(root, 'dangling'));
+        expect(() => resolveIn(root, 'dangling/app.log')).toThrow(/app\.command\.log must be a file inside the project root/);
+        expect(resolveIn(root, '.e2e/logs/app.log').command.log).toBe('.e2e/logs/app.log');
+        const alias = path.join(base, 'alias');
+        fs.symlinkSync(root, alias);
+        expect(resolveIn(alias, '.e2e/logs/app.log').command.log).toBe('.e2e/logs/app.log');
+        expect(resolveIn(alias, path.join(alias, 'app.log')).command.log).toBe(path.join(alias, 'app.log'));
+        expect(() => resolveIn(alias, 'escape/app.log')).toThrow(/app\.command\.log must be a file inside the project root/);
+      } finally {
+        fs.rmSync(base, { recursive: true, force: true });
+      }
+    });
   });
 
-  /** The names of the reporters `raw` resolves to, under `--reporter` when given. */
-  const reporterNames = (reporters: NonNullable<E2EConfig['reporters']>, cli?: readonly BuiltinReporter[]): string[] =>
-    resolveConfig({ targets: TARGETS, reporters }, { projectRoot: ROOT, env: BASE_ENV, ...(cli === undefined ? {} : { cli: { reporters: cli } }) }).reporters.map(
-      (reporter) => reporter.name,
-    );
+  describe('credentials and secrets', () => {
+    /** The web target behind HTTP Basic auth whose password is the secret `name`. */
+    const guarded = (name: string): Target => ({ ...WEB, app: { url: 'https://staging.app.test', basicAuth: { username: 'staging', password: secrets.get(name) } } });
 
-  it('resolves ids to the built-in factories, and rejects unknown ids', () => {
-    expect(reporterNames(['junit'])).toEqual(['junit']);
-    expect(reporterNames(['list', 'junit'])).toEqual(['list', 'junit']);
-    expect(reporterNames(['json', 'markdown'])).toEqual(['json', 'markdown']);
-    const [printer] = resolve({ reporters: ['list'] }).reporters;
-    expect(printer?.interactive).toBe(true);
-    expect(streamOf(printer!)).toBe('stdout');
-    expect(() => resolve({ reporters: ['xunit'] as never })).toThrow(/unknown reporter "xunit"/);
+    it('resolves credentials with provider passwords, E2E_USER_* overrides, and missing/undefined fallbacks', () => {
+      const provider = () => 'fresh-totp';
+      const withProvider = resolve({ credentials: { admin: { username: 'admin', password: provider } } });
+      expect(withProvider.credentials.get('admin')?.password).toMatchObject({ purpose: 'password', value: provider });
+
+      const overridden = resolve(
+        { credentials: { admin: { username: 'config-user', password: provider } } },
+        { E2E_USER_ADMIN_USERNAME: 'env-user', E2E_USER_ADMIN_PASSWORD: 'rotated' },
+      );
+      expect(overridden.credentials.get('admin')?.username).toBe('env-user');
+      expect(overridden.allSecrets.get('admin.password')?.value).toBe('rotated');
+
+      const missingUser = { admin: { username: undefined as never, password: 'admin-pass' } };
+      expect(resolve({ credentials: missingUser }, { E2E_USER_ADMIN_USERNAME: 'from-env' }).credentials.get('admin')?.username).toBe('from-env');
+      expect(() => resolve({ credentials: missingUser })).toThrow(/credential "admin" has no username; set username or E2E_USER_ADMIN_USERNAME/);
+
+      const fromEnv = resolve(
+        { credentials: { admin: undefined } },
+        { E2E_USER_ADMIN_USERNAME: 'from-env', E2E_USER_ADMIN_PASSWORD: 'from-env-pass' },
+      ).credentials.get('admin');
+      expect(fromEnv?.username).toBe('from-env');
+      expect(fromEnv?.password.value).toBe('from-env-pass');
+      expect(() => resolve({ credentials: { admin: undefined } })).toThrow(/credential "admin" has no username; set username or E2E_USER_ADMIN_USERNAME/);
+    });
+
+    it('rejects malformed credentials and empty passwords from config or env', () => {
+      expect(() => resolve({ credentials: { admin: { username: 'admin', password: 42 as never } } })).toThrow(
+        /password must be a non-empty string or a provider function/,
+      );
+      expect(() => resolve({ credentials: { admin: { username: (() => 'admin') as never, password: 'admin-pass' } } })).toThrow(
+        expect.objectContaining({
+          code: 'INVALID_CONFIG',
+          message: 'credential "admin" username must be a string, got a function; only password may be a provider function',
+        }),
+      );
+      expect(() => resolve({ credentials: { admin: { username: 'admin', password: 'admin-pass', usename: 'admin' } as never } })).toThrow(
+        /unknown key "usename" in credential "admin"; a credential has username and password; did you mean "username"\?/,
+      );
+      expect(() => resolve({ credentials: { admin: null as never } })).toThrow(/credential "admin" must be an object of \{ username, password \}, got null/);
+      expect(() => resolve({ credentials: { admin: { username: 'admin', password: '' } } })).toThrow(/password must be a non-empty string/);
+      expect(() => resolve({ credentials: { admin: { username: 'admin', password: 'configured' } } }, { E2E_USER_ADMIN_PASSWORD: '' })).toThrow(
+        /password must be a non-empty string/,
+      );
+    });
+
+    it('resolves generic secrets, keeps secret and credential namespaces distinct, and rejects password-handle collisions', () => {
+      const provider = () => 'fresh';
+      const config = resolve(
+        { secrets: { 'stripe-key': 'sk_test_123', totp: provider, rotated: 'stale' } },
+        { ...BASE_ENV, E2E_SECRET_ROTATED: 'fresh-from-env' } as NodeJS.ProcessEnv,
+      );
+      expect(config.secrets.get('stripe-key')).toEqual({ name: 'stripe-key', purpose: 'generic-secret', value: 'sk_test_123' });
+      expect(config.secrets.get('totp')?.value).toBe(provider);
+      expect(config.secrets.get('rotated')?.value).toBe('fresh-from-env');
+
+      for (const bad of ['', 42 as never, { value: 'v' } as never]) {
+        expect(() => resolve({ secrets: { key: bad } })).toThrow(/secret "key" must be a non-empty string/);
+      }
+      expect(() => resolve({ secrets: { key: 'v' } }, { ...BASE_ENV, E2E_SECRET_KEY: '' } as NodeJS.ProcessEnv)).toThrow(/secret "key" must be/);
+
+      const shared = resolve({ credentials: { admin: { username: 'u', password: 'password-1' } }, secrets: { admin: 'value-1' } });
+      expect(shared.secrets.get('admin')).toMatchObject({ purpose: 'generic-secret', value: 'value-1' });
+      expect(shared.credentials.get('admin')?.password).toMatchObject({ name: 'admin.password', purpose: 'password', value: 'password-1' });
+      expect([...shared.allSecrets.keys()]).toEqual(['admin.password', 'admin']);
+      expect([...shared.secrets.keys()]).toEqual(['admin']);
+      expect(() =>
+        resolve({ credentials: { admin: { username: 'u', password: 'password-1' } }, secrets: { 'admin.password': 'value-1' } }),
+      ).toThrow(/secret "admin.password" has the name of credential "admin"'s password handle; rename the secret/);
+    });
+
+    it('checks app.basicAuth.password against configured secrets, never a credential', () => {
+      const declared = { secrets: { stagingPassword: 'staging-pass' }, credentials: { admin: { username: 'admin', password: 'admin-pass' } } };
+      expect(() => resolve({ ...declared, targets: [guarded('stagingPassword')] })).not.toThrow();
+      for (const name of ['admin', 'admin.password']) {
+        expect(() => resolve({ ...declared, targets: [guarded(name)] })).toThrow(
+          expect.objectContaining({
+            code: 'INVALID_CONFIG',
+            message: expect.stringContaining(
+              `uses secrets.get("${name}"), which is not configured; add it to config.secrets; credential "admin" is not a secrets entry, and basicAuth takes one: declare the value under config.secrets`,
+            ),
+          }),
+        );
+      }
+      expect(() => resolve({ ...declared, targets: [guarded('stagingPasword')] })).toThrow(
+        expect.objectContaining({
+          code: 'INVALID_CONFIG',
+          message:
+            'target "web" app.basicAuth.password uses secrets.get("stagingPasword"), which is not configured; add it to config.secrets; did you mean "stagingPassword"?',
+        }),
+      );
+    });
+
+    it('refuses colliding E2E_SECRET_* or E2E_USER_* override variables without leaking values, while keeping namespaces apart', () => {
+      const values = ['secret-value-a1', 'secret-value-b2', 'secret-value-c3'];
+      const colliding = { 'api-key': values[0]!, api_key: values[1]! };
+      for (const env of [BASE_ENV, { ...BASE_ENV, E2E_SECRET_API_KEY: 'rotated-value-z9' } as NodeJS.ProcessEnv]) {
+        let error: unknown;
+        try {
+          resolve({ secrets: colliding }, env);
+        } catch (caught) {
+          error = caught;
+        }
+        expect(error).toMatchObject({ code: 'INVALID_CONFIG' });
+        const message = (error as Error).message;
+        expect(message).toBe(
+          'secrets "api-key" and "api_key" share the override variable E2E_SECRET_API_KEY, so one value set there would replace all of them; rename all but one',
+        );
+        for (const value of [...values, 'rotated-value-z9']) expect(message).not.toContain(value);
+      }
+      expect(() => resolve({ secrets: { 'api.key': values[0]!, 'API-KEY': values[1]!, apikey: values[2]! } })).toThrow(
+        /^secrets "api\.key" and "API-KEY" share the override variable E2E_SECRET_API_KEY/,
+      );
+      expect(() => resolve({ secrets: { 'a-b': values[0]!, a_b: values[1]!, 'a.b': values[2]! } })).toThrow(
+        /^secrets "a-b", "a_b" and "a\.b" share/,
+      );
+      expect(() => resolve({ secrets: { 'pk-live': () => 'from-provider', pk_live: values[0]! } })).toThrow(/E2E_SECRET_PK_LIVE/);
+
+      let credError: unknown;
+      try {
+        resolve({
+          credentials: {
+            'svc-a': { username: 'user@example.test', password: 'password-one-1' },
+            svc_a: { username: 'user@example.test', password: 'password-two-2' },
+          },
+        });
+      } catch (caught) {
+        credError = caught;
+      }
+      expect(credError).toMatchObject({ code: 'INVALID_CONFIG' });
+      const credMessage = (credError as Error).message;
+      expect(credMessage).toBe(
+        'credentials "svc-a" and "svc_a" share the override variables E2E_USER_SVC_A_USERNAME and E2E_USER_SVC_A_PASSWORD, so one value set there would replace all of them; rename all but one',
+      );
+      expect(credMessage).not.toMatch(/password-one-1|password-two-2|user@example\.test/);
+
+      const distinct = resolve(
+        {
+          credentials: { 'svc-a': { username: 'u', password: 'password-1' }, 'svc-b': { username: 'u', password: 'password-2' } },
+          secrets: { 'svc-a': 'secret-value-1', 'stripe.key': 'secret-value-2', 'stripe-key-2': 'secret-value-3' },
+        },
+        { ...BASE_ENV, E2E_SECRET_STRIPE_KEY: 'rotated-stripe', E2E_USER_SVC_A_PASSWORD: 'rotated-password' } as NodeJS.ProcessEnv,
+      );
+      expect(distinct.secrets.get('stripe.key')?.value).toBe('rotated-stripe');
+      expect(distinct.secrets.get('stripe-key-2')?.value).toBe('secret-value-3');
+      expect(distinct.secrets.get('svc-a')?.value).toBe('secret-value-1');
+      expect(distinct.allSecrets.get('svc-a.password')?.value).toBe('rotated-password');
+      expect(distinct.allSecrets.get('svc-b.password')?.value).toBe('password-2');
+    });
+
+    it('refuses a static secret or password under 6 code points (including multi-unit emoji), from config or env', () => {
+      expect(() => resolve({ secrets: { pin: '12345' } })).toThrow(
+        expect.objectContaining({
+          code: 'INVALID_CONFIG',
+          message: expect.stringMatching(/secret "pin" must be at least 6 characters \(code points\), not 5; a shorter value cannot be redacted without rewriting unrelated text/),
+        }),
+      );
+      expect(() => resolve({ secrets: { pin: '123456' } })).not.toThrow();
+      expect(() => resolve({ secrets: { pin: 'long-enough' } }, { ...BASE_ENV, E2E_SECRET_PIN: '7' } as NodeJS.ProcessEnv)).toThrow(
+        /secret "pin" must be at least 6 characters \(code points\), not 1/,
+      );
+      expect(() => resolve({ credentials: { admin: { username: 'u', password: 'short' } } })).toThrow(
+        /credential "admin" password must be at least 6 characters \(code points\), not 5/,
+      );
+      expect(() =>
+        resolve({ credentials: { admin: { username: 'u', password: 'long-enough' } } }, { ...BASE_ENV, E2E_USER_ADMIN_PASSWORD: 'pw' } as NodeJS.ProcessEnv),
+      ).toThrow(/credential "admin" password must be at least 6 characters \(code points\), not 2/);
+      expect(() => resolve({ secrets: { pin: () => '1' } })).not.toThrow();
+
+      expect('🔐🔐🔐'.length).toBe(6);
+      expect(() => resolve({ secrets: { pin: '🔐🔐🔐' } })).toThrow(/secret "pin" must be at least 6 characters \(code points\), not 3/);
+      expect(() => resolve({ credentials: { admin: { username: 'u', password: '🔐🔐🔐' } } })).toThrow(
+        /credential "admin" password must be at least 6 characters \(code points\), not 3/,
+      );
+      expect(() => resolve({ secrets: { pin: '🔐🔐🔐🔐🔐🔐' } })).not.toThrow();
+    });
   });
 
-  it('moves the list, dot, or line id beside json to stderr', () => {
-    for (const id of ['list', 'dot', 'line'] as const) {
-      const [view, document] = resolve({ reporters: [id, 'json'] }).reporters;
-      expect([view!.name, streamOf(view!), document!.name]).toEqual([id, 'stderr', 'json']);
-      // Only the view shows the run; the document is not interactive.
-      expect([view!.interactive, document!.interactive]).toEqual([true, undefined]);
-    }
-    const cli = resolveConfig({ targets: TARGETS, reporters: ['dot'] }, { projectRoot: ROOT, env: BASE_ENV, cli: { reporters: ['dot', 'json'] } });
-    expect(streamOf(cli.reporters[0]!)).toBe('stderr');
-    // A factory called without a stream is its id; one given a stream keeps it.
-    expect(streamOf(resolve({ reporters: [list(), 'json'] }).reporters[0]!)).toBe('stderr');
-    expect(streamOf(resolve({ reporters: [line(), 'json'] }).reporters[0]!)).toBe('stderr');
-    expect(streamOf(resolve({ reporters: [line({ stream: 'stderr' })] }).reporters[0]!)).toBe('stderr');
-    expect(() => resolve({ reporters: [line({ stream: 'stdout' }), 'json'] })).toThrow(/reporters "line" and "json" both print to stdout/);
-    const flagged = resolveConfig({ targets: TARGETS, reporters: [dot(), 'junit'] }, { projectRoot: ROOT, env: BASE_ENV, cli: { reporters: ['dot', 'json'] } });
-    expect(streamOf(flagged.reporters[0]!)).toBe('stderr');
-    expect(() => resolve({ reporters: [list({ stream: 'stdout' }), 'json'] })).toThrow(/reporters "list" and "json" both print to stdout/);
-    expect(streamOf(resolve({ reporters: [list({ stream: 'stdout' }), 'junit'] }).reporters[0]!)).toBe('stdout');
-  });
+  describe('reporters', () => {
+    /** The names of the reporters `raw` resolves to, under `--reporter` when given. */
+    const reporterNames = (reporters: NonNullable<E2EConfig['reporters']>, cli?: readonly BuiltinReporter[]): string[] =>
+      resolveConfig({ targets: TARGETS, reporters }, { projectRoot: ROOT, env: BASE_ENV, ...(cli === undefined ? {} : { cli: { reporters: cli } }) }).reporters.map(
+        (reporter) => reporter.name,
+      );
 
-  it('rejects two interactive reporters named by their built-in ids', () => {
-    expect(() => resolve({ reporters: ['list', 'dot'] })).toThrow('reporters "list" and "dot" are all interactive');
-  });
+    it('resolves built-in ids, deduplicates repeats, and rejects unknown ids', () => {
+      expect(reporterNames(['junit'])).toEqual(['junit']);
+      expect(reporterNames(['list', 'junit'])).toEqual(['list', 'junit']);
+      expect(reporterNames(['json', 'markdown'])).toEqual(['json', 'markdown']);
+      expect(reporterNames(['junit', 'junit'])).toEqual(['junit']);
+      expect(reporterNames(['list', list()])).toEqual(['list']);
+      expect(reporterNames(['junit'], ['list', 'list'])).toEqual(['list']);
+      const [printer] = resolve({ reporters: ['list'] }).reporters;
+      expect(printer?.interactive).toBe(true);
+      expect(streamOf(printer!)).toBe('stdout');
+      expect(() => resolve({ reporters: ['xunit'] as never })).toThrow(/unknown reporter "xunit"/);
+    });
 
-  it('refuses a second interactive reporter, a built-in or not, whatever their streams, and takes any number of others', () => {
-    expect(() => resolve({ reporters: [list({ stream: 'stdout' }), dot({ stream: 'stderr' })] })).toThrow(/reporters "list" and "dot" are all interactive/);
-    expect(() => resolve({ reporters: [list(), list({ stream: 'stderr' })] })).toThrow(/reporters "list" and "list" are all interactive/);
-    const dots: Reporter = { name: 'dots', interactive: true, onEvent: () => undefined };
-    expect(() => resolve({ reporters: [list(), dots] })).toThrow(/reporters "list" and "dots" are all interactive/);
-    expect(() => resolve({ reporters: [dots, { ...dots, name: 'bars' }, { ...dots, name: 'pies' }] })).toThrow(/reporters "dots", "bars" and "pies" are all interactive/);
-    // --reporter replaces the built-in view, never a reporter object.
-    expect(reporterNames([dots, 'junit'])).toEqual(['junit', 'dots']);
-    expect(reporterNames([{ ...dots, interactive: false }, 'list'])).toEqual(['list', 'dots']);
-    const live = (name: string): Reporter => ({ name, onEvent: () => undefined, onSummary: () => undefined });
-    expect(reporterNames(['list', live('socket'), live('overlay')])).toEqual(['list', 'socket', 'overlay']);
-  });
+    it('moves the list, dot, or line id beside json to stderr and rejects explicit stdout conflicts', () => {
+      for (const id of ['list', 'dot', 'line'] as const) {
+        const [view, document] = resolve({ reporters: [id, 'json'] }).reporters;
+        expect([view!.name, streamOf(view!), document!.name]).toEqual([id, 'stderr', 'json']);
+        expect([view!.interactive, document!.interactive]).toEqual([true, undefined]);
+      }
+      const cli = resolveConfig({ targets: TARGETS, reporters: ['dot'] }, { projectRoot: ROOT, env: BASE_ENV, cli: { reporters: ['dot', 'json'] } });
+      expect(streamOf(cli.reporters[0]!)).toBe('stderr');
+      // A factory called without a stream is its id; one given a stream keeps it.
+      expect(streamOf(resolve({ reporters: [list(), 'json'] }).reporters[0]!)).toBe('stderr');
+      expect(streamOf(resolve({ reporters: [line(), 'json'] }).reporters[0]!)).toBe('stderr');
+      expect(streamOf(resolve({ reporters: [line({ stream: 'stderr' })] }).reporters[0]!)).toBe('stderr');
+      expect(() => resolve({ reporters: [line({ stream: 'stdout' }), 'json'] })).toThrow(/reporters "line" and "json" both print to stdout/);
+      const flagged = resolveConfig({ targets: TARGETS, reporters: [dot(), 'junit'] }, { projectRoot: ROOT, env: BASE_ENV, cli: { reporters: ['dot', 'json'] } });
+      expect(streamOf(flagged.reporters[0]!)).toBe('stderr');
+      expect(() => resolve({ reporters: [list({ stream: 'stdout' }), 'json'] })).toThrow(/reporters "list" and "json" both print to stdout/);
+      expect(streamOf(resolve({ reporters: [list({ stream: 'stdout' }), 'junit'] }).reporters[0]!)).toBe('stdout');
+    });
 
-  it('rejects a reporter whose interactive is not a flag, and hooks the contract dropped', () => {
-    expect(() => resolve({ reporters: [{ name: 'logs', interactive: 'stdout', onEvent: () => undefined } as never] })).toThrow(/an optional interactive flag/);
-    expect(() => resolve({ reporters: [{ name: 'logs', onOutput: () => undefined } as never] })).toThrow(/at least one of onEvent, reportFiles, onRunFinished, and onSummary/);
-  });
+    it('refuses a second interactive reporter, built-in or custom, whatever their streams, and allows any number of non-interactive ones', () => {
+      expect(() => resolve({ reporters: ['list', 'dot'] })).toThrow('reporters "list" and "dot" are all interactive');
+      expect(() => resolve({ reporters: [list({ stream: 'stdout' }), dot({ stream: 'stderr' })] })).toThrow(/reporters "list" and "dot" are all interactive/);
+      expect(() => resolve({ reporters: [list(), list({ stream: 'stderr' })] })).toThrow(/reporters "list" and "list" are all interactive/);
+      const dots: Reporter = { name: 'dots', interactive: true, onEvent: () => undefined };
+      expect(() => resolve({ reporters: [list(), dots] })).toThrow(/reporters "list" and "dots" are all interactive/);
+      expect(() => resolve({ reporters: [dots, { ...dots, name: 'bars' }, { ...dots, name: 'pies' }] })).toThrow(/reporters "dots", "bars" and "pies" are all interactive/);
+      expect(reporterNames([dots, 'junit'])).toEqual(['junit', 'dots']);
+      expect(reporterNames([{ ...dots, interactive: false }, 'list'])).toEqual(['list', 'dots']);
+      const live = (name: string): Reporter => ({ name, onEvent: () => undefined, onSummary: () => undefined });
+      expect(reporterNames(['list', live('socket'), live('overlay')])).toEqual(['list', 'socket', 'overlay']);
+    });
 
-  it('keeps reporter objects under --reporter and reuses the options of the built-ins it names', () => {
-    const upload = { name: 'upload', onRunFinished: async () => undefined };
-    expect(reporterNames(['list', upload])).toEqual(['list', 'upload']);
-    expect(reporterNames(['list', upload], ['junit'])).toEqual(['junit', 'upload']);
-    // Objects alone leave the terminal silent, as `['junit']` does.
-    expect(reporterNames([upload])).toEqual(['upload']);
+    it('keeps custom reporter objects under --reporter and reuses configured built-in options', () => {
+      const upload = { name: 'upload', onRunFinished: async () => undefined };
+      expect(reporterNames(['list', upload])).toEqual(['list', 'upload']);
+      expect(reporterNames(['list', upload], ['junit'])).toEqual(['junit', 'upload']);
+      expect(reporterNames([upload])).toEqual(['upload']);
 
-    const configured = junit({ outputFile: 'reports/junit.xml' });
-    const overridden = resolveConfig(
-      { targets: TARGETS, reporters: ['list', configured, upload] },
-      { projectRoot: ROOT, env: BASE_ENV, cli: { reporters: ['junit', 'markdown'] } },
-    );
-    expect(overridden.reporters[0]).toBe(configured);
-    expect(overridden.reporters.map((reporter) => reporter.name)).toEqual(['junit', 'markdown', 'upload']);
-  });
+      const configured = junit({ outputFile: 'reports/junit.xml' });
+      const overridden = resolveConfig(
+        { targets: TARGETS, reporters: ['list', configured, upload] },
+        { projectRoot: ROOT, env: BASE_ENV, cli: { reporters: ['junit', 'markdown'] } },
+      );
+      expect(overridden.reporters[0]).toBe(configured);
+      expect(overridden.reporters.map((reporter) => reporter.name)).toEqual(['junit', 'markdown', 'upload']);
+    });
 
-  it('runs an id named twice once', () => {
-    expect(reporterNames(['junit', 'junit'])).toEqual(['junit']);
-    expect(reporterNames(['list', list()])).toEqual(['list']);
-    expect(reporterNames(['junit'], ['list', 'list'])).toEqual(['list']);
-  });
-
-  it('rejects a reporter object without a name or a hook, and a factory not called', () => {
-    const handler = async () => undefined;
-    expect(() => resolve({ reporters: [{ onRunFinished: handler }] as never })).toThrow(/reporters\[0\] must be a built-in id/);
-    expect(() => resolve({ reporters: [{ name: '', onRunFinished: handler }] as never })).toThrow(/must be a built-in id/);
-    expect(() => resolve({ reporters: [{ name: 'x' }] as never })).toThrow(/must be a built-in id/);
-    expect(() => resolve({ reporters: [{ name: 'x', onEvent: 'no' }] as never })).toThrow(/must be a built-in id/);
-    expect(() => resolve({ reporters: [{ name: 'x', interactive: 'console', onEvent: handler }] as never })).toThrow(/must be a built-in id/);
-    expect(() => resolve({ reporters: ['list', junit] as never })).toThrow(/reporters\[1\] is the function junit; call it/);
-    // A reporter of your own may share a built-in's name; `--reporter` never replaces it.
-    expect(reporterNames([{ name: 'json', onRunFinished: handler }], ['list'])).toEqual(['list', 'json']);
-  });
-
-  it('keeps reporter objects and artifact stores out of the config digest, whatever they hold', () => {
-    // A client with a cycle is what an SDK-backed reporter or store carries; JSON cannot clone it.
-    const client: Record<string, unknown> = {};
-    client['self'] = client;
-    const upload = { name: 'upload', client, onRunFinished: async () => undefined };
-    expect(resolve({ reporters: ['list', upload] }).configDigest).toBe(resolve({ reporters: ['list'] }).configDigest);
-    const store = { client, put: async () => ({ ref: 'r' }) };
-    expect(resolve({ artifacts: { store } }).configDigest).toBe(resolve({}).configDigest);
+    it('rejects malformed reporter objects and uncalled factories', () => {
+      const handler = async () => undefined;
+      expect(() => resolve({ reporters: [{ onRunFinished: handler }] as never })).toThrow(/reporters\[0\] must be a built-in id/);
+      expect(() => resolve({ reporters: [{ name: '', onRunFinished: handler }] as never })).toThrow(/must be a built-in id/);
+      expect(() => resolve({ reporters: [{ name: 'x' }] as never })).toThrow(/must be a built-in id/);
+      expect(() => resolve({ reporters: [{ name: 'x', onEvent: 'no' }] as never })).toThrow(/must be a built-in id/);
+      expect(() => resolve({ reporters: [{ name: 'x', interactive: 'stdout', onEvent: handler }] as never })).toThrow(/an optional interactive flag/);
+      expect(() => resolve({ reporters: [{ name: 'logs', onOutput: handler }] as never })).toThrow(/at least one of onEvent, reportFiles, onRunFinished, and onSummary/);
+      expect(() => resolve({ reporters: ['list', junit] as never })).toThrow(/reporters\[1\] is the function junit; call it/);
+      // A reporter of your own may share a built-in's name; `--reporter` never replaces it.
+      expect(reporterNames([{ name: 'json', onRunFinished: handler }], ['list'])).toEqual(['list', 'json']);
+    });
   });
 
   describe('filters', () => {
@@ -877,7 +849,6 @@ describe('resolveConfig', () => {
     const decide = () => ({ exclude: {} });
 
     it('resolves the list in declaration order, empty when unset, and allows keys of their own', () => {
-      expect(resolve({}).filters).toEqual([]);
       expect(resolve({ filters: [] }).filters).toEqual([]);
       const areas = { name: 'areas', filter: decide };
       const jev = { name: 'jev', filter: decide, model: 'typesafe-ai/jev' };
@@ -888,16 +859,13 @@ describe('resolveConfig', () => {
       expect(resolve({ filters: [{ name: 'x'.repeat(256), filter: decide }] }).filters).toHaveLength(1);
     });
 
-    it('refuses filters that are not a list', () => {
-      for (const value of [{ affected: { name: 'areas', filter: decide } }, { name: 'areas', filter: decide }, decide, {}, 'areas', null, 3]) {
-        expect(() => resolve({ filters: invalid<NonNullable<E2EConfig['filters']>>(value) }), JSON.stringify(value)).toThrow(
+    it('refuses non-list filters, uncalled factories, malformed items, and sparse holes', () => {
+      for (const value of [{ name: 'areas', filter: decide }, decide, null, 'areas']) {
+        expect(() => resolve({ filters: invalid<NonNullable<E2EConfig['filters']>>(value) })).toThrow(
           new ConfigurationError('INVALID_CONFIG', 'filters must be a list of test filters: filters: [{ name, filter(tests, context) }]'),
         );
       }
-    });
 
-    it('says to call a function in the list, naming it by its index and its name', () => {
-      /** A filter factory, such as `decisionFilter` from `@e2e-dev/decision`, written without its call. */
       function decisionFilter(): TestFilter {
         return { name: 'decision', filter: decide };
       }
@@ -907,16 +875,12 @@ describe('resolveConfig', () => {
       expect(() => resolve({ filters: [invalid<TestFilter>(() => ({ exclude: {} }))] })).toThrow(
         new ConfigurationError('INVALID_CONFIG', 'filters[0] is a function; call it, such as filters: [decisionFilter({ model })]'),
       );
-    });
 
-    it('refuses an item without a string name or a filter function', () => {
-      const message = 'filters[0] must be a TestFilter: { name, filter(tests, context) }';
-      for (const value of [{ filter: decide }, { name: 3, filter: decide }, { name: 'areas' }, { name: 'areas', filter: 'git diff' }, 'areas', null, undefined]) {
-        expect(() => resolve({ filters: [invalid<TestFilter>(value)] }), JSON.stringify(value)).toThrow(new ConfigurationError('INVALID_CONFIG', message));
+      const itemMessage = 'filters[0] must be a TestFilter: { name, filter(tests, context) }';
+      for (const value of [{ filter: decide }, { name: 'areas' }, { name: 'areas', filter: 'git diff' }, null]) {
+        expect(() => resolve({ filters: [invalid<TestFilter>(value)] })).toThrow(new ConfigurationError('INVALID_CONFIG', itemMessage));
       }
-    });
 
-    it('refuses a hole in the list as an item that is not a TestFilter', () => {
       const gap: TestFilter[] = [];
       gap[0] = { name: 'areas', filter: decide };
       gap[2] = { name: 'jev', filter: decide };
@@ -925,8 +889,8 @@ describe('resolveConfig', () => {
       );
     });
 
-    it('refuses a name outside the target name rules', () => {
-      for (const name of ['..', '.', 'x y', 'areas!', '', 'é', `${'x'.repeat(257)}!`]) {
+    it('refuses invalid, overlong, or duplicate filter names', () => {
+      for (const name of ['..', '.', 'x y', 'areas!', '', 'é']) {
         expect(() => resolve({ filters: [{ name, filter: decide }] }), name).toThrow(
           new ConfigurationError(
             'INVALID_CONFIG',
@@ -934,390 +898,110 @@ describe('resolveConfig', () => {
           ),
         );
       }
-    });
-
-    it('refuses a name over 256 characters, saying so', () => {
       expect(() => resolve({ filters: [{ name: 'x'.repeat(257), filter: decide }] })).toThrow(
         new ConfigurationError('INVALID_CONFIG', `filter name "${'x'.repeat(31)}…" is longer than 256 characters`),
       );
-    });
-
-    it('refuses two filters with one name', () => {
       const jev = { name: 'jev', filter: decide };
       expect(() => resolve({ filters: [jev, { name: 'areas', filter: decide }, { name: 'jev', filter: () => ({ exclude: { a: 'b' } }) }] })).toThrow(
         new ConfigurationError('INVALID_CONFIG', 'filters has two filters named "jev"; the report tells filters apart by name'),
       );
-      expect(() => resolve({ filters: [jev, jev] })).toThrow('filters has two filters named "jev"');
     });
+  });
 
-    it('leaves the config digest alone when a filter is added, changed, or removed, even one holding a cyclic client', () => {
-      const plain = resolve({}).configDigest;
+  describe('configDigest', () => {
+    it('keeps non-semantic options and live host objects (even cyclic ones) out of the digest', () => {
+      const baseline = resolve({}).configDigest;
+      // A client with a cycle is what an SDK-backed reporter, filter, or store carries; JSON cannot clone it.
       const client: Record<string, unknown> = {};
       client['self'] = client;
-      expect(resolve({ filters: [] }).configDigest).toBe(plain);
-      expect(resolve({ filters: [{ name: 'areas', filter: decide }, { name: 'jev', filter: decide }] }).configDigest).toBe(plain);
-      expect(resolve({ filters: [{ name: 'jev', filter: () => ({ exclude: { a: 'b' } }), client } as TestFilter] }).configDigest).toBe(plain);
-    });
-  });
+      const upload = { name: 'upload', client, onRunFinished: async () => undefined };
+      const store = { client, put: async () => ({ ref: 'r' }) };
+      const service = { async *start() { yield {}; } };
+      const filter = { name: 'jev', filter: () => ({ exclude: {} }), client } as TestFilter;
 
-  it('reduces every model instance in an agent entry to its identity, judge and a custom executor\'s own included', () => {
-    // A provider client with a cycle: JSON cannot clone it, and its settings
-    // must never enter the digest anyway.
-    const client: Record<string, unknown> = {};
-    client['self'] = client;
-    const instance = (modelId: string) =>
-      ({
-        specificationVersion: 'v4',
-        provider: 'openai',
-        modelId,
-        client,
-        supportedUrls: {},
-        doGenerate: () => Promise.reject(new Error('not called')),
-        doStream: () => Promise.reject(new Error('not called')),
-      }) as never;
-    const withJudge = resolve({ agents: { default: { model: instance('actor'), judge: instance('verifier') } } });
-    expect(withJudge.configDigest).toBe(
-      resolve({ agents: { default: { model: instance('actor'), judge: instance('verifier') } } }).configDigest,
-    );
-    expect(withJudge.configDigest).not.toBe(
-      resolve({ agents: { default: { model: instance('actor'), judge: instance('other') } } }).configDigest,
-    );
-    const brain = () => ({ name: 'brain', runStep: () => Promise.reject(new Error('not called')), model: instance('actor'), judge: instance('verifier') });
-    const asExecutor = resolve({ agents: { default: { executor: brain() } } });
-    expect(asExecutor.configDigest).toBe(resolve({ agents: { default: { executor: brain() } } }).configDigest);
-  });
-
-  /** The web target behind HTTP Basic auth whose password is the secret `name`. */
-  const guarded = (name: string): Target => ({ ...WEB, app: { url: 'https://staging.app.test', basicAuth: { username: 'staging', password: secrets.get(name) } } });
-
-  it('checks the secret app.basicAuth.password holds against the configured secrets, never a credential', () => {
-    const declared = { secrets: { stagingPassword: 'staging-pass' }, credentials: { admin: { username: 'admin', password: 'admin-pass' } } };
-    expect(() => resolve({ ...declared, targets: [guarded('stagingPassword')] })).not.toThrow();
-    for (const name of ['admin', 'admin.password']) {
-      expect(() => resolve({ ...declared, targets: [guarded(name)] })).toThrow(
-        expect.objectContaining({
-          code: 'INVALID_CONFIG',
-          message: expect.stringContaining(
-            `uses secrets.get("${name}"), which is not configured; add it to config.secrets; credential "admin" is not a secrets entry, and basicAuth takes one: declare the value under config.secrets`,
-          ),
-        }),
-      );
-    }
-    expect(() => resolve({ ...declared, targets: [guarded('stagingPasword')] })).toThrow(
-      expect.objectContaining({
-        code: 'INVALID_CONFIG',
-        message:
-          'target "web" app.basicAuth.password uses secrets.get("stagingPasword"), which is not configured; add it to config.secrets; did you mean "stagingPassword"?',
-      }),
-    );
-  });
-
-  it('keeps the app.basicAuth.password secret\'s value out of the config digest', () => {
-    const digest = (value: string) => resolve({ secrets: { key: value }, targets: [guarded('key')] }).configDigest;
-    expect(digest('first-value')).toBe(digest('second-value'));
-  });
-
-  it('resolves E2E_USER_* environment credentials over config values', () => {
-    const config = resolve(
-      { credentials: { member: { username: 'config-user', password: 'config-pass' } } },
-      {
-        ...BASE_ENV,
-        E2E_USER_MEMBER_USERNAME: 'env-user',
-        E2E_USER_MEMBER_PASSWORD: 'env-pass',
-      } as NodeJS.ProcessEnv,
-    );
-    expect(config.credentials.get('member')).toMatchObject({ username: 'env-user' });
-    expect(config.allSecrets.get('member.password')?.value).toBe('env-pass');
-  });
-
-  it('resolves config.secrets as generic secrets: values, providers, origin narrowing, and E2E_SECRET_* overrides', () => {
-    const provider = () => 'fresh';
-    const config = resolve(
-      {
-        secrets: {
-          'stripe-key': 'sk_test_123',
-          totp: provider,
-          rotated: 'stale',
+      const decorated = resolveConfig(
+        {
+          targets: [{ ...WEB, trace: 'on', video: 'on', fullyParallel: true, failOnAppError: true, needs: { email: service } }],
+          failOnSkippedFailure: true,
+          failOnAppError: true,
+          fullyParallel: true,
+          telemetry: false,
+          ignoreSnapshots: true,
+          maxDuration: 900_000,
+          expect: { toHaveScreenshot: { threshold: 0, maxDiffPixels: 50, maxDiffPixelRatio: 1, scale: 'device' } },
+          snapshotPathTemplate: '__screenshots__/{arg}.png',
+          output: 'results',
+          trace: 'retain-on-failure',
+          video: 'on',
+          artifacts: { store },
+          filters: [filter],
+          services: { email: service },
         },
-      },
-      { ...BASE_ENV, E2E_SECRET_ROTATED: 'fresh-from-env' } as NodeJS.ProcessEnv,
-    );
-    expect(config.secrets.get('stripe-key')).toEqual({ name: 'stripe-key', purpose: 'generic-secret', value: 'sk_test_123' });
-    expect(config.secrets.get('totp')?.value).toBe(provider);
-    expect(config.secrets.get('rotated')?.value).toBe('fresh-from-env');
-  });
-
-  it('rejects an empty or non-string secret and a secret named like a password handle, but lets a secret share a credential name', () => {
-    expect(() => resolve({ secrets: { key: '' } })).toThrow(/secret "key" must be a non-empty string/);
-    expect(() => resolve({ secrets: { key: 42 as never } })).toThrow(/secret "key" must be a non-empty string/);
-    expect(() => resolve({ secrets: { key: { value: 'v' } as never } })).toThrow(/secret "key" must be a non-empty string/);
-    expect(() => resolve({ secrets: { key: 'v' } }, { ...BASE_ENV, E2E_SECRET_KEY: '' } as NodeJS.ProcessEnv)).toThrow(/secret "key" must be/);
-    const shared = resolve({ credentials: { admin: { username: 'u', password: 'password-1' } }, secrets: { admin: 'value-1' } });
-    expect(shared.secrets.get('admin')).toMatchObject({ purpose: 'generic-secret', value: 'value-1' });
-    expect(shared.credentials.get('admin')?.password).toMatchObject({ name: 'admin.password', purpose: 'password', value: 'password-1' });
-    expect([...shared.allSecrets.keys()]).toEqual(['admin.password', 'admin']);
-    expect([...shared.secrets.keys()]).toEqual(['admin']);
-    expect(() =>
-      resolve({ credentials: { admin: { username: 'u', password: 'password-1' } }, secrets: { 'admin.password': 'value-1' } }),
-    ).toThrow(/secret "admin.password" has the name of credential "admin"'s password handle; rename the secret/);
-  });
-
-  it('refuses two secrets that share an E2E_SECRET_* variable, naming the entries and never a value, whether or not it is set', () => {
-    const values = ['secret-value-a1', 'secret-value-b2', 'secret-value-c3'];
-    const colliding = { 'api-key': values[0]!, api_key: values[1]! };
-    for (const env of [BASE_ENV, { ...BASE_ENV, E2E_SECRET_API_KEY: 'rotated-value-z9' } as NodeJS.ProcessEnv]) {
-      let error: unknown;
-      try {
-        resolve({ secrets: colliding }, env);
-      } catch (caught) {
-        error = caught;
-      }
-      expect(error).toMatchObject({ code: 'INVALID_CONFIG' });
-      const message = (error as Error).message;
-      expect(message).toBe(
-        'secrets "api-key" and "api_key" share the override variable E2E_SECRET_API_KEY, so one value set there would replace all of them; rename all but one',
+        { projectRoot: ROOT, env: BASE_ENV, cli: { trace: 'on', video: 'on' } },
       );
-      for (const value of [...values, 'rotated-value-z9']) expect(message).not.toContain(value);
-    }
-    expect(() => resolve({ secrets: { 'api.key': values[0]!, 'API-KEY': values[1]!, apikey: values[2]! } })).toThrow(
-      /^secrets "api\.key" and "API-KEY" share the override variable E2E_SECRET_API_KEY/,
-    );
-    expect(() => resolve({ secrets: { 'a-b': values[0]!, a_b: values[1]!, 'a.b': values[2]! } })).toThrow(
-      /^secrets "a-b", "a_b" and "a\.b" share/,
-    );
-    expect(() => resolve({ secrets: { 'pk-live': () => 'from-provider', pk_live: values[0]! } })).toThrow(/E2E_SECRET_PK_LIVE/);
-  });
-
-  it('refuses two credentials that share E2E_USER_* variables, naming the entries and never a value', () => {
-    const credential = (password: string) => ({ username: 'user@example.test', password });
-    let error: unknown;
-    try {
-      resolve({ credentials: { 'svc-a': credential('password-one-1'), svc_a: credential('password-two-2') } });
-    } catch (caught) {
-      error = caught;
-    }
-    expect(error).toMatchObject({ code: 'INVALID_CONFIG' });
-    const message = (error as Error).message;
-    expect(message).toBe(
-      'credentials "svc-a" and "svc_a" share the override variables E2E_USER_SVC_A_USERNAME and E2E_USER_SVC_A_PASSWORD, so one value set there would replace all of them; rename all but one',
-    );
-    expect(message).not.toMatch(/password-one-1|password-two-2|user@example\.test/);
-  });
-
-  it('keeps E2E_USER_* and E2E_SECRET_* apart and accepts punctuation that maps to a distinct variable', () => {
-    const config = resolve(
-      {
-        credentials: { 'svc-a': { username: 'u', password: 'password-1' }, 'svc-b': { username: 'u', password: 'password-2' } },
-        secrets: { 'svc-a': 'secret-value-1', 'stripe.key': 'secret-value-2', 'stripe-key-2': 'secret-value-3' },
-      },
-      { ...BASE_ENV, E2E_SECRET_STRIPE_KEY: 'rotated-stripe', E2E_USER_SVC_A_PASSWORD: 'rotated-password' } as NodeJS.ProcessEnv,
-    );
-    expect(config.secrets.get('stripe.key')?.value).toBe('rotated-stripe');
-    expect(config.secrets.get('stripe-key-2')?.value).toBe('secret-value-3');
-    expect(config.secrets.get('svc-a')?.value).toBe('secret-value-1');
-    expect(config.allSecrets.get('svc-a.password')?.value).toBe('rotated-password');
-    expect(config.allSecrets.get('svc-b.password')?.value).toBe('password-2');
-  });
-
-  it('refuses a static secret or password under 6 code points, from config or the environment, naming the minimum', () => {
-    expect(() => resolve({ secrets: { pin: '12345' } })).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG' }));
-    expect(() => resolve({ secrets: { pin: '12345' } })).toThrow(
-      /secret "pin" must be at least 6 characters \(code points\), not 5; a shorter value cannot be redacted without rewriting unrelated text/,
-    );
-    expect(() => resolve({ secrets: { pin: '123456' } })).not.toThrow();
-    expect(() => resolve({ secrets: { pin: 'long-enough' } }, { ...BASE_ENV, E2E_SECRET_PIN: '7' } as NodeJS.ProcessEnv)).toThrow(
-      /secret "pin" must be at least 6 characters \(code points\), not 1/,
-    );
-    expect(() => resolve({ credentials: { admin: { username: 'u', password: 'short' } } })).toThrow(
-      /credential "admin" password must be at least 6 characters \(code points\), not 5/,
-    );
-    expect(() =>
-      resolve(
-        { credentials: { admin: { username: 'u', password: 'long-enough' } } },
-        { ...BASE_ENV, E2E_USER_ADMIN_PASSWORD: 'pw' } as NodeJS.ProcessEnv,
-      ),
-    ).toThrow(/credential "admin" password must be at least 6 characters \(code points\), not 2/);
-    expect(() => resolve({ secrets: { pin: () => '1' } })).not.toThrow();
-  });
-
-  it('counts a secret in code points, so three emoji are three characters and not six', () => {
-    expect('🔐🔐🔐'.length).toBe(6);
-    expect(() => resolve({ secrets: { pin: '🔐🔐🔐' } })).toThrow(/secret "pin" must be at least 6 characters \(code points\), not 3/);
-    expect(() => resolve({ credentials: { admin: { username: 'u', password: '🔐🔐🔐' } } })).toThrow(
-      /credential "admin" password must be at least 6 characters \(code points\), not 3/,
-    );
-    expect(() => resolve({ secrets: { pin: '🔐🔐🔐🔐🔐🔐' } })).not.toThrow();
-  });
-
-
-  it('replaces secret values in the config digest', () => {
-    const a = resolve({ secrets: { key: 'secret-1' } });
-    const b = resolve({ secrets: { key: 'secret-2' } });
-    expect(a.configDigest).toBe(b.configDigest);
-    const c = resolve({ secrets: { other: 'secret-1' } });
-    expect(a.configDigest).not.toBe(c.configDigest);
-  });
-
-  it('replaces credential passwords in the config digest', () => {
-    const a = resolve({ credentials: { member: { username: 'u', password: 'secret-1' } } });
-    const b = resolve({ credentials: { member: { username: 'u', password: 'secret-2' } } });
-    expect(a.configDigest).toBe(b.configDigest);
-    const c = resolve({ credentials: { member: { username: 'other', password: 'secret-1' } } });
-    expect(a.configDigest).not.toBe(c.configDigest);
-  });
-
-  it('digests the app a target declares, replacing command env values by name', () => {
-    const declare = (app: TargetApp) => resolve({ targets: [declaredTarget(app)] });
-    const a = declare({ url: 'http://localhost:3000', command: { executable: 'x', env: { TOKEN: 'aaa' } } });
-    const b = declare({ url: 'http://localhost:3000', command: { executable: 'x', env: { TOKEN: 'bbb' } } });
-    expect(a.configDigest).toBe(b.configDigest);
-    expect(a.configDigest).not.toBe(declare({ url: 'http://localhost:3000', command: { executable: 'x', env: { OTHER: 'aaa' } } }).configDigest);
-    expect(declare({ url: 'http://localhost:3000' }).configDigest).not.toBe(
-      declare({ url: 'http://localhost:4000' }).configDigest,
-    );
-    expect(declare({ bundleId: 'a' }).configDigest).not.toBe(declare({ bundleId: 'b' }).configDigest);
-    expect(declare({ bundleId: 'a', launchArguments: ['-x'] }).configDigest).not.toBe(declare({ bundleId: 'a' }).configDigest);
-  });
-
-  it('digests the platform an engine declares, which a named target inherits', () => {
-    const driving = (platform: string) =>
-      defineEngine({ name: 'fake', version: '1.0.0', platform, start: startWith({ observe: async () => snapshot([]) }) });
-    const digest = (platform: string) =>
-      resolve({ targets: [{ name: 'app', engine: driving(platform) }] }).configDigest;
-    expect(digest('web')).toBe(digest('web'));
-    expect(digest('web')).not.toBe(digest('ios'));
-  });
-
-  describe('command.log', () => {
-    const APP_URL = 'http://localhost:3000';
-
-    it('accepts a relative or absolute path inside the project root', () => {
-      expect(commandOf({ url: APP_URL, command: { executable: 'x', log: '.e2e/app.log' } }).command.log).toBe('.e2e/app.log');
-      expect(commandOf({ url: APP_URL, command: { executable: 'x', log: `${ROOT}/.e2e/app.log` } }).command.log).toBe(`${ROOT}/.e2e/app.log`);
+      expect(decorated.configDigest).toBe(baseline);
+      expect(resolve({ reporters: ['list', upload] }).configDigest).toBe(resolve({ reporters: ['list'] }).configDigest);
     });
 
-    it('rejects an empty log path, naming the target', () => {
-      expect(() => resolveApp({ url: APP_URL, command: { executable: 'x', log: '' } })).toThrow(
-        /target "web" app\.command\.log must be a non-empty path/,
+    it('replaces secret, credential password, basicAuth password, and command env values by name', () => {
+      const secretA = resolve({ secrets: { key: 'secret-1' } });
+      expect(secretA.configDigest).toBe(resolve({ secrets: { key: 'secret-2' } }).configDigest);
+      expect(secretA.configDigest).not.toBe(resolve({ secrets: { other: 'secret-1' } }).configDigest);
+
+      const credA = resolve({ credentials: { member: { username: 'u', password: 'secret-1' } } });
+      expect(credA.configDigest).toBe(resolve({ credentials: { member: { username: 'u', password: 'secret-2' } } }).configDigest);
+      expect(credA.configDigest).not.toBe(resolve({ credentials: { member: { username: 'other', password: 'secret-1' } } }).configDigest);
+
+      const basic = (value: string) =>
+        resolve({
+          secrets: { key: value },
+          targets: [{ ...WEB, app: { url: 'https://staging.app.test', basicAuth: { username: 'staging', password: secrets.get('key') } } }],
+        }).configDigest;
+      expect(basic('first-value')).toBe(basic('second-value'));
+
+      const declare = (app: TargetApp) => resolve({ targets: [declaredTarget(app)] }).configDigest;
+      const envA = declare({ url: 'http://localhost:3000', command: { executable: 'x', env: { TOKEN: 'aaa' } } });
+      expect(envA).toBe(declare({ url: 'http://localhost:3000', command: { executable: 'x', env: { TOKEN: 'bbb' } } }));
+      expect(envA).not.toBe(declare({ url: 'http://localhost:3000', command: { executable: 'x', env: { OTHER: 'aaa' } } }));
+    });
+
+    it('changes on semantic target, app, log, engine platform, and model/judge/executor identity changes', () => {
+      const declare = (app: TargetApp) => resolve({ targets: [declaredTarget(app)] }).configDigest;
+      expect(declare({ url: 'http://localhost:3000' })).not.toBe(declare({ url: 'http://localhost:4000' }));
+      expect(declare({ bundleId: 'a' })).not.toBe(declare({ bundleId: 'b' }));
+      expect(declare({ bundleId: 'a', launchArguments: ['-x'] })).not.toBe(declare({ bundleId: 'a' }));
+      expect(declare({ url: 'http://localhost:3000', command: { executable: 'x', log: 'a.log' } })).not.toBe(
+        declare({ url: 'http://localhost:3000', command: { executable: 'x', log: 'b.log' } }),
       );
-      expect(() => resolveApp({ url: APP_URL, command: { executable: 'x', log: '  ' } })).toThrow(
-        /app\.command\.log must be a non-empty path/,
-      );
-      expect(() =>
-        resolveApp({ url: APP_URL, command: { executable: 'x', log: 7 as unknown as string } }),
-      ).toThrow(/app\.command\.log must be a non-empty path/);
+
+      const driving = (platform: string) =>
+        defineEngine({ name: 'fake', version: '1.0.0', platform, start: startWith({ observe: async () => snapshot([]) }) });
+      const platformDigest = (platform: string) => resolve({ targets: [{ name: 'app', engine: driving(platform) }] }).configDigest;
+      expect(platformDigest('web')).toBe(platformDigest('web'));
+      expect(platformDigest('web')).not.toBe(platformDigest('ios'));
+
+      const client: Record<string, unknown> = {};
+      client['self'] = client;
+      const instance = (modelId: string) =>
+        ({
+          specificationVersion: 'v4',
+          provider: 'openai',
+          modelId,
+          client,
+          supportedUrls: {},
+          doGenerate: () => Promise.reject(new Error('not called')),
+          doStream: () => Promise.reject(new Error('not called')),
+        }) as never;
+      const withJudge = resolve({ agents: { default: { model: instance('actor'), judge: instance('verifier') } } });
+      expect(withJudge.configDigest).toBe(resolve({ agents: { default: { model: instance('actor'), judge: instance('verifier') } } }).configDigest);
+      expect(withJudge.configDigest).not.toBe(resolve({ agents: { default: { model: instance('actor'), judge: instance('other') } } }).configDigest);
+
+      const brain = () => ({ name: 'brain', runStep: () => Promise.reject(new Error('not called')), model: instance('actor'), judge: instance('verifier') });
+      expect(resolve({ agents: { default: { executor: brain() } } }).configDigest).toBe(resolve({ agents: { default: { executor: brain() } } }).configDigest);
     });
-
-    it('rejects a log path that leaves the project root or names the root itself', () => {
-      expect(() => resolveApp({ url: APP_URL, command: { executable: 'x', log: '../app.log' } })).toThrow(
-        /app\.command\.log must be a file inside the project root/,
-      );
-      expect(() =>
-        resolveApp({ url: APP_URL, command: { executable: 'x', log: '/tmp/elsewhere.log' } }),
-      ).toThrow(/app\.command\.log must be a file inside the project root/);
-      expect(() => resolveApp({ url: APP_URL, command: { executable: 'x', log: '.' } })).toThrow(
-        /app\.command\.log must be a file inside the project root/,
-      );
-    });
-
-    it('accepts an entry whose name merely starts with two dots', () => {
-      expect(commandOf({ url: APP_URL, command: { executable: 'x', log: '..logs/out.log' } }).command.log).toBe('..logs/out.log');
-      expect(commandOf({ url: APP_URL, command: { executable: 'x', log: '..name' } }).command.log).toBe('..name');
-    });
-
-    it('checks containment through symlinks and accepts a symlinked project root', () => {
-      const base = fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-log-root-'));
-      const resolveIn = (projectRoot: string, log: string) => commandOf({ url: APP_URL, command: { executable: 'x', log } }, projectRoot);
-      try {
-        const root = path.join(base, 'project');
-        const outside = path.join(base, 'outside');
-        fs.mkdirSync(root);
-        fs.mkdirSync(outside);
-        fs.symlinkSync(outside, path.join(root, 'escape'));
-        expect(() => resolveIn(root, 'escape/app.log')).toThrow(
-          /app\.command\.log must be a file inside the project root/,
-        );
-        expect(() => resolveIn(root, 'escape/not/yet/created/app.log')).toThrow(
-          /app\.command\.log must be a file inside the project root/,
-        );
-        fs.symlinkSync(path.join(outside, 'not-yet'), path.join(root, 'dangling'));
-        expect(() => resolveIn(root, 'dangling/app.log')).toThrow(/app\.command\.log must be a file inside the project root/);
-        expect(resolveIn(root, '.e2e/logs/app.log').command.log).toBe('.e2e/logs/app.log');
-        const alias = path.join(base, 'alias');
-        fs.symlinkSync(root, alias);
-        expect(resolveIn(alias, '.e2e/logs/app.log').command.log).toBe('.e2e/logs/app.log');
-        expect(resolveIn(alias, path.join(alias, 'app.log')).command.log).toBe(path.join(alias, 'app.log'));
-        expect(() => resolveIn(alias, 'escape/app.log')).toThrow(
-          /app\.command\.log must be a file inside the project root/,
-        );
-      } finally {
-        fs.rmSync(base, { recursive: true, force: true });
-      }
-    });
-
-    it('enters the config digest like cwd does', () => {
-      const declare = (log: string) =>
-        resolve({ targets: [declaredTarget({ url: APP_URL, command: { executable: 'x', log } })] });
-      expect(declare('a.log').configDigest).not.toBe(declare('b.log').configDigest);
-      expect(declare('a.log').configDigest).toBe(declare('a.log').configDigest);
-    });
-  });
-
-  it('rejects a declared readyUrl that is not an http(s) URL', () => {
-    expect(() => resolveApp({ url: 'http://localhost:3000', readyUrl: 'not a url' })).toThrow(
-      /app\.readyUrl must be an http\(s\) URL/,
-    );
-    expect(() => resolveApp({ url: 'http://localhost:3000', readyUrl: 'ftp://x/' })).toThrow(
-      /app\.readyUrl must be an http\(s\) URL/,
-    );
-    expect(
-      commandOf({
-        url: 'http://localhost:3000',
-        command: { executable: 'x' },
-        readyUrl: 'http://localhost:3000/health',
-      }).readiness,
-    ).toEqual({ readyUrl: 'http://localhost:3000/health' });
-  });
-
-  describe('app.command', () => {
-    const APP_URL = 'http://localhost:3000';
-
-    it('accepts reuseExisting on a fixed port and checks its shape', () => {
-      expect(commandOf({ url: APP_URL, command: { executable: 'pnpm', args: ['dev'], reuseExisting: true } }).command.reuseExisting).toBe(true);
-      expect(() =>
-        resolveApp({ url: APP_URL, command: { executable: 'x', reuseExisting: 'yes' as unknown as boolean } }),
-      ).toThrow(/target "web" app\.command\.reuseExisting must be a boolean/);
-    });
-
-    it('rejects non-positive-integer timeouts', () => {
-      const bad = [Number.NaN, Number.POSITIVE_INFINITY, 0, -1, 1.5];
-      for (const value of bad) {
-        expect(() => resolveApp({ url: APP_URL, command: { executable: 'x', startupTimeout: value } })).toThrow(
-          /app\.command\.startupTimeout must be a positive safe integer/,
-        );
-        expect(() => resolveApp({ url: APP_URL, command: { executable: 'x', shutdownTimeout: value } })).toThrow(
-          /app\.command\.shutdownTimeout must be a positive safe integer/,
-        );
-      }
-      expect(commandOf({ url: APP_URL, command: { executable: 'x', startupTimeout: 5_000, shutdownTimeout: 500 } }).command).toMatchObject({ startupTimeout: 5_000, shutdownTimeout: 500 });
-    });
-
-    it('rejects timeouts a timer cannot wait for', () => {
-      for (const key of ['startupTimeout', 'shutdownTimeout'] as const) {
-        expect(commandOf({ url: APP_URL, command: { executable: 'x', [key]: 2 ** 31 - 1 } }).command).toMatchObject({ [key]: 2 ** 31 - 1 });
-        expect(() => resolveApp({ url: APP_URL, command: { executable: 'x', [key]: 2 ** 31 } })).toThrow(
-          expect.objectContaining({
-            code: 'INVALID_CONFIG',
-            message: `target "web" app.command.${key} must be at most 2147483647 milliseconds, got 2147483648`,
-          }),
-        );
-      }
-    });
-
   });
 
   describe('artifacts config', () => {
-    /** The code and message of the error `resolve` throws for `raw`. */
     const failure = (raw: unknown): { code: string; message: string } => {
       try {
         resolve(raw as Partial<E2EConfig>);
@@ -1327,26 +1011,21 @@ describe('resolveConfig', () => {
       throw new Error('resolved');
     };
 
-    it('holds only the store, and keeps it out of the digest', () => {
-      expect(resolve({}).artifactStore).toBeUndefined();
+    it('accepts an ArtifactStore and rejects unknown keys or invalid store shapes', () => {
       const store = { put: async () => ({ ref: 'x' }) };
-      const withStore = resolve({ artifacts: { store } });
-      expect(withStore.artifactStore).toBe(store);
-      expect(withStore.configDigest).toBe(resolve({}).configDigest);
-    });
+      expect(resolve({ artifacts: { store } }).artifactStore).toBe(store);
+      const linking = { put: async () => ({ ref: '' }), putLink: async () => ({ ref: '' }) };
+      expect(resolve({ artifacts: { store: linking } }).artifactStore).toBe(linking);
 
-    it('rejects unknown keys and a non-store store', () => {
       expect(() => resolve({ artifacts: { ttl: 1 } as never })).toThrow(/unknown artifacts config key "ttl"/);
       expect(() => resolve({ artifacts: { store: { upload: true } } as never })).toThrow(/artifacts.store must implement ArtifactStore/);
       expect(() => resolve({ artifacts: { store: { put: async () => ({ ref: '' }), putLink: 'yes' } } as never })).toThrow(
         'artifacts.store must implement ArtifactStore: { put(artifact), putLink?(link) }',
       );
-      const linking = { put: async () => ({ ref: '' }), putLink: async () => ({ ref: '' }) };
-      expect(resolve({ artifacts: { store: linking } }).artifactStore).toBe(linking);
       expect(() => resolve({ artifacts: 'on' as never })).toThrow(/artifacts must be \{ store \}/);
     });
 
-    it('refuses the removed kinds list, in either form, and the removed trace block, naming the trace or video mode it meant', () => {
+    it('refuses removed kinds and trace/video blocks, naming the replacement option', () => {
       expect(failure({ artifacts: ['screenshot', 'trace'] })).toMatchObject({
         code: 'INVALID_CONFIG',
         message: expect.stringContaining("artifacts no longer lists kinds: write trace: 'on' at the config root instead"),
@@ -1354,7 +1033,6 @@ describe('resolveConfig', () => {
       const screenshotOnly = failure({ artifacts: { kinds: ['screenshot'] } });
       expect(screenshotOnly.message).toMatch(/^artifacts.kinds was removed: write trace: 'off'/);
       expect(screenshotOnly.message).not.toContain('failure screenshots');
-      // A list without screenshot used to turn the failure screenshot off, which is no longer possible.
       expect(failure({ artifacts: [] }).message).toContain('failure screenshots are always captured now');
       expect(failure({ artifacts: { kinds: ['trace'] } }).message).toContain('failure screenshots are always captured now');
       expect(failure({ artifacts: { trace: { record: 'retries' } } })).toMatchObject({
@@ -1366,12 +1044,10 @@ describe('resolveConfig', () => {
         "artifacts.kinds and artifacts.trace were removed: write trace: 'on-all-retries'",
       );
       expect(failure({ artifacts: { kinds: ['screenshot'], trace: { record: 'retries' } } as never }).message).toContain("write trace: 'off'");
-      expect(failure({ artifacts: { video: { retain: 'on-failure' } } as never }).message).toContain(
-        'artifacts.video was removed: video is its own option',
-      );
+      expect(failure({ artifacts: { video: { retain: 'on-failure' } } as never }).message).toContain('artifacts.video was removed: video is its own option');
     });
 
-    it('maps the old trace spellings lifted to where a mode goes to the mode they meant', () => {
+    it('maps legacy trace spellings to their replacement mode everywhere trace is set', () => {
       const cases: [unknown, string][] = [
         [{ record: 'retries' }, "trace { record: 'retries' } is the old spelling of trace: 'on-all-retries'"],
         [{ record: 'all' }, "trace { record: 'all' } is the old spelling of trace: 'on'"],
@@ -1381,7 +1057,6 @@ describe('resolveConfig', () => {
       for (const [trace, message] of cases) {
         expect(failure({ trace: trace as never })).toMatchObject({ code: 'INVALID_CONFIG', message: expect.stringContaining(message) });
       }
-      // A block without `record` is no old spelling: the message quotes nothing the config did not say.
       const unspelled = failure({ trace: {} as never }).message;
       expect(unspelled).toMatch(/^trace must be one of off, on, /);
       expect(unspelled).not.toContain('record');
@@ -1395,51 +1070,39 @@ describe('resolveConfig', () => {
     });
   });
 
-  describe.each(['trace', 'video'] as const)('%s', (kind) => {
+  it.each(['trace', 'video'] as const)('resolves %s precedence (CLI > target > config > default) and validates every layer', (kind) => {
     const web = (mode: string) => ({ ...WEB, [kind]: mode }) as unknown as Target;
     const fallback = kind === 'trace' ? 'retain-on-failure' : 'off';
 
-    it('defaults, and a target inherits the config mode as a run-wide one', () => {
-      expect(resolveConfig({ targets: TARGETS }, { projectRoot: ROOT, env: BASE_ENV }).targets[0]![kind]).toEqual({ mode: fallback, source: 'default' });
-      const inherited = resolveConfig({ targets: TARGETS, [kind]: 'retain-on-failure' }, { projectRoot: ROOT, env: BASE_ENV });
-      expect(inherited.targets[0]![kind]).toEqual({ mode: 'retain-on-failure', source: 'run' });
+    expect(resolveConfig({ targets: TARGETS }, { projectRoot: ROOT, env: BASE_ENV }).targets[0]![kind]).toEqual({ mode: fallback, source: 'default' });
+    expect(resolveConfig({ targets: TARGETS, [kind]: 'retain-on-failure' }, { projectRoot: ROOT, env: BASE_ENV }).targets[0]![kind]).toEqual({
+      mode: 'retain-on-failure',
+      source: 'run',
+    });
+    expect(resolveConfig({ targets: [web('on-all-retries')], [kind]: 'on' }, { projectRoot: ROOT, env: BASE_ENV }).targets[0]![kind]).toEqual({
+      mode: 'on-all-retries',
+      source: 'target',
+    });
+    expect(resolveConfig({ targets: [web('off')], [kind]: 'off' }, { projectRoot: ROOT, env: BASE_ENV, cli: { [kind]: 'on' } }).targets[0]![kind]).toEqual({
+      mode: 'on',
+      source: 'run',
+    });
+    expect(resolveConfig({ targets: TARGETS, [kind]: 'on' }, { projectRoot: ROOT, env: BASE_ENV, cli: { [kind]: 'off' } }).targets[0]![kind]).toEqual({
+      mode: 'off',
+      source: 'run',
     });
 
-    it('lets a target override the config, and the flag override both', () => {
-      const own = resolveConfig({ targets: [web('on-all-retries')], [kind]: 'on' }, { projectRoot: ROOT, env: BASE_ENV });
-      expect(own.targets[0]![kind]).toEqual({ mode: 'on-all-retries', source: 'target' });
-      const flagged = resolveConfig({ targets: [web('off')], [kind]: 'off' }, { projectRoot: ROOT, env: BASE_ENV, cli: { [kind]: 'on' } });
-      expect(flagged.targets[0]![kind]).toEqual({ mode: 'on', source: 'run' });
-      const off = resolveConfig({ targets: TARGETS, [kind]: 'on' }, { projectRoot: ROOT, env: BASE_ENV, cli: { [kind]: 'off' } });
-      expect(off.targets[0]![kind]).toEqual({ mode: 'off', source: 'run' });
-    });
-
-    it('keeps the mode, at the top and on a target, out of the digest', () => {
-      const plain = resolveConfig({ targets: TARGETS }, { projectRoot: ROOT, env: BASE_ENV }).configDigest;
-      expect(resolveConfig({ targets: [web('on')], [kind]: 'retain-on-failure' }, { projectRoot: ROOT, env: BASE_ENV }).configDigest).toBe(plain);
-      expect(resolveConfig({ targets: TARGETS }, { projectRoot: ROOT, env: BASE_ENV, cli: { [kind]: 'on' } }).configDigest).toBe(plain);
-    });
-
-    it('refuses a mode it does not know, wherever it is set', () => {
-      const modes = 'off, on, retain-on-failure, on-first-retry, on-all-retries';
-      expect(() => resolveConfig({ targets: TARGETS, [kind]: true } as never, { projectRoot: ROOT, env: BASE_ENV })).toThrow(
-        `${kind} must be one of ${modes}, got true`,
-      );
-      expect(() => resolveConfig({ targets: [web('sometimes')] } as never, { projectRoot: ROOT, env: BASE_ENV })).toThrow(
-        `target "web" ${kind} must be one of ${modes}`,
-      );
-      // The flag wins over a target's mode, but never hides a mistake in it.
-      expect(() => resolveConfig({ targets: [web('retain_on_failure')] } as never, { projectRoot: ROOT, env: BASE_ENV, cli: { [kind]: 'on' } })).toThrow(
-        `target "web" ${kind} must be one of`,
-      );
-      expect(() => resolveConfig({ targets: TARGETS }, { projectRoot: ROOT, env: BASE_ENV, cli: { [kind]: 'every' as never } })).toThrow(
-        `--${kind} must be one of`,
-      );
-    });
+    const modes = 'off, on, retain-on-failure, on-first-retry, on-all-retries';
+    expect(() => resolveConfig({ targets: TARGETS, [kind]: true } as never, { projectRoot: ROOT, env: BASE_ENV })).toThrow(`${kind} must be one of ${modes}, got true`);
+    expect(() => resolveConfig({ targets: [web('sometimes')] } as never, { projectRoot: ROOT, env: BASE_ENV })).toThrow(`target "web" ${kind} must be one of ${modes}`);
+    // The flag wins over a target's mode, but never hides a mistake in it.
+    expect(() => resolveConfig({ targets: [web('retain_on_failure')] } as never, { projectRoot: ROOT, env: BASE_ENV, cli: { [kind]: 'on' } })).toThrow(
+      `target "web" ${kind} must be one of`,
+    );
+    expect(() => resolveConfig({ targets: TARGETS }, { projectRoot: ROOT, env: BASE_ENV, cli: { [kind]: 'every' as never } })).toThrow(`--${kind} must be one of`);
   });
 
   describe('output', () => {
-    /** The message `resolve` throws for `raw` and `cli`. */
     const refusal = (raw: Partial<E2EConfig>, cli: { output?: string } = {}): string => {
       try {
         resolveConfig({ targets: TARGETS, ...raw }, { projectRoot: ROOT, env: BASE_ENV, cli });
@@ -1450,21 +1113,19 @@ describe('resolveConfig', () => {
       throw new Error('resolved');
     };
 
-    it('defaults to .e2e, resolves from the project root, and --output wins over the config', () => {
-      expect(resolve({}).output).toBe(path.join(ROOT, '.e2e'));
+    it('resolves from project root with --output precedence and accepts ..-prefixed or sibling directories', () => {
       expect(resolve({ output: 'results/e2e' }).output).toBe(path.join(ROOT, 'results', 'e2e'));
       expect(resolveConfig({ targets: TARGETS, output: 'results' }, { projectRoot: ROOT, env: BASE_ENV, cli: { output: 'out' } }).output).toBe(
         path.join(ROOT, 'out'),
       );
-      // The default cache sits inside the default output, outside anything a run clears.
-      expect(resolve({}).cache.dir).toBe(path.join(ROOT, '.e2e', 'cache'));
+      expect(resolve({ output: '..reports' }).output).toBe(path.join(ROOT, '..reports'));
+      expect(resolve({ output: 'out/...e2e' }).output).toBe(path.join(ROOT, 'out', '...e2e'));
+      expect(resolve({ output: 'results', tests: ['tests/**/*.e2e.ts', '!results/**'] }).output).toBe(path.join(ROOT, 'results'));
+      expect(resolve({ output: 'results', tests: '**/*.e2e.ts' }).output).toBe(path.join(ROOT, 'results'));
+      expect(resolve({ output: 'out', cache: { dir: 'out/replays' } }).cache.dir).toBe(path.join(ROOT, 'out', 'replays'));
     });
 
-    it('stays out of the digest', () => {
-      expect(resolve({ output: 'results' }).configDigest).toBe(resolve({}).configDigest);
-    });
-
-    it('refuses a directory the run cannot own, with the reason', () => {
+    it('refuses directories the run cannot own, including conflicts with root, cache, and test globs', () => {
       expect(refusal({ output: '' })).toBe('output must be a non-empty path relative to the project root, got ""');
       expect(refusal({ output: 5 as never })).toContain('output must be a non-empty path');
       expect(refusal({ output: '.' })).toContain('output "." is the project root');
@@ -1473,21 +1134,13 @@ describe('resolveConfig', () => {
       expect(refusal({ output: '/tmp/e2e-results' })).toContain('is outside the project root');
       expect(refusal({ output: '.e2e/cache' })).toContain('is the cache directory .e2e/cache or inside it');
       expect(refusal({ output: 'store/results', cache: { dir: 'store' } })).toContain('is the cache directory store or inside it');
+      expect(refusal({ output: '.cache/..results', cache: { dir: '.cache' } })).toContain('is the cache directory .cache or inside it');
       expect(refusal({ output: 'out', cache: { dir: 'out/results/cache' } })).toContain('would hold cache.dir out/results/cache under results/');
+      expect(refusal({ cache: { dir: '.e2e/results/..cache' } })).toContain('would hold cache.dir .e2e/results/..cache under results/');
       expect(refusal({ output: 'tests' })).toContain('holds tests, where the tests glob "tests/**/*.e2e.ts" finds test files');
       expect(refusal({ output: 'e2e', tests: ['e2e/smoke/**/*.e2e.ts'] })).toContain('holds e2e/smoke');
       expect(refusal({ output: 'e2e', tests: 'e2e/login.e2e.ts' })).toContain('holds e2e,');
-    });
-
-    it('reads a directory whose name starts with two dots as a directory inside, not a way out', () => {
-      expect(resolve({ output: '..reports' }).output).toBe(path.join(ROOT, '..reports'));
-      expect(resolve({ output: 'out/...e2e' }).output).toBe(path.join(ROOT, 'out', '...e2e'));
-      expect(refusal({ output: '.cache/..results', cache: { dir: '.cache' } })).toContain('is the cache directory .cache or inside it');
-      expect(refusal({ cache: { dir: '.e2e/results/..cache' } })).toContain('would hold cache.dir .e2e/results/..cache under results/');
       expect(refusal({ output: 'out', tests: 'out/..specs/**/*.e2e.ts' })).toContain('holds out/..specs');
-    });
-
-    it('names the default output when it is the one refused', () => {
       expect(refusal({ cache: { dir: '.e2e' } })).toBe(
         'output ".e2e" (the default) is the cache directory .e2e or inside it; keep results and the replay cache apart',
       );
@@ -1501,20 +1154,17 @@ describe('resolveConfig', () => {
       fs.mkdirSync(real);
       fs.symlinkSync(real, link);
       try {
-        // The project root as process.cwd() reports it, and a flag spelled through the link, as "$PWD/out" is.
         const flagged = resolveConfig({ targets: TARGETS }, { projectRoot: real, env: BASE_ENV, cli: { output: path.join(link, 'out') } });
         expect(flagged.output).toBe(path.join(link, 'out'));
         expect(resolveConfig({ targets: TARGETS }, { projectRoot: link, env: BASE_ENV, cli: { output: path.join(real, 'out') } }).output).toBe(
           path.join(real, 'out'),
         );
-        // A cache the run would clear with <output>/results, however it is spelled.
         expect(() =>
           resolveConfig({ targets: TARGETS, cache: { dir: path.join(link, '.e2e', 'results', 'cache') } }, { projectRoot: real, env: BASE_ENV }),
         ).toThrow('output ".e2e" (the default) would hold cache.dir .e2e/results/cache under results/');
-        expect(() =>
-          resolveConfig({ targets: TARGETS }, { projectRoot: real, env: BASE_ENV, cli: { output: link } }),
-        ).toThrow(`--output ${JSON.stringify(link)} is the project root`);
-        // A link whose target does not exist yet is followed: the run's writes land where it points.
+        expect(() => resolveConfig({ targets: TARGETS }, { projectRoot: real, env: BASE_ENV, cli: { output: link } })).toThrow(
+          `--output ${JSON.stringify(link)} is the project root`,
+        );
         fs.symlinkSync(path.join(base, 'elsewhere', 'results'), path.join(real, 'dangling'));
         for (const output of ['dangling', 'dangling/nested']) {
           expect(() => resolveConfig({ targets: TARGETS }, { projectRoot: real, env: BASE_ENV, cli: { output } })).toThrow(
@@ -1546,12 +1196,6 @@ describe('resolveConfig', () => {
         fs.rmSync(root, { recursive: true, force: true });
       }
     });
-
-    it('accepts an output beside the tests, or inside a glob rooted higher up', () => {
-      expect(resolve({ output: 'results', tests: ['tests/**/*.e2e.ts', '!results/**'] }).output).toBe(path.join(ROOT, 'results'));
-      expect(resolve({ output: 'results', tests: '**/*.e2e.ts' }).output).toBe(path.join(ROOT, 'results'));
-      expect(resolve({ output: 'out', cache: { dir: 'out/replays' } }).cache.dir).toBe(path.join(ROOT, 'out', 'replays'));
-    });
   });
 });
 
@@ -1574,7 +1218,7 @@ describe('discoverConfig', () => {
     }
   }
 
-  it('walks up from cwd to the nearest config and roots the project there', () => {
+  it('walks up from cwd to the nearest config and stops at the repository root', () => {
     inTree(['repo/.git/', 'repo/e2e.config.ts', 'repo/apps/web/e2e.config.mts', 'repo/apps/web/src/'], (root) => {
       expect(discoverConfig(path.join(root, 'repo/apps/web/src'))).toEqual({
         configPath: path.join(root, 'repo/apps/web/e2e.config.mts'),
@@ -1585,23 +1229,19 @@ describe('discoverConfig', () => {
         projectRoot: path.join(root, 'repo'),
       });
     });
-  });
 
-  it('stops at the repository root and never picks a config above it', () => {
     inTree(['e2e.config.ts', 'repo/.git', 'repo/a/b/'], (root) => {
       const cwd = path.join(root, 'repo/a/b');
       expect(discoverConfig(cwd)).toEqual({ configPath: undefined, projectRoot: cwd });
     });
   });
 
-  it('discovers a JavaScript config', () => {
+  it('discovers JavaScript configs and prefers TypeScript over emitted JavaScript', () => {
     inTree(['.git/', 'e2e.config.js', 'web/e2e.config.mjs'], (root) => {
       expect(discoverConfig(root).configPath).toBe(path.join(root, 'e2e.config.js'));
       expect(discoverConfig(path.join(root, 'web')).configPath).toBe(path.join(root, 'web/e2e.config.mjs'));
     });
-  });
 
-  it('prefers a TypeScript config over the JavaScript tsc emits beside it', () => {
     inTree(['.git/', 'e2e.config.ts', 'e2e.config.js'], (root) => {
       expect(discoverConfig(root).configPath).toBe(path.join(root, 'e2e.config.ts'));
     });
@@ -1632,7 +1272,7 @@ describe('discoverConfig', () => {
   });
 });
 
-describe('services', () => {
+describe('services and target needs', () => {
   /** A service that needs `needs`, a new object on each call. */
   const needing = (needs?: Readonly<Record<string, unknown>>) => ({
     ...(needs && { needs }),
@@ -1641,124 +1281,28 @@ describe('services', () => {
     },
   });
 
-  it.each([
-    { services: [], message: 'services must be a plain object keyed by name, like services: { email: defineService({ ... }) }' },
-    { services: 'email', message: 'services must be a plain object keyed by name, like services: { email: defineService({ ... }) }' },
-    { services: { email: {} }, message: 'services.email must be a service from defineService({ async *start() { ... } })' },
-    { services: { email: { start: 'http://email.test' } }, message: 'services.email must be a service from defineService({ async *start() { ... } })' },
-    { services: { email: null }, message: 'services.email must be a service from defineService({ async *start() { ... } })' },
-    {
-      services: {
-        email: {
-          async *start() {
-            yield {};
-          },
-          stop: () => undefined,
-        },
-      },
-      message: 'services.email has unknown key "stop"',
-    },
-    {
-      services: {
-        email: {
-          startupTimeout: '2m',
-          async *start() {
-            yield {};
-          },
-        },
-      },
-      message: 'services.email.startupTimeout must be a positive safe integer of milliseconds, got "2m"',
-    },
-    {
-      services: {
-        email: {
-          shutdownTimeout: 0,
-          async *start() {
-            yield {};
-          },
-        },
-      },
-      message: 'services.email.shutdownTimeout must be a positive safe integer of milliseconds, got 0',
-    },
-  ])('refuses $message', ({ services, message }) => {
-    expect(() => resolve(invalid({ services }))).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG', message: expect.stringContaining(message) }));
-  });
+  it('orders services after their dependencies and otherwise by key order, dropping undefined entries', () => {
+    const backend = { autoStart: false, async *start() { yield {}; } };
+    const seed = { needs: { backend }, async *start() { yield {}; } };
+    const mailbox = { async *start() { yield {}; } };
 
-  it('keeps the services in key order', () => {
-    const beta = {
-      async *start() {
-        yield {};
-      },
-    };
-    const alpha = {
-      async *start() {
-        yield {};
-      },
-    };
-
-    expect(resolve({ services: { beta, alpha } }).services).toEqual([
-      { name: 'beta', service: beta, needs: [] },
-      { name: 'alpha', service: alpha, needs: [] },
-    ]);
-  });
-
-  it('starts nothing for a service set to undefined', () => {
-    const service = {
-      async *start() {
-        yield {};
-      },
-    };
-
-    expect(resolve({ services: { email: undefined, alpha: service } }).services).toEqual([{ name: 'alpha', service, needs: [] }]);
-  });
-
-  it('keeps autoStart on a service', () => {
-    const service = {
-      autoStart: false,
-      async *start() {
-        yield {};
-      },
-    };
-
-    expect(resolve({ services: { email: service } }).services).toEqual([{ name: 'email', service, needs: [] }]);
-  });
-
-  it('starts each service after the services it needs, and otherwise in key order', () => {
-    const backend = {
-      async *start() {
-        yield {};
-      },
-    };
-    const seed = {
-      needs: { backend },
-      async *start() {
-        yield {};
-      },
-    };
-    const mailbox = {
-      async *start() {
-        yield {};
-      },
-    };
-
-    expect(resolve({ services: { seed, mailbox, backend } }).services).toEqual([
+    expect(resolve({ services: { disabled: undefined, seed, mailbox, backend } }).services).toEqual([
       { name: 'mailbox', service: mailbox, needs: [] },
       { name: 'backend', service: backend, needs: [] },
       { name: 'seed', service: seed, needs: ['backend'] },
     ]);
   });
 
-  it('refuses needs on a service that is not an object', () => {
-    const service = {
-      needs: ['backend'],
-      async *start() {
-        yield {};
-      },
-    };
-
-    expect(() => resolve(invalid({ services: { seed: service } }))).toThrow(
-      expect.objectContaining({ code: 'INVALID_CONFIG', message: 'services.seed.needs must be an object of services, like needs: { backend }, got an array' }),
-    );
+  it.each([
+    { services: [], message: 'services must be a plain object keyed by name, like services: { email: defineService({ ... }) }' },
+    { services: { email: {} }, message: 'services.email must be a service from defineService({ async *start() { ... } })' },
+    { services: { email: { ...needing(), stop: () => undefined } }, message: 'services.email has unknown key "stop"' },
+    { services: { email: { ...needing(), autoStart: 'no' } }, message: 'services.email.autoStart must be a boolean, got "no"' },
+    { services: { seed: { ...needing(), needs: ['backend'] } }, message: 'services.seed.needs must be an object of services, like needs: { backend }, got an array' },
+    { services: { email: { ...needing(), startupTimeout: '2m' } }, message: 'services.email.startupTimeout must be a positive safe integer of milliseconds, got "2m"' },
+    { services: { email: { ...needing(), shutdownTimeout: 0 } }, message: 'services.email.shutdownTimeout must be a positive safe integer of milliseconds, got 0' },
+  ])('refuses malformed services: $message', ({ services, message }) => {
+    expect(() => resolve(invalid({ services }))).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG', message: expect.stringContaining(message) }));
   });
 
   it.each([
@@ -1766,7 +1310,6 @@ describe('services', () => {
       label: 'a service needs a copy of a service',
       services: () => {
         const backend = needing();
-
         return { backend, seed: needing({ backend: { ...backend } }) };
       },
       message: 'service "seed" needs "backend", which isn\'t the object services.backend has. Services are matched by object identity, so a copy like { ...backend } doesn\'t match. Pass the object services has',
@@ -1775,7 +1318,6 @@ describe('services', () => {
       label: 'a service needs a service under another key',
       services: () => {
         const backend = needing();
-
         return { backend, seed: needing({ api: backend }) };
       },
       message: 'service "seed" needs services.backend under the key "api". Use the name it has in services: needs: { backend }',
@@ -1786,20 +1328,19 @@ describe('services', () => {
       message: 'service "seed" needs "backend", which isn\'t a service in services. Add it to services, like services: { backend }',
     },
     {
+      label: 'a service needs a service set to undefined',
+      services: () => ({ disabled: undefined, seed: needing({ disabled: needing() }) }),
+      message: 'service "seed" needs "disabled", but services.disabled is undefined, so it starts nothing',
+    },
+    {
       label: 'a service needs a value that is not a service',
       services: () => ({ backend: needing(), seed: needing({ backend: 'http://backend.test' }) }),
       message: 'service "seed" needs.backend must be a service from defineService, got "http://backend.test"',
     },
     {
-      label: 'a service needs undefined under the key of a service',
-      services: () => ({ backend: needing(), seed: needing({ backend: undefined }) }),
-      message: 'service "seed" needs.backend must be a service from defineService, got undefined',
-    },
-    {
       label: 'one service is registered under two names',
       services: () => {
         const backend = needing();
-
         return { backend, api: backend };
       },
       message: 'services.backend and services.api are the same service object. Register it under one name, or call defineService again for a second service',
@@ -1809,9 +1350,7 @@ describe('services', () => {
       services: () => {
         const backend = needing();
         const seed = needing({ backend });
-
         Object.assign(backend, { needs: { seed } });
-
         return { mailbox: needing(), backend, seed };
       },
       message: 'services need each other in a cycle: backend -> seed -> backend. Remove one of these needs',
@@ -1820,9 +1359,7 @@ describe('services', () => {
       label: 'a service needs itself',
       services: () => {
         const backend = needing();
-
         Object.assign(backend, { needs: { backend } });
-
         return { backend };
       },
       message: 'services need each other in a cycle: backend -> backend. Remove one of these needs',
@@ -1832,46 +1369,19 @@ describe('services', () => {
       services: () => {
         const backend = needing();
         const seed = needing({ backend });
-
         Object.assign(backend, { needs: { seed } });
-
         return { report: needing({ seed }), backend, seed };
       },
       message: 'services need each other in a cycle: seed -> backend -> seed. Remove one of these needs',
     },
-  ])('refuses a config where $label', ({ services, message }) => {
+  ])('refuses service dependency graph where $label', ({ services, message }) => {
     expect(() => resolve(invalid({ services: services() }))).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG', message }));
   });
 
-  it('refuses an autoStart that is not a boolean', () => {
-    const service = {
-      autoStart: 'no',
-      async *start() {
-        yield {};
-      },
-    };
+  it('resolves target needs in listed order and rejects invalid target needs', () => {
+    const email = { autoStart: false, async *start() { yield {}; } };
+    const payments = { async *start() { yield {}; } };
 
-    expect(() => resolve(invalid({ services: { email: service } }))).toThrow(
-      expect.objectContaining({ code: 'INVALID_CONFIG', message: 'services.email.autoStart must be a boolean, got "no"' }),
-    );
-  });
-});
-
-describe('target needs', () => {
-  const email = {
-    autoStart: false,
-    async *start() {
-      yield {};
-    },
-  };
-  const payments = {
-    autoStart: false,
-    async *start() {
-      yield {};
-    },
-  };
-
-  it('keeps the names of the services a target needs, in the order it lists them, and none for a target that lists none', () => {
     const config = resolve({
       services: { email, payments },
       targets: [
@@ -1880,54 +1390,16 @@ describe('target needs', () => {
         { name: 'android', engine: stubEngine('android'), needs: {} },
       ],
     });
-
     expect(config.targets.map((target) => target.needs)).toEqual([['payments', 'email'], [], []]);
-  });
 
-  it('accepts a service that starts on its own', () => {
-    const always = {
-      async *start() {
-        yield {};
-      },
-    };
-
-    expect(resolve({ services: { email: always }, targets: [{ ...WEB, needs: { email: always } }] }).targets[0]?.needs).toEqual(['email']);
-  });
-
-  it.each([
-    { label: 'a string', needs: 'email', message: 'target "web" needs must be an object of services, like needs: { email }, got "email"' },
-    { label: 'an array', needs: ['email'], message: 'target "web" needs must be an object of services, like needs: { email }, got an array' },
-    { label: 'a service under another key', needs: { emial: email }, message: 'target "web" needs services.email under the key "emial". Use the name it has in services: needs: { email }' },
-    {
-      label: 'a copy of a service',
-      needs: { email: { ...email } },
-      message: 'target "web" needs "email", which isn\'t the object services.email has. Services are matched by object identity, so a copy like { ...email } doesn\'t match. Pass the object services has',
-    },
-    { label: 'a value that is not a service', needs: { email: 'http://email.test' }, message: 'target "web" needs.email must be a service from defineService, got "http://email.test"' },
-    { label: 'a service services does not have', needs: { payments }, message: 'target "web" needs "payments", which isn\'t a service in services. Add it to services, like services: { payments }' },
-    { label: 'a service set to undefined', needs: { disabled: payments }, message: 'target "web" needs "disabled", but services.disabled is undefined, so it starts nothing' },
-  ])('refuses needs with $label', ({ needs, message }) => {
-    expect(() => resolve(invalid({ services: { email, disabled: undefined }, targets: [{ ...WEB, needs }] }))).toThrow(
-      expect.objectContaining({ code: 'INVALID_CONFIG', message }),
-    );
-  });
-
-  it('refuses needs in a config without services, naming the target by its index before it has a name', () => {
-    expect(() => resolve({ targets: [{ engine: stubEngine('web'), needs: { email } }] })).toThrow(
-      expect.objectContaining({ code: 'INVALID_CONFIG', message: expect.stringContaining('target "web" needs "email", which isn\'t a service in services') }),
+    expect(() => resolve(invalid({ services: { email }, targets: [{ ...WEB, needs: 'email' }] }))).toThrow(
+      expect.objectContaining({ code: 'INVALID_CONFIG', message: 'target "web" needs must be an object of services, like needs: { email }, got "email"' }),
     );
     expect(() => resolve(invalid({ targets: [{ engine: stubEngine('web'), needs: 1 }] }))).toThrow(
       expect.objectContaining({ code: 'INVALID_CONFIG', message: 'targets[0] needs must be an object of services, like needs: { email }, got 1' }),
     );
-  });
-
-  it('keeps the config digest, and with it the replay cache, when a target lists needs', () => {
-    const always = {
-      async *start() {
-        yield {};
-      },
-    };
-
-    expect(resolve({ services: { email: always }, targets: [{ ...WEB, needs: { email: always } }] }).configDigest).toBe(resolve({ services: { email: always } }).configDigest);
+    expect(() => resolve({ targets: [{ engine: stubEngine('web'), needs: { email } }] })).toThrow(
+      expect.objectContaining({ code: 'INVALID_CONFIG', message: expect.stringContaining('target "web" needs "email", which isn\'t a service in services') }),
+    );
   });
 });

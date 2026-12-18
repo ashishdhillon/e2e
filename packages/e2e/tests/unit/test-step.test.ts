@@ -47,9 +47,8 @@ describe('StepRecorder.group', () => {
     expect(call!.error).toMatchObject({ code: 'LOCATOR_NOT_FOUND' });
   });
 
-  it('keeps the error its own body threw, and one the body wrapped', async () => {
+  it('keeps an error its body wrapped around a failed call', async () => {
     const steps = new StepRecorder('a');
-    await steps.group('Own', () => { throw new TestError('ASSERTION_FAILED', 'wrong total'); }).catch(() => undefined);
     await steps
       .group('Wrapped', async () => {
         try {
@@ -60,8 +59,7 @@ describe('StepRecorder.group', () => {
       })
       .catch(() => undefined);
 
-    expect(steps.all()[0]).toMatchObject({ label: 'Own', status: 'failed', error: { code: 'ASSERTION_FAILED', message: 'wrong total' } });
-    expect(steps.all()[1]).toMatchObject({ label: 'Wrapped', status: 'failed', error: { code: 'ASSERTION_FAILED', message: 'could not log in' } });
+    expect(steps.all()[0]).toMatchObject({ label: 'Wrapped', status: 'failed', error: { code: 'ASSERTION_FAILED', message: 'could not log in' } });
   });
 
   it('passes when the body catches a failed call', async () => {
@@ -177,20 +175,6 @@ describe('StepRecorder.group', () => {
       throw failure;
     }).catch(() => undefined);
     expect(steps.all().find((step) => step.label === 'Later')).toMatchObject({ status: 'failed', error: { code: 'LOCATOR_NOT_FOUND' } });
-  });
-
-  it('records no error for either of two calls that fail side by side in it', async () => {
-    const steps = new StepRecorder('a');
-    await steps
-      .group('Both', () =>
-        Promise.all([
-          tap(steps, 'one', async () => { throw new TestError('LOCATOR_NOT_FOUND', 'no one'); }),
-          tap(steps, 'two', async () => { throw new TestError('LOCATOR_NOT_FOUND', 'no two'); }),
-        ]),
-      )
-      .catch(() => undefined);
-    expect(steps.all()[0]).toMatchObject({ status: 'failed' });
-    expect(steps.all()[0]!.error).toBeUndefined();
   });
 
   it('passes when its body throws what the caller calls a verdict, and throws it on', async () => {

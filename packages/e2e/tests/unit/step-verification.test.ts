@@ -67,24 +67,18 @@ it('redacts a guest step cache with the host ledger and drops attribution that n
 });
 
 describe('StepRecorder.lastVerifiedStepIndex', () => {
-  it('is -1 until a verification step passes', async () => {
-    const steps = new StepRecorder('attempt');
-    expect(steps.lastVerifiedStepIndex).toBe(-1);
-    await steps.run('agent', 'agent.act', 'add an expense', pass);
-    await steps.run('app', 'app.open', '/', pass);
-    await steps.run('locator', 'locator.click', 'button "Save"', pass);
-    expect(steps.lastVerifiedStepIndex).toBe(-1);
-  });
-
-  it('advances to each passed verification step, whatever its kind', async () => {
+  it('advances only to each passed verification step, whatever its kind', async () => {
     const steps = new StepRecorder('attempt');
     await steps.run('agent', 'agent.act', 'add an expense', pass);
+    expect(steps.lastVerifiedStepIndex).toBe(-1);
     await steps.run('assertion', 'expect.toBeVisible', 'the new row', pass, { verifies: true });
     expect(steps.lastVerifiedStepIndex).toBe(1);
     await steps.run('agent', 'agent.act', 'approve it', pass);
     await steps.run('agent', 'agent.assert', 'the row reads approved', pass, { verifies: true });
     expect(steps.lastVerifiedStepIndex).toBe(3);
     await steps.run('locator', 'locator.waitFor', 'toast → visible', pass, { verifies: true });
+    expect(steps.lastVerifiedStepIndex).toBe(4);
+    await expect(steps.run('assertion', 'expect.toHaveText', 'the row', () => Promise.reject(new Error('mismatch')), { verifies: true })).rejects.toThrow('mismatch');
     expect(steps.lastVerifiedStepIndex).toBe(4);
   });
 
@@ -256,22 +250,6 @@ describe('StepRecorder.lastVerifiedStepIndex', () => {
     expect(steps.all()[0]?.error?.code).toBe('STEP_NOT_AWAITED');
   });
 
-  it('does not advance on a verification step that failed', async () => {
-    const steps = new StepRecorder('attempt');
-    await steps.run('assertion', 'expect.toBeVisible', 'the row', pass, { verifies: true });
-    await expect(
-      steps.run(
-        'assertion',
-        'expect.toHaveText',
-        'the row',
-        async () => {
-          throw new Error('mismatch');
-        },
-        { verifies: true },
-      ),
-    ).rejects.toThrow('mismatch');
-    expect(steps.lastVerifiedStepIndex).toBe(0);
-  });
 });
 
 describe('async step ownership', () => {

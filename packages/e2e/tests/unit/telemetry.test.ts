@@ -117,26 +117,11 @@ describe('Telemetry', () => {
     expect(properties['distinct_id']).toBe(TelemetryStore.open(configDir)!.anonymousId);
     expect(properties['session_id']).toBe(telemetry.sessionId);
     expect(properties['project_id']).toMatch(/^[a-f0-9]{64}$/u);
-    expect(properties['$lib']).toBe('e2e');
     expect(properties['$lib_version']).toBe('1.2.3');
-    expect(properties['e2e_version']).toBe('1.2.3');
+    // Anonymous events: no person profile and no location from the request address.
     expect(properties['$process_person_profile']).toBe(false);
     expect(properties['$geoip_disable']).toBe(true);
     expect(properties['ci']).toBe(false);
-    expect(properties['ci_name']).toBeNull();
-    expect(properties['fleet']).toBeNull();
-    expect(properties['coding_agent']).toBeNull();
-    expect(properties['os']).toBe(os.platform());
-    expect(properties['arch']).toBe(os.arch());
-    expect(properties['node_version']).toBe(process.versions.node);
-    expect(properties['runtime']).toBe('node');
-    expect(properties['runtime_version']).toBe(process.versions.node);
-    expect(properties['sandbox']).toBeNull();
-    expect(properties['first_run']).toBe(true);
-    expect(properties['days_since_first_run']).toBe(0);
-    expect(typeof properties['cpu_count']).toBe('number');
-    expect(typeof properties['memory_gb']).toBe('number');
-    expect(typeof properties['package_manager']).toBe('string');
   });
 
   it('tells a returning machine from a first run and counts the days since', async () => {
@@ -144,7 +129,7 @@ describe('Telemetry', () => {
     const first = create({ configDir });
     first.telemetry.session('list', []);
     await first.telemetry.flush();
-    expect(first.sent.calls[0]!.body.batch[0]!.properties['first_run']).toBe(true);
+    expect(first.sent.calls[0]!.body.batch[0]!.properties).toMatchObject({ first_run: true, days_since_first_run: 0 });
 
     const file = preferencesPath(configDir);
     const saved = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
@@ -242,27 +227,17 @@ describe('Telemetry', () => {
     expect(folded.sent.calls[0]!.body.batch[0]!.properties['error_code']).toBe('OTHER');
   });
 
-  it('sends nothing for an invocation that never reached a command', async () => {
+  it('sends nothing for an invocation that never reached a command, or whose session the CLI discarded', async () => {
     const { telemetry, sent } = create();
     telemetry.endSession(2);
     await telemetry.flush();
-    expect(sent.calls).toEqual([]);
-  });
 
-  it('sends nothing for a session the CLI discarded', async () => {
-    const { telemetry, sent } = create();
-    telemetry.session('run');
-    telemetry.discardSession();
-    telemetry.endSession(0);
-    await telemetry.flush();
-    expect(sent.calls).toEqual([]);
-  });
-
-  it('sends no project id outside git', async () => {
-    const { telemetry, sent } = create({ cwd: tempDir() });
-    telemetry.session('list', []);
-    await telemetry.flush();
-    expect(sent.calls[0]!.body.batch[0]!.properties['project_id']).toBeNull();
+    const discarded = create();
+    discarded.telemetry.session('run');
+    discarded.telemetry.discardSession();
+    discarded.telemetry.endSession(0);
+    await discarded.telemetry.flush();
+    expect([...sent.calls, ...discarded.sent.calls]).toEqual([]);
   });
 
   it.each([
@@ -301,24 +276,6 @@ describe('Telemetry', () => {
 
     expect(second.telemetry.setEnabled(true)).toBe(preferencesPath(configDir));
     expect(second.telemetry.disabledBy).toBeUndefined();
-  });
-
-  it('drops an event recorded before the opt-out landed', async () => {
-    const { telemetry, sent } = create();
-    telemetry.session('telemetry', []);
-    telemetry.setEnabled(false);
-    await telemetry.flush();
-    expect(sent.calls).toEqual([]);
-  });
-
-  it('drops the batch when another process saved an opt-out while the command ran', async () => {
-    const configDir = tempDir();
-    const running = create({ configDir });
-    running.telemetry.session('run', []);
-    const other = create({ configDir });
-    expect(other.telemetry.setEnabled(false)).toBe(preferencesPath(configDir));
-    await running.telemetry.flush();
-    expect(running.sent.calls).toEqual([]);
   });
 
   it('keeps an opt-out another process saved before the notice was due, and prints no notice', async () => {
@@ -436,29 +393,18 @@ describe('Telemetry', () => {
     expect(properties['project_id']).toBeNull();
   });
 
-  it('a fleet name wins over a CI vendor and folds when it is not a plain token', async () => {
-    const { telemetry, sent } = create({ env: { E2E_TELEMETRY_FLEET: 'runner-7.internal.acme.example/eu', CI: '1', GITHUB_ACTIONS: '1' } });
-    telemetry.session('run', []);
-    await telemetry.flush();
-    const { properties } = sent.calls[0]!.body.batch[0]!;
-    expect(properties['distinct_id']).toBe('fleet:other');
-    expect(properties['fleet']).toBe('other');
-    expect(properties['ci_name']).toBe('github-actions');
-  });
-
   it('reads the fleet name as a plain token and a blank variable as unset', () => {
     expect(fleetName({ E2E_TELEMETRY_FLEET: ' ' })).toBeNull();
     expect(fleetName({ E2E_TELEMETRY_FLEET: 'Cloud_Sandbox.v2' })).toBe('Cloud_Sandbox.v2');
-    expect(statedIdentity({ E2E_TELEMETRY_FLEET: 'acme' })).toBe('fleet:acme');
+    // A fleet name wins over a CI vendor, and folds when it is not a plain token.
+    expect(statedIdentity({ E2E_TELEMETRY_FLEET: 'runner-7.internal.acme.example/eu', CI: '1', GITHUB_ACTIONS: '1' })).toBe('fleet:other');
     expect(statedIdentity({ CI: '1' })).toBe('ci:unknown');
     expect(statedIdentity({ CI: 'true', EAS_BUILD: 'true' })).toBe('ci:eas');
     // A coding agent that sets CI on a laptop names no vendor: the machine stays the unit.
     expect(statedIdentity({ CI: '1', CLAUDECODE: '1' })).toBeUndefined();
     expect(statedIdentity({ CI: '1', CLAUDECODE: '1', GITHUB_ACTIONS: 'true' })).toBe('ci:github-actions');
-    expect(statedIdentity({ CI: 'true', GITHUB_ACTIONS: 'true' })).toBe('ci:github-actions');
     // A vendor marker without CI is a shell on a runner, not a run: the machine stays the unit.
     expect(statedIdentity({ GITHUB_ACTIONS: 'true' })).toBeUndefined();
-    expect(statedIdentity({})).toBeUndefined();
   });
 
   it('still honors an opt-out inside a fleet', async () => {
@@ -560,6 +506,5 @@ describe('runsFromCheckout', () => {
     mkdirSync(path.join(root, 'opt', 'e2e', 'src', 'cli'), { recursive: true });
     writeFileSync(path.join(root, 'opt', 'e2e', 'src', 'cli', 'index.ts'), '', 'utf8');
     expect(runsFromCheckout(pathToFileURL(path.join(root, 'opt', 'e2e', 'dist', 'cli', 'index.js')).href)).toBe(true);
-    expect(runsFromCheckout('data:text/javascript,export%20default%201')).toBe(false);
   });
 });

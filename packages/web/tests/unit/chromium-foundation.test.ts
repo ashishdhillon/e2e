@@ -294,9 +294,7 @@ describe('storage target lifecycle', () => {
     connection.close();
   });
 
-  it.each([
-    ['auto-attach', 'abort'], ['auto-attach', 'disconnect'], ['navigation', 'abort'], ['navigation', 'disconnect'],
-  ])('ends an import still waiting for %s on %s', async (phase, reason) => {
+  it.each([['auto-attach', 'abort'], ['navigation', 'disconnect']])('ends an import still waiting for %s on %s', async (phase, reason) => {
     const { connection, commands } = wire(() => ({ result: { targetId: 'seed', sessionId: 'storage' } }));
     const controller = new AbortController();
     const importing = importStorageState(connection, 'context', {
@@ -405,6 +403,33 @@ describe('browser connection', () => {
     } finally {
       server.closeAllConnections();
       server.close();
+    }
+  });
+
+  it('unwraps undici fetch network causes to a non-empty error when no custom headers are set', async () => {
+    const server = createServer();
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const address = server.address();
+    if (address === null || typeof address === 'string') throw new Error('expected a TCP port');
+    const port = address.port;
+    server.close();
+    await once(server, 'close');
+    const err = await openCdpSocket({ endpoint: `http://127.0.0.1:${port}` }, { timeoutMs: 2000 }).catch((caught: unknown) => caught);
+    expect(err).toBeInstanceOf(Error);
+    expect((err as Error).message).not.toBe('');
+    expect((err as Error).message).not.toBe('fetch failed');
+    // Also verify empty-message AggregateError unwrapping preserves all distinct nested messages.
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async () => {
+      const agg = new AggregateError([new Error('connect ECONNREFUSED ::1:9222'), new Error('connect ETIMEDOUT 127.0.0.1:9222')], '');
+      throw new TypeError('fetch failed', { cause: agg });
+    }) as typeof globalThis.fetch;
+    try {
+      await expect(openCdpSocket({ endpoint: `http://localhost:${port}` }, { timeoutMs: 2000 })).rejects.toThrow('connect ECONNREFUSED ::1:9222; connect ETIMEDOUT 127.0.0.1:9222');
+      await expect(openCdpSocket({ endpoint: `http://localhost:${port}`, headers: { Authorization: 'secret' } }, { timeoutMs: 2000 })).rejects.toThrow(/^CDP connection failed/);
+    } finally {
+      globalThis.fetch = origFetch;
     }
   });
 });

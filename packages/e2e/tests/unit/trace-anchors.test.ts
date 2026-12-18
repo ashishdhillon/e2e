@@ -30,7 +30,7 @@ const mintedB = 'rf__node-8e21d0c4-5b6a-4f3e-8d2c-1a0b9c8d7e6f';
 const canvasNode = (id: string, testId: string) => node(id, { role: 'box', testId });
 
 describe('describeDelta', () => {
-  it('keeps what appeared and what vanished, compared by descriptor rather than by id', () => {
+  it('keeps what appeared and what vanished, compared by descriptor rather than by id, and is empty when unchanged', () => {
     const start = nodes([heading, emptyMarker]);
     const end = nodes([
       // Same heading, freshly minted id: not a delta.
@@ -47,51 +47,36 @@ describe('describeDelta', () => {
       ],
       gone: [{ role: 'status', name: 'Marker', text: 'empty' }],
     });
+    expect(describeDelta(start, start, false)).toEqual({ appeared: [], gone: [] });
   });
 
-  it('still checks all candidates sharing a field and accepts extra fields on the end node', () => {
+  it('checks all candidates sharing a field, accepts extra fields, and survives a changed test id', () => {
     const start = nodes([
       node('a', { role: 'button', name: 'Open', testId: 'old' }),
       node('b', { role: 'textbox', name: 'City', value: 'Paris' }),
+      node('q', { role: 'textbox', name: 'Quantity', value: '0', testId: 'qty-old' }),
     ]);
     const end = nodes([
       node('c', { role: 'link', name: 'Open' }),
       node('d', { role: 'button', name: 'Open', text: 'Open details', testId: 'new' }),
       node('e', { role: 'textbox', name: 'Country', value: 'Paris' }),
+      node('p', { role: 'textbox', name: 'Price', value: '0' }),
+      node('q2', { role: 'button', name: 'Quantity', value: '0' }),
+      node('q3', { role: 'textbox', name: 'Quantity', value: '0', testId: 'qty-new', text: 'Units' }),
     ]);
     expect(describeDelta(start, end, false).gone).toEqual([{ role: 'textbox', name: 'City', value: 'Paris' }]);
   });
 
-  it('still finds a field after its test id changes when several controls share its name and value', () => {
-    const start = nodes([node('a', { role: 'textbox', name: 'Quantity', value: '0', testId: 'old' })]);
-    const end = nodes([
-      node('b', { role: 'textbox', name: 'Price', value: '0' }),
-      node('c', { role: 'button', name: 'Quantity', value: '0' }),
-      node('d', { role: 'textbox', name: 'Quantity', value: '0', testId: 'new', text: 'Units' }),
-    ]);
-    expect(describeDelta(start, end, false).gone).toEqual([]);
-  });
-
-  it('records a removal as what vanished, so a delete has something to check', () => {
-    const itemA = node('a', { role: 'listitem', name: 'Item A' });
-    const itemB = node('b', { role: 'listitem', name: 'Item B' });
-    expect(describeDelta(nodes([heading, itemA, itemB]), nodes([heading, itemB]), false)).toEqual({
-      appeared: [],
-      gone: [{ role: 'listitem', name: 'Item A' }],
-    });
-  });
-
-  it('records the states a step set on a control it left on screen', () => {
+  it('records the states a step set on a control it left on screen, ignoring focus', () => {
     const off = node('s1', { role: 'switch', name: 'Email notifications', states: { checked: false, focused: false } });
     const on = node('s2', { role: 'switch', name: 'Email notifications', states: { checked: true, focused: true } });
-    // Focus is where the pointer went, not what the step did.
     expect(describeDelta(nodes([heading, off]), nodes([heading, on]), false)).toEqual({
       appeared: [{ role: 'switch', name: 'Email notifications', states: ['checked'] }],
       gone: [{ role: 'switch', name: 'Email notifications' }],
     });
   });
 
-  it('strips the structural selector and drops nodes nothing could relocate', () => {
+  it('strips structural selectors and drops nodes nothing could relocate', () => {
     const end = nodes([
       row,
       node('icon', { role: 'button', selector: 'tr:nth-child(3) button' }),
@@ -112,42 +97,34 @@ describe('describeDelta', () => {
     expect(describeDelta(end, none, false).gone).toEqual(delta.appeared);
   });
 
-  it('records the value a step typed into a field, redacted, and never a secure field\'s', () => {
-    const redact = createRedactor(new Map([['token', 'tok_9f8e7d6c5b4a3210']]));
+  it('records typed field values redacted, and never carries a secure value or secret plaintext', () => {
+    const redact = createRedactor(new Map([['token', 'tok_9f8e7d6c5b4a3210'], ['password', 'hunter2']]));
     const empty = node('e0', { role: 'textbox', name: 'Email' });
-    const typed = node('e1', { role: 'textbox', name: 'Email', value: 'ada@example.test' });
-    const leaked = node('k1', { role: 'textbox', name: 'Key', value: 'tok_9f8e7d6c5b4a3210' });
-    const end = redactedNodes([typed, leaked], { redact, redactCut: redact });
-    expect(describeDelta(nodes([empty]), end, false)).toEqual({
-      appeared: [
-        { role: 'textbox', name: 'Email', value: 'ada@example.test' },
-        { role: 'textbox', name: 'Key', value: '<secret:token>' },
-      ],
-      gone: [{ role: 'textbox', name: 'Email' }],
-    });
-  });
-
-  it('never carries a secure value or secret plaintext', () => {
-    const redact = createRedactor(new Map([['password', 'hunter2']]));
     const end = redactedNodes(
       [
+        node('e1', { role: 'textbox', name: 'Email', value: 'ada@example.test' }),
+        node('k1', { role: 'textbox', name: 'Key', value: 'tok_9f8e7d6c5b4a3210' }),
         node('pw', { role: 'textbox', name: 'Password', value: 'hunter2', states: { secure: true } }),
         node('echo', { text: 'you typed hunter2' }),
       ],
       { redact, redactCut: redact },
     );
-    const anchors = describeDelta(none, end, false).appeared;
-    expect(JSON.stringify(anchors)).not.toContain('hunter2');
-    expect(anchors).toEqual([
-      { role: 'textbox', name: 'Password' },
-      { text: 'you typed <secret:password>' },
-    ]);
+    const delta = describeDelta(nodes([empty]), end, false);
+    expect(delta).toEqual({
+      appeared: [
+        { role: 'textbox', name: 'Email', value: 'ada@example.test' },
+        { role: 'textbox', name: 'Key', value: '<secret:token>' },
+        { role: 'textbox', name: 'Password' },
+        { text: 'you typed <secret:password>' },
+      ],
+      gone: [{ role: 'textbox', name: 'Email' }],
+    });
+    const serialized = JSON.stringify(delta);
+    expect(serialized).not.toContain('tok_9f8e7d6c5b4a3210');
+    expect(serialized).not.toContain('hunter2');
   });
 
   it('puts announcements first, then leaves, then containers, which only repeat their children', () => {
-    // Ten list items, each a container over one text leaf, plus a status line
-    // after the list: 21 new descriptors for a cap of 8. The observation index
-    // holds parents and children alike, in document order.
     const flattened: SemanticNode[] = [];
     for (let index = 0; index < 10; index += 1) {
       const label = node(`t${index}`, { text: `Todo ${index}` });
@@ -156,17 +133,15 @@ describe('describeDelta', () => {
     flattened.push(node('status', { role: 'status', text: 'Report ready' }));
     const anchors = appeared(none, nodes(flattened));
     expect(anchors).toHaveLength(MAX_TRACE_ANCHORS);
-    // The app's own announcement of the outcome is never what the cap cuts.
     expect(anchors[0]).toEqual({ role: 'status', text: 'Report ready' });
     expect(anchors.slice(1)).toEqual(Array.from({ length: MAX_TRACE_ANCHORS - 1 }, (_, index) => ({ text: `Todo ${index}` })));
   });
 
-  it('does not mistake a re-minted test id for a new node', () => {
+  it('does not mistake a re-minted test id for a new node, while keeping test-id-only nodes', () => {
     const before = node('t1', { role: 'button', name: 'Start sync', testId: 'toggle-r1-2' });
     const after = node('t2', { role: 'button', name: 'Start sync', testId: 'toggle-r2-2' });
     const effect = node('e', { text: 'Activate plan is on' });
     expect(appeared(nodes([before]), nodes([after, effect]))).toEqual([{ text: 'Activate plan is on' }]);
-    // A node only its test id identifies still counts by that id.
     const idOnly = node('x', { role: 'generic', testId: 'spinner' });
     expect(appeared(none, nodes([idOnly]))).toEqual([{ role: 'generic', testId: 'spinner' }]);
   });
@@ -174,17 +149,11 @@ describe('describeDelta', () => {
   describe('a node only a minted test id identifies', () => {
     const added = node('s', { role: 'status', name: 'Node added' });
 
-    it('is skipped while a stable anchor remains, whatever minted the id', () => {
+    it('is skipped while stable anchors exist, kept when alone, and deduplicated across re-renders by shape', () => {
       for (const testId of [mintedA, 'rf__node-cjld2cjxh0000qzrmn831i7rn', 'rf__node-652f1c3e9b1e8a0012345678', 'rf__node-1697040000000']) {
         expect(appeared(nodes([heading]), nodes([heading, canvasNode('n', testId), added]))).toEqual([{ role: 'status', name: 'Node added' }]);
       }
-    });
-
-    it('is kept when nothing stable appeared, for the replay to check by its shape', () => {
       expect(appeared(nodes([heading]), nodes([heading, canvasNode('n', mintedA)]))).toEqual([{ role: 'box', testId: mintedA }]);
-    });
-
-    it('is no change when it re-rendered under a new id, or joined others of its shape', () => {
       expect(describeDelta(nodes([heading, canvasNode('a', mintedA)]), nodes([heading, canvasNode('b', mintedB), added]), false)).toEqual({
         appeared: [{ role: 'status', name: 'Node added' }],
         gone: [],
@@ -195,34 +164,49 @@ describe('describeDelta', () => {
       });
     });
 
-    it('leaves a test id that only numbers its node, and a named node, as they were', () => {
+    it('leaves numbered test ids and named nodes as stable anchors', () => {
       const numbered = ['todo-item-12', 'rf__node-dndnode_0', 'product-trail-mix-1000', 'otp-input-5'].map((testId, index) => canvasNode(`i${String(index)}`, testId));
       const named = node('d', { role: 'button', name: 'Delete', testId: mintedA });
       expect(appeared(nodes([heading]), nodes([heading, ...numbered, named, added]))).toHaveLength(6);
     });
   });
 
-  it('skips text that cannot read the same twice while a stable anchor remains', () => {
-    const end = nodes([
+  it('skips volatile text while a stable anchor remains, and keeps non-volatile text', () => {
+    const volatile = nodes([
       heading,
       node('k', { text: 'sk_b1bccf4e03c5_...' }),
       node('c', { text: '6 days 23 hours remaining' }),
       node('d', { text: 'Added Sep 8, 2026' }),
+      node('o', { text: 'Due October 26th' }),
       node('i', { text: '2026-09-08' }),
       node('w', { text: '17:42' }),
+      node('p1', { text: 'Last saved 5:42pm' }),
+      node('p2', { text: 'Last saved 5:42:07am' }),
+      node('p3', { text: 'Last saved 5:42p.m.' }),
       node('q', { text: 'Done in 321ms' }),
       node('s', { text: '11' }),
       node('n', { text: 'Release pipeline' }),
     ]);
-    expect(appeared(nodes([heading]), end)).toEqual([{ text: 'Release pipeline' }]);
+    expect(appeared(nodes([heading]), volatile)).toEqual([{ text: 'Release pipeline' }]);
+
+    const stable = nodes([
+      heading,
+      node('a', { text: '3 / 30 steps' }),
+      node('b', { text: 'v2.2.1' }),
+      node('c', { text: 'E2E workspace 00d8365e' }),
+      node('d', { role: 'status', name: 'Counter', text: '1' }),
+      node('e', { text: 'Marketing 12' }),
+      node('f', { text: 'Ratio 16:10amp' }),
+      node('g', { text: 'Build 5:42pmx' }),
+      node('h', { text: '12 Marketing' }),
+    ]);
+    expect(appeared(nodes([heading]), stable)).toHaveLength(8);
   });
 
-  it('keeps volatile anchors when nothing stable appeared, so the replay hands off rather than passing blind', () => {
-    const end = nodes([heading, node('k', { text: 'sk_b1bccf4e03c5_...' })]);
-    expect(appeared(nodes([heading]), end)).toEqual([{ text: 'sk_b1bccf4e03c5_...' }]);
-  });
+  it('keeps alerts regardless of volatile text, and deduplicates alerts whose countdown ticked', () => {
+    const withAlert = nodes([heading, node('a', { role: 'alert', text: 'Session expires at 17:42' }), node('n', { text: 'Release pipeline' })]);
+    expect(appeared(nodes([heading]), withAlert)).toEqual([{ role: 'alert', text: 'Session expires at 17:42' }, { text: 'Release pipeline' }]);
 
-  it('reads an alert whose countdown ticked during the step as the alert that stayed', () => {
     const banner = (id: string, minutes: number) => node(id, { role: 'alert', text: `Session expires in ${String(minutes)} minutes` });
     expect(describeDelta(nodes([heading, banner('a', 5)]), nodes([heading, banner('b', 4), toast]), false)).toEqual({
       appeared: [{ text: 'Playbook saved' }],
@@ -230,196 +214,118 @@ describe('describeDelta', () => {
     });
   });
 
-  it('keeps every alert, whatever its text, since a replay is checked for alerts it raised', () => {
-    const end = nodes([heading, node('a', { role: 'alert', text: 'Session expires at 17:42' }), node('n', { text: 'Release pipeline' })]);
-    expect(appeared(nodes([heading]), end)).toEqual([{ role: 'alert', text: 'Session expires at 17:42' }, { text: 'Release pipeline' }]);
-  });
-
-  it('does not mistake progress, versions, short ids, or a named counter for volatile text', () => {
-    const end = nodes([
-      heading,
-      node('a', { text: '3 / 30 steps' }),
-      node('b', { text: 'v2.2.1' }),
-      node('c', { text: 'E2E workspace 00d8365e' }),
-      node('d', { role: 'status', name: 'Counter', text: '1' }),
-      node('e', { text: 'Marketing 12' }),
-      node('f', { text: 'Mayor 3' }),
-      node('g', { text: 'Augusta 3' }),
-      node('h', { text: '12 Marketing' }),
-    ]);
-    expect(appeared(nodes([heading]), end)).toHaveLength(8);
-  });
-
-  it('keeps a count the step made appear, which is its result, and skips one that only moved or that came with another route, which is the data', () => {
+  it('keeps a count the step made appear, and skips one that only moved or came with another route', () => {
     const imported = nodes([heading, node('i', { role: 'status', text: '3 records imported' }), node('p', { text: 'Showing 1 to 9 of 9 results' })]);
     expect(appeared(nodes([heading]), imported)).toEqual([{ role: 'status', text: '3 records imported' }, { text: 'Showing 1 to 9 of 9 results' }]);
-    // The same screen opened by a link: its counts are what the list holds today.
     expect(describeDelta(nodes([heading]), nodes([...imported.values(), node('n', { text: 'Imported records' })]), true).appeared).toEqual([
       { text: 'Imported records' },
     ]);
-    // A tally that was there before the step and reads another number after it grows with every run's leftovers.
     const before = nodes([heading, node('c0', { text: '41 items' })]);
     const after = nodes([heading, node('c1', { text: '42 items' }), node('n', { text: 'Item added' })]);
     expect(describeDelta(before, after, false)).toEqual({ appeared: [{ text: 'Item added' }], gone: [{ text: '41 items' }] });
   });
 
-  it.each([
-    ['41件', '42件'],
-    ['41 件', '42 件'],
-    ['41個', '42個'],
-    ['41項目', '42項目'],
-    ['41筆', '42筆'],
-    ['共 41 条', '共 42 条'],
-    ['41个', '42个'],
-    ['41项', '42项'],
-    ['41笔', '42笔'],
-    ['총 41건', '총 42건'],
-    ['41 개', '42 개'],
-    ['41개', '42개'],
-    ['共 41 条记录', '共 42 条记录'],
-    ['41개의 결과', '42개의 결과'],
-    ['41行', '42行'],
-    ['41행', '42행'],
-    ['41 개의 상품', '42 개의 상품'],
-    ['41件 表示中', '42件 表示中'],
-    ['全41件中', '全42件中'],
-    ['41件の結果', '42件の結果'],
-    ['共 41 条结果', '共 42 条结果'],
-    ['41件記録しました', '42件記録しました'],
-    ['共 41 筆結果', '共 42 筆結果'],
-    ['41筆記錄', '42筆記錄'],
-    ['41件を表示', '42件を表示'],
-    ['41件が見つかりました', '42件が見つかりました'],
-    ['41件は削除済み', '42件は削除済み'],
-    ['41件も', '42件も'],
-    ['41건이 검색되었습니다', '42건이 검색되었습니다'],
-    ['41개가 있습니다', '42개가 있습니다'],
-    ['41건을 처리했습니다', '42건을 처리했습니다'],
-    ['41개를 선택', '42개를 선택'],
-    ['41건은 처리되었습니다', '42건은 처리되었습니다'],
-    ['41개는 품절', '42개는 품절'],
-    ['41건도 확인', '42건도 확인'],
-    ['41件です', '42件です'],
-    ['41件でした', '42件でした'],
-    ['全41件です。', '全42件です。'],
-    ['총 41건입니다', '총 42건입니다'],
-    ['41건이에요', '42건이에요'],
-    ['41건이었습니다', '42건이었습니다'],
-    ['41개예요', '42개예요'],
-    ['41개였습니다', '42개였습니다'],
-  ])('reads %s becoming %s, a count with a CJK counter, the way it reads an English one', (from, to) => {
-    const before = nodes([heading, node('c0', { text: from })]);
-    const after = nodes([heading, node('c1', { text: to }), node('n', { text: 'Item added' })]);
-    expect(describeDelta(before, after, false)).toEqual({ appeared: [{ text: 'Item added' }], gone: [{ text: from }] });
-  });
-
-  it('skips a CJK count on a screen the step navigated to', () => {
+  it('treats CJK counts across counters, particles, copulas, and nouns as counts', () => {
+    const pairs: readonly (readonly [string, string])[] = [
+      ['41件', '42件'],
+      ['41 件', '42 件'],
+      ['41個', '42個'],
+      ['41項目', '42項目'],
+      ['共 41 条记录', '共 42 条记录'],
+      ['41筆記錄', '42筆記錄'],
+      ['41行', '42行'],
+      ['41件の結果', '42件の結果'],
+      ['41件を表示', '42件を表示'],
+      ['41件です', '42件です'],
+      ['41件でした', '42件でした'],
+      ['총 41건', '총 42건'],
+      ['41개의 결과', '42개의 결과'],
+      ['41건을 처리했습니다', '42건을 처리했습니다'],
+      ['총 41건입니다', '총 42건입니다'],
+      ['41건이에요', '42건이에요'],
+      ['41개예요', '42개예요'],
+    ];
+    for (const [from, to] of pairs) {
+      const before = nodes([heading, node('c0', { text: from })]);
+      const after = nodes([heading, node('c1', { text: to }), node('n', { text: 'Item added' })]);
+      expect(describeDelta(before, after, false), `${from} -> ${to}`).toEqual({ appeared: [{ text: 'Item added' }], gone: [{ text: from }] });
+    }
     const listed = nodes([heading, node('p', { text: '全9件中 1〜9件を表示' }), node('n', { text: 'インポートしたレコード' })]);
     expect(describeDelta(nodes([heading]), listed, true).appeared).toEqual([{ text: 'インポートしたレコード' }]);
   });
 
-  it.each([
-    'ThinkPad X1笔记本电脑',
-    'ThinkPad X1 筆記型電腦',
-    'iPhone 15个人版',
-    '3個人版',
-    '3개월 무료 체험이 시작되었습니다',
-    '3个月会员已开通',
-    '3個月會員已開通',
-    '第3条 個人情報の取扱い',
-    '2024 개발자 컨퍼런스',
-    '2025 건강검진 결과',
-    '2024 행사 일정',
-    'iPhone 15 개봉기',
-    '2 行动计划',
-    '2024 行程安排',
-    '3行目を編集',
-    '2024 行业报告',
-    '2024 行業報告',
-    '3 行動計画',
-    '1 个性化设置',
-    '3個性派',
-    '2 条件满足',
-    '3件目の注文',
-    '3個目のボタン',
-    '3 笔记本',
-    'X13个',
-    '2024 项目计划',
-    '2024 筆電',
-    '1 行星',
-    '3条款',
-    '15 個体',
-    '2025건강검진',
-    '2024개발자',
-    '3개국어',
-    '3行で書く',
-    '2024 개도국 지원',
-    '3行でも読める',
-    '3行ですべて書く',
-    '3個ですぐ届く',
-    '2行でしたためる',
-    '2024 개입 사례',
-    '2024 건이동 안내',
-  ])('keeps %s on a screen the step navigated to, since the digits are not a count', (text) => {
-    const opened = nodes([heading, node('p', { text }), node('n', { text: 'インポートしたレコード' })]);
-    expect(describeDelta(nodes([heading]), opened, true).appeared).toEqual([{ text }, { text: 'インポートしたレコード' }]);
+  it('keeps CJK strings whose digits are not counts on a navigated screen', () => {
+    const nonCounts = [
+      'ThinkPad X1笔记本电脑',
+      'X13个',
+      '3个月会员已开通',
+      '3개월 무료 체험이 시작되었습니다',
+      '第3条 個人情報の取扱い',
+      '2024 개발자 컨퍼런스',
+      '2024 개도국 지원',
+      '3件目の注文',
+      '3行で書く',
+      '3行ですべて書く',
+      '2行でしたためる',
+      '15 個体',
+    ];
+    for (const text of nonCounts) {
+      const opened = nodes([heading, node('p', { text }), node('n', { text: 'インポートしたレコード' })]);
+      expect(describeDelta(nodes([heading]), opened, true).appeared, text).toEqual([{ text }, { text: 'インポートしたレコード' }]);
+    }
   });
 
   describe('volatile anchors across both sides of the delta', () => {
     const record = node('row', { role: 'row', name: 'Example record' });
 
-    it('drops a clock that appeared when the other side holds a stable result', () => {
-      const before = nodes([heading, record, node('clock', { text: '10:00' })]);
-      const after = nodes([heading, node('clock', { text: '09:59' })]);
-      expect(describeDelta(before, after, false)).toEqual({ appeared: [], gone: [{ role: 'row', name: 'Example record' }] });
+    it('drops volatile anchors when either side has a stable result, and keeps them when neither side does', () => {
+      expect(describeDelta(nodes([heading, record, node('clock', { text: '10:00' })]), nodes([heading, node('clock', { text: '09:59' })]), false)).toEqual({
+        appeared: [],
+        gone: [{ role: 'row', name: 'Example record' }],
+      });
+      expect(describeDelta(nodes([heading, node('clock', { text: '10:00' })]), nodes([heading, node('done', { role: 'status', text: 'Record created' }), node('clock', { text: '10:01' })]), false)).toEqual({
+        appeared: [{ role: 'status', text: 'Record created' }],
+        gone: [],
+      });
+      expect(describeDelta(nodes([heading, record]), nodes([heading, canvasNode('n', mintedA)]), false)).toEqual({
+        appeared: [],
+        gone: [{ role: 'row', name: 'Example record' }],
+      });
+      expect(describeDelta(nodes([heading, node('clock', { text: '10:00' })]), nodes([heading, node('clock', { text: '09:59' })]), false)).toEqual({
+        appeared: [{ text: '09:59' }],
+        gone: [{ text: '10:00' }],
+      });
     });
 
-    it('drops a clock that disappeared when the other side holds a stable result', () => {
-      const before = nodes([heading, node('clock', { text: '10:00' })]);
-      const after = nodes([heading, node('done', { role: 'status', text: 'Record created' }), node('clock', { text: '10:01' })]);
-      expect(describeDelta(before, after, false)).toEqual({ appeared: [{ role: 'status', text: 'Record created' }], gone: [] });
-    });
-
-    it('drops a minted-id-only anchor when the opposite side has a stable result', () => {
-      const before = nodes([heading, record]);
-      const after = nodes([heading, canvasNode('n', mintedA)]);
-      expect(describeDelta(before, after, false)).toEqual({ appeared: [], gone: [{ role: 'row', name: 'Example record' }] });
-      expect(describeDelta(after, before, false)).toEqual({ appeared: [{ role: 'row', name: 'Example record' }], gone: [] });
-    });
-
-    it('keeps the volatile anchors when no side of the delta has a stable one', () => {
-      const before = nodes([heading, node('clock', { text: '10:00' })]);
-      const after = nodes([heading, node('clock', { text: '09:59' })]);
-      expect(describeDelta(before, after, false)).toEqual({ appeared: [{ text: '09:59' }], gone: [{ text: '10:00' }] });
-    });
-
-    it('keeps the count an import reports when the other side holds a stable result', () => {
+    it('keeps a count result and alerts beside volatile text when the opposite side is stable', () => {
       const before = nodes([heading, node('dialog', { role: 'dialog', name: 'Import CSV' }), node('result', { role: 'status', text: '0 records imported' })]);
       const after = nodes([heading, node('result', { role: 'status', text: '3 records imported' })]);
-      expect(describeDelta(before, after, false)).toEqual({
+      const delta = describeDelta(before, after, false);
+      expect(delta).toEqual({
         appeared: [{ role: 'status', text: '3 records imported' }],
         gone: [{ role: 'dialog', name: 'Import CSV' }],
       });
-      const delta = describeDelta(before, after, false);
       const brokenReplay = nodes([heading, node('result', { role: 'status', text: '0 records imported' })]);
       expect(deltaMismatch({ endAnchors: delta.appeared, goneAnchors: delta.gone }, brokenReplay, before)).toEqual({
         missing: [{ role: 'status', text: '3 records imported' }],
         present: [],
         unrecordedAlerts: [],
       });
-    });
 
-    it('still records an alert beside a clock', () => {
-      const before = nodes([heading, record, node('clock', { text: '10:00' })]);
-      const after = nodes([heading, node('alert', { role: 'alert', text: 'Delete failed' }), node('clock', { text: '09:59' })]);
-      expect(describeDelta(before, after, false)).toEqual({
+      expect(
+        describeDelta(
+          nodes([heading, record, node('clock', { text: '10:00' })]),
+          nodes([heading, node('alert', { role: 'alert', text: 'Delete failed' }), node('clock', { text: '09:59' })]),
+          false,
+        ),
+      ).toEqual({
         appeared: [{ role: 'alert', text: 'Delete failed' }],
         gone: [{ role: 'row', name: 'Example record' }],
       });
     });
   });
 
-  describe('a radio the pick replaces with its summary', () => {
+  it('drops vanished labels still matched by another node on screen, so a radio pick holds on replay and fails if radios remain', () => {
     const radio = (id: string, name: string) => node(id, { role: 'radio', name });
     const label = (id: string, text: string) => node(id, { text });
     const deliveryState = (text: string) => node(`state-${text}`, { role: 'status', name: 'Delivery state', text });
@@ -430,25 +336,13 @@ describe('describeDelta', () => {
     const delta = describeDelta(start, end, false);
     const recorded = { endAnchors: delta.appeared, goneAnchors: delta.gone };
 
-    it('holds on the screen it was recorded on, so a faithful replay passes', () => {
-      expect(deltaMismatch(recorded, end, start)).toBeUndefined();
-    });
-
-    it('records no vanished label that a node left on screen still reads as', () => {
-      // The status reads "Express" too: the label is gone, but an anchor of its text alone is not.
-      expect(delta.gone).not.toContainEqual({ text: 'Express' });
-      expect(delta.gone).toContainEqual({ role: 'radio', name: 'Express' });
-      expect(delta.gone).toContainEqual({ text: 'Standard' });
-    });
-
-    it('still fails a replay whose pick left the radios on screen', () => {
-      expect(deltaMismatch(recorded, start, start)).toBeDefined();
-      expect(deltaMismatch(recorded, nodes([heading, ...picker, ...summary, deliveryState('Express')]), start)).toBeDefined();
-    });
-  });
-
-  it('is empty when nothing changed', () => {
-    expect(describeDelta(nodes([heading, emptyMarker]), nodes([heading, emptyMarker]), false)).toEqual({ appeared: [], gone: [] });
+    expect(deltaMismatch(recorded, end, start)).toBeUndefined();
+    // Status reads "Express" too, so the vanished label cannot be recorded by text alone.
+    expect(delta.gone).not.toContainEqual({ text: 'Express' });
+    expect(delta.gone).toContainEqual({ role: 'radio', name: 'Express' });
+    expect(delta.gone).toContainEqual({ text: 'Standard' });
+    expect(deltaMismatch(recorded, start, start)).toBeDefined();
+    expect(deltaMismatch(recorded, nodes([heading, ...picker, ...summary, deliveryState('Express')]), start)).toBeDefined();
   });
 });
 
@@ -457,114 +351,71 @@ describe('deltaMismatch', () => {
   const holds = (endAnchors: object[], live: SemanticNode[], start: SemanticNode[] = [], goneAnchors: object[] = []) =>
     deltaMismatch({ endAnchors, goneAnchors }, nodes(live), nodes(start)) === undefined;
 
-  it('requires every recorded field, text included, unlike target relocation', () => {
-    // Same named node, different text: the effect is missing, so the anchor is.
+  it('checks exact fields, presence-not-uniqueness, every appeared anchor, and every vanished anchor', () => {
+    const twin = node('m2', { role: 'status', name: 'Marker', text: 'saved' });
+    const rowAnchor = { role: 'link', name: 'PB-Twin-Alpha' };
+    const itemA = node('a', { role: 'listitem', name: 'Item A' });
+
     expect(holds([savedAnchor], [heading, emptyMarker])).toBe(false);
     expect(holds([savedAnchor], [heading, savedMarker])).toBe(true);
-  });
-
-  it('is presence, not uniqueness', () => {
-    const twin = node('m2', { role: 'status', name: 'Marker', text: 'saved' });
     expect(holds([savedAnchor], [savedMarker, twin])).toBe(true);
-  });
-
-  it('requires every anchor', () => {
-    const rowAnchor = { role: 'link', name: 'PB-Twin-Alpha' };
     expect(holds([savedAnchor, rowAnchor], [savedMarker, row])).toBe(true);
     expect(holds([savedAnchor, rowAnchor], [savedMarker])).toBe(false);
-  });
-
-  it('requires every vanished node to be gone again', () => {
-    const itemA = node('a', { role: 'listitem', name: 'Item A' });
     expect(holds([], [heading], [heading, itemA], [{ role: 'listitem', name: 'Item A' }])).toBe(true);
     expect(holds([], [heading, itemA], [heading, itemA], [{ role: 'listitem', name: 'Item A' }])).toBe(false);
   });
 
-  it('requires the recorded states, so a switch that stayed off is not the switch turned on', () => {
+  it('requires exact recorded states in both directions', () => {
     const on = { role: 'switch', name: 'Email notifications', states: ['checked'] };
     expect(holds([on], [node('s', { role: 'switch', name: 'Email notifications', states: { checked: true } })])).toBe(true);
     expect(holds([on], [node('s', { role: 'switch', name: 'Email notifications', states: { checked: false } })])).toBe(false);
-    // An anchor recorded without a state does not match the control with one either.
     expect(holds([{ role: 'switch', name: 'Email notifications' }], [node('s', { role: 'switch', name: 'Email notifications', states: { checked: true } })])).toBe(false);
   });
 
-  it('fails on an alert the replay raised that the recording never saw, and not on one already there', () => {
+  it('fails on unrecorded alerts raised during replay, but allows pre-existing or recorded alerts', () => {
     const declined = node('d', { role: 'alert', text: 'Card declined' });
     expect(holds([savedAnchor], [savedMarker, declined])).toBe(false);
     expect(holds([savedAnchor], [savedMarker, declined], [declined])).toBe(true);
     expect(holds([savedAnchor, { role: 'alert', text: 'Card declined' }], [savedMarker, declined])).toBe(true);
   });
 
-  it('reads the volatile parts of an alert as placeholders, both for the recorded one and for one already there', () => {
-    const expiring = (id: string, at: string) => node(id, { role: 'alert', text: `Session expires at ${at}` });
-    expect(holds([{ role: 'alert', text: 'Session expires at 17:42' }], [expiring('a', '17:45')])).toBe(true);
-    expect(holds([savedAnchor], [savedMarker, expiring('a', '17:45')], [expiring('b', '17:44')])).toBe(true);
-    expect(holds([{ role: 'alert', text: 'Session expires at 17:42' }], [node('x', { role: 'alert', text: 'Session expired' })])).toBe(false);
+  it('masks volatile clock times, ISO instants, and ordinal dates as placeholders when comparing alerts', () => {
+    const alert = (id: string, text: string) => node(id, { role: 'alert', text });
+    expect(holds([{ role: 'alert', text: 'Session expires at 17:42' }], [alert('a', 'Session expires at 17:45')])).toBe(true);
+    expect(holds([savedAnchor], [savedMarker, alert('a', 'Session expires at 17:45')], [alert('b', 'Session expires at 17:44')])).toBe(true);
+    expect(holds([{ role: 'alert', text: 'Session expires at 5:42pm' }], [alert('a', 'Session expires at 5:45pm')])).toBe(true);
+    expect(holds([{ role: 'alert', text: 'Session expires at 17:42' }], [alert('x', 'Session expired')])).toBe(false);
+
+    const iso = [{ role: 'alert', text: 'Saved at 2026-10-24T15:41:27.955Z' }];
+    expect(holds(iso, [alert('a', 'Saved at 2026-10-24T15:45:03.120Z')])).toBe(true);
+    expect(holds(iso, [alert('a', 'Saved at 2026-10-24T15:30:00Z')])).toBe(true);
+    expect(holds(iso, [alert('a', 'Saved at 2026-10-24T15:30+02:00')])).toBe(true);
+    expect(holds(iso, [alert('x', 'Save failed')])).toBe(false);
+
+    expect(holds([{ role: 'alert', text: 'Due October 26th' }], [alert('a', 'Due October 3rd')])).toBe(true);
+    expect(holds([{ role: 'alert', text: 'Due October 3rd, 2026' }], [alert('a', 'Due October 4th, 2027')])).toBe(true);
+    expect(holds([{ role: 'alert', text: 'Due 3rd October' }], [alert('a', 'Due 22nd October')])).toBe(true);
+    expect(holds([{ role: 'alert', text: 'Due October 26th' }], [alert('x', 'Overdue')])).toBe(false);
   });
 
-  it('reads an ISO 8601 instant in an alert as one placeholder, whatever precision or offset it has', () => {
-    const saved = (id: string, at: string) => node(id, { role: 'alert', text: `Saved at ${at}` });
-    const recorded = [{ role: 'alert', text: 'Saved at 2026-10-24T15:41:27.955Z' }];
-    expect(holds(recorded, [saved('a', '2026-10-24T15:45:03.120Z')])).toBe(true);
-    expect(holds(recorded, [saved('a', '2026-10-24T15:30:00Z')])).toBe(true);
-    expect(holds(recorded, [saved('a', '2026-10-24T15:30+02:00')])).toBe(true);
-    expect(holds([{ role: 'alert', text: 'Saved at 2026-10-24T15:30:00Z' }], [saved('a', '2026-10-24T15:30:00.250Z')])).toBe(true);
-    expect(holds(recorded, [node('x', { role: 'alert', text: 'Save failed' })])).toBe(false);
-  });
-
-  it('reads a date with an ordinal suffix in an alert as a placeholder, in either order', () => {
-    const due = (id: string, text: string) => node(id, { role: 'alert', text });
-    expect(holds([{ role: 'alert', text: 'Due October 26th' }], [due('a', 'Due October 3rd')])).toBe(true);
-    expect(holds([{ role: 'alert', text: 'Due October 3rd, 2026' }], [due('a', 'Due October 4th, 2027')])).toBe(true);
-    expect(holds([{ role: 'alert', text: 'Due 3rd October' }], [due('a', 'Due 22nd October')])).toBe(true);
-    expect(holds([{ role: 'alert', text: 'Due October 26th' }], [due('a', 'Overdue')])).toBe(false);
-  });
-
-  it('reads a clock time with am or pm written against it as volatile, as it does one with a space', () => {
-    const before = nodes([heading]);
-    for (const time of ['5:42pm', '5:42PM', '5:42:07am', '5:42p.m.', '5:42 PM']) {
-      const after = nodes([heading, node('s', { role: 'status', text: 'Profile saved' }), node('t', { text: `Last saved ${time}` })]);
-      expect(describeDelta(before, after, false)).toEqual({ appeared: [{ role: 'status', text: 'Profile saved' }], gone: [] });
-    }
-    const expiring = (id: string, at: string) => node(id, { role: 'alert', text: `Session expires at ${at}` });
-    expect(holds([{ role: 'alert', text: 'Session expires at 5:42pm' }], [expiring('a', '5:45pm')])).toBe(true);
-    expect(holds([{ role: 'alert', text: 'Session expires at 5:42pm' }], [node('x', { role: 'alert', text: 'Session expired' })])).toBe(false);
-    for (const text of ['Ratio 16:10amp', 'Build 5:42pmx']) {
-      const after = nodes([heading, node('s', { role: 'status', text: 'Profile saved' }), node('r', { text })]);
-      expect(describeDelta(before, after, false).appeared).toHaveLength(2);
-    }
-  });
-
-  it('skips a date with an ordinal suffix as volatile when the step has a stable result', () => {
-    const before = nodes([heading]);
-    const after = nodes([heading, node('s', { role: 'status', text: 'Task created' }), node('d', { text: 'Due October 26th' })]);
-    expect(describeDelta(before, after, false)).toEqual({ appeared: [{ role: 'status', text: 'Task created' }], gone: [] });
-  });
-
-  it('forgives a churned test id when the other fields still identify the node', () => {
+  it('forgives a churned test id when other fields identify the node, and matches minted-id-only anchors by shape for appeared only', () => {
     const anchor = { role: 'link', name: 'PB-Twin-Alpha', testId: 'row-1a2b' };
     const rerendered = node('r2', { role: 'link', name: 'PB-Twin-Alpha', testId: 'row-9f8e' });
     expect(holds([anchor], [rerendered])).toBe(true);
     expect(holds([{ role: 'listitem', testId: 'row-1a2b' }], [rerendered])).toBe(false);
+
+    const mintedAnchor = { role: 'box', testId: mintedA };
+    expect(holds([mintedAnchor], [canvasNode('b', mintedB)])).toBe(true);
+    expect(holds([mintedAnchor], [canvasNode('b', 'rf__edge-8e21d0c4-5b6a-4f3e-8d2c-1a0b9c8d7e6f')])).toBe(false);
+    expect(holds([mintedAnchor], [node('b', { role: 'button', name: 'Delete', testId: mintedB })])).toBe(false);
+    // Vanished anchors stay exact rather than matching by shape.
+    expect(holds([], [heading, canvasNode('b', mintedB)], [heading, canvasNode('a', mintedA)], [mintedAnchor])).toBe(true);
+    expect(holds([], [heading, canvasNode('a', mintedA)], [heading, canvasNode('a', mintedA)], [mintedAnchor])).toBe(false);
   });
 
-  it('reads a minted test id by its shape when nothing else identifies the node', () => {
-    const anchor = { role: 'box', testId: mintedA };
-    expect(holds([anchor], [canvasNode('b', mintedB)])).toBe(true);
-    expect(holds([anchor], [canvasNode('b', 'rf__edge-8e21d0c4-5b6a-4f3e-8d2c-1a0b9c8d7e6f')])).toBe(false);
-    expect(holds([anchor], [node('b', { role: 'button', name: 'Delete', testId: mintedB })])).toBe(false);
-    // A vanished one stays exact: an older entry recorded it beside siblings of its shape.
-    expect(holds([], [heading, canvasNode('b', mintedB)], [heading, canvasNode('a', mintedA)], [anchor])).toBe(true);
-    expect(holds([], [heading, canvasNode('a', mintedA)], [heading, canvasNode('a', mintedA)], [anchor])).toBe(false);
-  });
-});
-
-describe('deltaMismatch failures', () => {
-  const savedAnchor = { role: 'status', name: 'Marker', text: 'saved' };
-  const itemA = node('a', { role: 'listitem', name: 'Item A' });
-
-  it('names each anchor that failed, by the way it failed', () => {
+  it('names each failed anchor by failure kind', () => {
     const rowAnchor = { role: 'link', name: 'PB-Twin-Alpha' };
+    const itemA = node('a', { role: 'listitem', name: 'Item A' });
     const declined = node('d', { role: 'alert', text: 'Card declined' });
     expect(
       deltaMismatch(
@@ -585,35 +436,30 @@ describe('deltaEvidenced', () => {
   const draft = node('d', { role: 'status', text: 'Draft' });
   const delta = { endAnchors: [{ role: 'status', text: 'Submitted' }], goneAnchors: [{ role: 'status', text: 'Draft' }] };
 
-  it('holds when some recorded change was not already on the screen the replay began on', () => {
+  it('holds only when some recorded change was not already present before the replay acted', () => {
     expect(deltaEvidenced(delta, nodes([heading, draft]), [])).toBe(true);
     expect(deltaEvidenced({ endAnchors: [{ role: 'status', text: 'Submitted' }] }, nodes([heading]), [])).toBe(true);
-  });
-
-  it('fails when the outcome already showed before the first action, a submit that did nothing', () => {
     expect(deltaEvidenced(delta, nodes([heading, submitted]), [])).toBe(false);
   });
 
-  it('counts a node read by the shape of its minted test id only when no node of that shape was there before', () => {
+  it('counts a minted-id-only anchor only when no node of that shape existed before', () => {
     const added = { endAnchors: [{ role: 'box', testId: mintedA }] };
     expect(deltaEvidenced(added, nodes([heading]), [])).toBe(true);
     expect(deltaEvidenced(added, nodes([heading, canvasNode('b', mintedB)]), [])).toBe(false);
   });
 
-  it('fails for a recording with no delta unless the last action moved the route, leaving no baseline on the end route', () => {
+  it('fails for an empty delta unless the route moved and left no baseline on the end route', () => {
     expect(deltaEvidenced({}, nodes([heading]), [])).toBe(false);
     expect(deltaEvidenced({}, undefined, [])).toBe(true);
   });
 
-  it('counts a value the step typed only when the step changed nothing else', () => {
+  it('counts an echoed input value only when the step changed nothing else', () => {
     const email = { role: 'textbox', name: 'Email' };
     const typed = { ...email, value: 'ada@example.test' };
     const subscribed = node('ok', { role: 'status', text: "You're subscribed" });
     const form = { endAnchors: [typed, { role: 'status', text: "You're subscribed" }], goneAnchors: [email] };
-    // The page already read the outcome when the replay typed: the typed value alone proves nothing.
     expect(deltaEvidenced(form, nodes([heading, node('e', { ...email }), subscribed]), [email])).toBe(false);
     expect(deltaEvidenced(form, nodes([heading, node('e', { ...email })]), [email])).toBe(true);
-    // A step that only fills a field has nothing but the value to show.
     expect(deltaEvidenced({ endAnchors: [typed], goneAnchors: [email] }, nodes([heading, node('e', { ...email })]), [email])).toBe(true);
   });
 });

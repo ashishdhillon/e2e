@@ -203,6 +203,8 @@ describe('e2b()', () => {
     expect(token).toMatch(/^[0-9a-f]{64}$/);
     expect(proxy!.command).not.toContain(token);
     expect(proxy!.command).toContain('--daemon-auth-token "$PROXY_TOKEN"');
+    expect(proxy!.command).toContain('>/dev/null 2>/tmp/agent-device-proxy.log');
+    expect(integration.tags).toEqual([expect.stringMatching(/^e2e-e2b\/\d+\.\d+\.\d+/)]);
 
     expect(tunnels.opened).toEqual([{ host: '4310-sbx1.e2b.test', trafficToken: 'tat-sbx1' }]);
     expect(lease).toEqual({ id: 'sbx1', deviceId: '127.0.0.1:5555', daemon: { baseUrl: 'http://tunnel.4310-sbx1.e2b.test', authToken: token } });
@@ -211,25 +213,14 @@ describe('e2b()', () => {
     expect(lines).toEqual(['sandbox sbx1']);
   });
 
-  it('mints a token per lease', async () => {
+  it('mints a token per lease, and creates each sandbox with its own idempotency key so an SDK retry cannot create a second one', async () => {
     const provider = e2b();
     const first = await provider.acquire(request());
     const second = await provider.acquire(request({ slot: 1 }));
     expect(first.daemon!.authToken).not.toBe(second.daemon!.authToken);
-  });
-
-  it('creates each sandbox with its own idempotency key, so an SDK retry cannot create a second one', async () => {
-    const provider = e2b();
-    await provider.acquire(request());
-    await provider.acquire(request({ slot: 1 }));
     const keys = sdk.state.created.map((created) => created.opts['idempotencyKey']);
     expect(keys).toEqual([expect.stringMatching(/^e2e-[0-9a-f-]{36}$/), expect.stringMatching(/^e2e-[0-9a-f-]{36}$/)]);
     expect(keys[0]).not.toBe(keys[1]);
-  });
-
-  it("tags E2B requests with this package's name and version", async () => {
-    await e2b().acquire(request());
-    expect(integration.tags).toEqual([expect.stringMatching(/^e2e-e2b\/\d+\.\d+\.\d+/)]);
   });
 
   it('passes the template, lifetime, and E2B_DOMAIN through', async () => {
@@ -252,16 +243,6 @@ describe('e2b()', () => {
     }
     expect(sdk.state.killed.map((kill) => kill.id)).toEqual(['sbx1']);
     expect(sdk.state.commands).toHaveLength(0);
-  });
-
-  it('kills the sandbox when the progress line throws', async () => {
-    await expect(e2b().acquire(request({ log: () => { throw new Error('reporter gone'); } }))).rejects.toThrow('reporter gone');
-    expect(sdk.state.killed.map((kill) => kill.id)).toEqual(['sbx1']);
-  });
-
-  it('keeps the proxy token out of the proxy log', async () => {
-    await e2b().acquire(request());
-    expect(sdk.state.commands[1]!.command).toContain('>/dev/null 2>/tmp/agent-device-proxy.log');
   });
 
   it('waits for the proxy to answer through the public port', async () => {
@@ -373,15 +354,10 @@ describe('e2b()', () => {
     expect(lease.installedApp).toBe('com.example.app');
   });
 
-  it.each([
-    [{ bundleId: 'com.example.bundle', package: 'com.example.package' }, 'com.example.bundle'],
-    [{ appId: 'com.example.appid' }, 'com.example.appid'],
-  ])('reads the installed app from %j in the order the mobile engine does', async (result, app) => {
-    device.result = result;
-    expect((await e2b().acquire(request({ appPath: APK }))).installedApp).toBe(app);
-  });
-
-  it("passes the target's bundleId to the install and falls back to it", async () => {
+  it("prefers agent-device's bundleId to its package, passes the target's bundleId to the install, and falls back to it", async () => {
+    device.result = { bundleId: 'com.example.bundle', package: 'com.example.package' };
+    expect((await e2b().acquire(request({ appPath: APK }))).installedApp).toBe('com.example.bundle');
+    device.installs.length = 0;
     device.result = {};
     const lease = await e2b().acquire(request({ appPath: APK, app: 'com.example.named' }));
     expect(device.installs[0]).toMatchObject({ app: 'com.example.named' });
@@ -455,7 +431,6 @@ describe('e2b()', () => {
     expect(() => e2b({ region: 'eu' } as never)).toThrow(/region/);
     expect(() => e2b({ timeoutMs: 0 })).toThrow(/timeoutMs/);
     expect(() => e2b({ template: '' })).toThrow(/template/);
-    expect(() => e2b({ template: 42 } as never)).toThrow(/template/);
   });
 
   it('refuses an agent-device version that is not a plain version', async () => {

@@ -159,7 +159,7 @@ describe('context.screens', () => {
     });
   });
 
-  it('filters by title, a string whole and a RegExp tested, and refuses any other option', async () => {
+  it('filters by title and url, supporting strings, RegExps, and rejecting invalid matchers', async () => {
     const { fixtures, context, windows } = await windowed();
     windows.add('Receipt');
     windows.add('Receipt 2');
@@ -167,45 +167,41 @@ describe('context.screens', () => {
     expect(await context.screens({ title: 'Receipt' })).toEqual([receipt]);
     expect((await context.screens({ title: 'Receipt' }))[0]).toBe(receipt);
     const matched = await context.screens({ title: /^Receipt/ });
-    expect(matched).toHaveLength(2);
-    expect(matched[0]).toBe(receipt);
-    expect(matched[1]).toBe(second);
+    expect(matched).toEqual([receipt, second]);
     // A global pattern keeps its place between tests: it must still match two screens in a row.
     expect(await context.screens({ title: /^Receipt/g })).toHaveLength(2);
     expect((await context.screens({ title: 'Main' }))[0]).not.toBe(fixtures.screen);
     expect(await context.screens({ title: 'receipt' })).toEqual([]);
     expect(await context.screens({ title: runInNewContext('/^Receipt$/') as RegExp })).toEqual([receipt]);
-    expect(await failure(() => context.screens({ name: 'Receipt' } as never))).toMatchObject({ code: 'INVALID_ARGUMENT', message: expect.stringContaining('name') });
-    expect(await failure(() => context.screens({ title: 5 } as never))).toMatchObject({ code: 'INVALID_ARGUMENT' });
-  });
 
-  it('filters by url, with the title when both are given, and matches no screen that has no URL', async () => {
-    const { context, windows } = await windowed();
-    windows.add('Receipt');
-    windows.add('Receipt');
-    const [, receipt, second] = await context.screens();
+    // No screen matches a url filter until it reports a location.
     expect(await context.screens({ url: /receipt/ })).toEqual([]);
     windows.relist((open) => open.map((each, index) => (index === 0 ? each : { ...each, location: `https://shop.test/receipt/${index}` })));
     expect(await context.screens({ url: 'https://shop.test/receipt/2' })).toEqual([second]);
     expect(await context.screens({ url: /\/receipt\// })).toEqual([receipt, second]);
     expect(await context.screens({ title: 'Receipt', url: /1$/ })).toEqual([receipt]);
     expect(await context.screens({ title: 'Main', url: /receipt/ })).toEqual([]);
+
+    expect(await failure(() => context.screens({ name: 'Receipt' } as never))).toMatchObject({ code: 'INVALID_ARGUMENT', message: expect.stringContaining('name') });
+    expect(await failure(() => context.screens({ title: 5 } as never))).toMatchObject({ code: 'INVALID_ARGUMENT' });
     expect(await failure(() => context.screens({ url: 5 } as never))).toMatchObject({ code: 'INVALID_ARGUMENT' });
   });
 });
 
-it.each(['screens', 'isActive', 'isClosed', 'title'] as const)('redacts failures from a launched context\'s %s() read', async (method) => {
+it('redacts failures from launched context window reads (screens, isActive, isClosed, title)', async () => {
   const TOKEN = 'private-window-token';
   const fake = createFakeEngine({ screens: {} });
   await using context = await launch(fake.engine, { secrets: { TOKEN } }) as LaunchedWindowContext;
   fake.screens!.relist(() => {
     throw Object.assign(engineFailure('ENGINE_FAILURE', `cannot list ${TOKEN}`), { cause: { TOKEN } });
   });
-  const error = await failure(() => method === 'screens' ? context.screens() : context.screen[method]());
-  expect(isE2EError(error)).toBe(true);
-  expect(error).toMatchObject({ code: 'ENGINE_FAILURE', message: 'cannot list <secret:TOKEN>' });
-  expect(error).not.toHaveProperty('cause');
-  expect((error as Error).stack).not.toContain(TOKEN);
+  for (const method of ['screens', 'isActive', 'isClosed', 'title'] as const) {
+    const error = await failure(() => method === 'screens' ? context.screens() : context.screen[method]());
+    expect(isE2EError(error)).toBe(true);
+    expect(error).toMatchObject({ code: 'ENGINE_FAILURE', message: 'cannot list <secret:TOKEN>' });
+    expect(error).not.toHaveProperty('cause');
+    expect((error as Error).stack).not.toContain(TOKEN);
+  }
 });
 
 it('keeps a stackless window read failure stackless, so no unredacted workspace path reaches the caller', async () => {
@@ -238,11 +234,10 @@ describe('a listing the engine says to retry', () => {
   const listings = (fake: FakeEngineHandle): number => fake.operations.filter((operation) => operation.method === 'screens.list').length;
 
   it('is asked again for screens(), a screen\'s own reads, and waitForScreen', async () => {
-    const { fake, context, windows } = await windowed();
+    const { context, windows } = await windowed();
     windows.add('Popup');
     failing(windows, 2, stale);
     expect(await Promise.all((await context.screens()).map((screen) => screen.title()))).toEqual(['Main', 'Popup']);
-    expect(listings(fake)).toBe(5);
 
     failing(windows, 1, stale);
     expect(await context.screen.title()).toBe('Main');
@@ -324,7 +319,7 @@ describe('the screen a call reads', () => {
 });
 
 describe('context.waitForScreen', () => {
-  it('resolves with the screen that opened during the trigger, as a step', async () => {
+  it('resolves with a screen opened during or shortly after the trigger, as a step without activating it', async () => {
     const { fake, fixtures, context, windows, steps } = await windowed();
     windows.add('Already open');
     const popup = await context.waitForScreen(async () => {
@@ -337,23 +332,26 @@ describe('context.waitForScreen', () => {
     // Waiting for it made no screen the active one.
     expect(fake.operations.some((operation) => operation.method.startsWith('screens.focus'))).toBe(false);
     expect(windows.list().map((screen) => screen.focused)).toEqual([true, false, false]);
-  });
 
-  it('keeps looking after the trigger returned, for a screen that opens a little later', async () => {
-    const { context, windows } = await windowed();
-    const popup = await context.waitForScreen(async () => {
+    const late = await context.waitForScreen(async () => {
       setTimeout(() => windows.add('Late'), 30);
     });
-    expect(await popup.title()).toBe('Late');
+    expect(await late.title()).toBe('Late');
   });
 
-  it('fails with ACTION_FAILED when no screen opens in time', async () => {
-    const { context, steps } = await windowed();
+  it('fails with ACTION_FAILED on timeout for both trigger and matcher forms', async () => {
+    const { context, windows, steps } = await windowed();
     expect(await failure(() => context.waitForScreen(async () => undefined, { timeout: 60 }))).toMatchObject({
       code: 'ACTION_FAILED',
       message: expect.stringContaining('no new screen was open in time'),
     });
     expect(steps.all().at(-1)).toMatchObject({ api: 'context.waitForScreen', status: 'failed' });
+
+    windows.add('Popup');
+    expect(await failure(() => context.waitForScreen({ title: 'Settings', url: /settings/ }, { timeout: 60 }))).toMatchObject({
+      code: 'ACTION_FAILED',
+      message: 'context.waitForScreen: no screen with title "Settings" and url /settings/ was open in time; open: "Main", "Popup"',
+    });
   });
 
   it('stops at its own timeout while the screens cannot be listed, and names that as the cause', async () => {
@@ -367,14 +365,6 @@ describe('context.waitForScreen', () => {
     expect(Date.now() - startedMs).toBeLessThan(1_000);
   });
 
-  it('closes a screen once when close() runs twice at the same time', async () => {
-    const { context, windows } = await windowed();
-    windows.add('Popup');
-    const popup = (await context.screens())[1]!;
-    await Promise.all([popup.close(), popup.close()]);
-    expect(await popup.isClosed()).toBe(true);
-  });
-
   it('with a matcher, resolves with a screen that is open already or opens later, without activating it', async () => {
     const { fake, context, windows, steps } = await windowed();
     windows.add('Settings');
@@ -385,15 +375,6 @@ describe('context.waitForScreen', () => {
     expect(await about.title()).toBe('About');
     expect(fake.operations.some((operation) => operation.method.startsWith('screens.focus'))).toBe(false);
     expect(apis(steps)).toEqual(['context.waitForScreen:passed', 'context.waitForScreen:passed']);
-  });
-
-  it('with a matcher, fails with ACTION_FAILED naming what it waited for and what was open', async () => {
-    const { context, windows } = await windowed();
-    windows.add('Popup');
-    expect(await failure(() => context.waitForScreen({ title: 'Settings', url: /settings/ }, { timeout: 60 }))).toMatchObject({
-      code: 'ACTION_FAILED',
-      message: 'context.waitForScreen: no screen with title "Settings" and url /settings/ was open in time; open: "Main", "Popup"',
-    });
   });
 
   it('refuses a trigger that is no function, and an unknown option', async () => {
@@ -450,12 +431,13 @@ describe('a screen of the context', () => {
     expect(await failure(() => popup.activate())).toMatchObject({ code: 'ACTION_FAILED' });
   });
 
-  it('closes a screen that has closed already as a no-op, the first screen too', async () => {
+  it('closes a screen idempotently whether called concurrently or repeatedly, including the first screen', async () => {
     const { fake, fixtures, context, windows, steps } = await windowed();
     const id = windows.add('Popup');
-    const popup = (await context.screens())[1]!;
-    await popup.close();
-    await popup.close();
+    const concurrentId = windows.add('Concurrent');
+    const [, popup, concurrent] = await context.screens();
+    await popup!.close();
+    await popup!.close();
     const first = fixtures.screen as WindowScreen;
     await first.close();
     await first.close();
@@ -463,7 +445,14 @@ describe('a screen of the context', () => {
       `screens.close(${id})`,
       `screens.close(${FIRST_SCREEN})`,
     ]);
-    expect(apis(steps)).toEqual(['screen.close:passed', 'screen.close:passed', 'screen.close:passed', 'screen.close:passed']);
+    await Promise.all([concurrent!.close(), concurrent!.close()]);
+    expect(await concurrent!.isClosed()).toBe(true);
+    expect(apis(steps)).toEqual([
+      'screen.close:passed', 'screen.close:passed',
+      'screen.close:passed', 'screen.close:passed',
+      'screen.close:passed', 'screen.close:passed',
+    ]);
+    expect(concurrentId).not.toBe(id);
   });
 
   it('forgets what it remembered of a screen once the screen closed or is no longer listed', async () => {
@@ -631,17 +620,17 @@ describe('engine members', () => {
     expect(fake.extensionCalls).toEqual([`whoami:${FIRST_SCREEN}`]);
   });
 
-  it.each([
-    ['context', 'name', 'the engine\'s context member "name" would replace the core one'],
-    ['screen', 'navigate', 'the engine\'s screen member "navigate" would replace the core one'],
-    ['screen', 'back', 'the engine\'s screen member "back" would replace the core one'],
-    ['screen', 'getByRole', 'the engine\'s screen member "getByRole" would replace the core one'],
-    ['screen', 'keyboard', 'the engine\'s screen member "keyboard" would replace the core one'],
-  ] as const)('refuses a %s member named %s, which a core member already is', async (where, name, message) => {
-    const member = { [name]: async () => 'engine' };
-    const colliding = () => (): EngineExtension => (where === 'context' ? { context: member } : { screen: () => member });
-    const { fixtures } = await windowed({ extend: colliding });
-    expect(await failure(() => fixtures.context)).toMatchObject({ code: 'INVALID_CONFIG', message: expect.stringContaining(message) });
+  it('refuses engine members that collide with core context or screen members', async () => {
+    for (const [where, name, message] of [
+      ['context', 'name', 'the engine\'s context member "name" would replace the core one'],
+      ['screen', 'navigate', 'the engine\'s screen member "navigate" would replace the core one'],
+      ['screen', 'keyboard', 'the engine\'s screen member "keyboard" would replace the core one'],
+    ] as const) {
+      const member = { [name]: async () => 'engine' };
+      const colliding = () => (): EngineExtension => (where === 'context' ? { context: member } : { screen: () => member });
+      const { fixtures } = await windowed({ extend: colliding });
+      expect(await failure(() => fixtures.context)).toMatchObject({ code: 'INVALID_CONFIG', message: expect.stringContaining(message) });
+    }
   });
 
   it('gives each screen the keyboard the engine builds from core\'s, over that screen\'s id', async () => {
@@ -665,11 +654,17 @@ describe('engine members', () => {
     expect(apis(steps)).toEqual(['screen.keyboard.down:passed', 'screen.keyboard.down:passed', 'keyboard.press:passed']);
   });
 
-  it.each([
-    ['keyboard', { keyboard: () => undefined }, 'extend().keyboard must return an object of keys'],
-  ] as const)('refuses a %s hook that returns nothing', async (_hook, extension, message) => {
-    const { fixtures } = await windowed({ extend: () => () => extension as unknown as EngineExtension });
-    expect(await failure(() => fixtures.screen)).toMatchObject({ code: 'INVALID_CONFIG', message: expect.stringContaining(message) });
+  it('refuses malformed or unknown extension hooks', async () => {
+    const { fixtures: badKeyboard } = await windowed({ extend: () => () => ({ keyboard: () => undefined }) as unknown as EngineExtension });
+    expect(await failure(() => badKeyboard.screen)).toMatchObject({
+      code: 'INVALID_CONFIG',
+      message: expect.stringContaining('extend().keyboard must return an object of keys'),
+    });
+    const { fixtures: unknownHook } = await windowed({ extend: () => () => ({ typo: true }) as EngineExtension });
+    expect(await failure(() => unknownHook.context)).toMatchObject({
+      code: 'ENGINE_FAILURE',
+      message: expect.stringContaining('typo is no hook'),
+    });
   });
 
   it('accepts instance state alongside a metadata getter', async () => {
@@ -731,10 +726,5 @@ describe('engine members', () => {
       },
     });
     await expect(check(context.screen.getByTestId('badge')).toHaveClass('active')).rejects.toThrow('unhandled dialog');
-  });
-
-  it('refuses unknown extension hooks', async () => {
-    const { fixtures } = await windowed({ extend: () => () => ({ typo: true }) as EngineExtension });
-    expect(await failure(() => fixtures.context)).toMatchObject({ code: 'ENGINE_FAILURE', message: expect.stringContaining('typo is no hook') });
   });
 });

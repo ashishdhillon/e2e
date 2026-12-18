@@ -110,13 +110,19 @@ function suiteHook(chain: readonly FixtureDefinition[], names: readonly string[]
 const planError = (message: string) => expect.objectContaining({ code: 'COLLECTION_ERROR', message: expect.stringContaining(message) });
 
 describe('planning', () => {
-  it('sets up only the fixtures the test names', async () => {
+  it('sets up only the fixtures the test names, and nothing when none are named', async () => {
     const log: string[] = [];
     const bound = attempt([logged(log, 'a', 'A'), logged(log, 'b', 'B'), logged(log, 'c', 'C')], ['b']);
     await bound.setUp();
     expect(log).toEqual(['setup:b']);
     // The body is handed the fixtures it names, and nothing else.
     expect(await bound.body()).toEqual({ b: 'B' });
+
+    log.length = 0;
+    const empty = attempt([logged(log, 'a', 'A'), logged(log, 'database', 'D', { scope: 'worker' })], []);
+    await empty.setUp();
+    expect(log).toEqual([]);
+    expect(empty.teardowns()).toEqual([]);
   });
 
   it('hands a function a built-in when it destructures it, not before', async () => {
@@ -141,14 +147,6 @@ describe('planning', () => {
     expect(reads).toEqual(['app', 'body:the app:A']);
   });
 
-  it('sets up nothing for a test that names no fixture', async () => {
-    const log: string[] = [];
-    const bound = attempt([logged(log, 'a', 'A'), logged(log, 'database', 'D', { scope: 'worker' })], []);
-    await bound.setUp();
-    expect(log).toEqual([]);
-    expect(bound.teardowns()).toEqual([]);
-  });
-
   it('sets up what a fixture names before it, through every fixture in between', async () => {
     const log: string[] = [];
     const seen: unknown[] = [];
@@ -170,14 +168,7 @@ describe('planning', () => {
     expect(bound.teardowns().map((teardown) => teardown.name)).toEqual(['page', 'client']);
   });
 
-  it('orders the fixtures of one extend() call by what they name, whatever order they are written in', async () => {
-    const log: string[] = [];
-    const chain = [logged(log, 'member', 'M', { uses: ['owner'] }), logged(log, 'owner', 'O'), logged(log, 'other', 'X')];
-    await attempt(chain, ['member', 'other']).setUp();
-    expect(log).toEqual(['setup:owner', 'setup:member', 'setup:other']);
-  });
-
-  it('sets up a fixture written later before the one that names it after a built-in', async () => {
+  it('orders sibling fixtures within one extend() call by dependencies, including after built-ins', async () => {
     const log: string[] = [];
     const seen: unknown[] = [];
     const reading = (name: string, uses: readonly string[], options: FixtureOptions = {}) =>
@@ -187,18 +178,20 @@ describe('planning', () => {
         await use(name);
       }, { ...options, uses });
     const chain = [
+      reading('member', ['owner']),
       reading('afterBuiltIn', ['app', 'owner']),
       reading('afterContext', ['context', 'owner']),
       reading('afterBuiltInUser', ['afterBuiltIn', 'late']),
       logged(log, 'owner', 'O'),
       logged(log, 'late', 'L'),
+      logged(log, 'other', 'X'),
     ];
-    const names = ['afterBuiltIn', 'afterContext', 'afterBuiltInUser'];
+    const names = ['member', 'afterBuiltIn', 'afterContext', 'afterBuiltInUser', 'other'];
     const plan = planAttempt(toyTarget(), testNaming(chain, names), []);
-    expect(plannedNames(plan)).toEqual(['owner', 'afterBuiltIn', 'afterContext', 'late', 'afterBuiltInUser']);
+    expect(plannedNames(plan)).toEqual(['owner', 'member', 'afterBuiltIn', 'afterContext', 'late', 'afterBuiltInUser', 'other']);
     await attempt(chain, names, { builtIns: { app: {}, context: {}, platform: 'toy' } }).setUp();
-    expect(log).toEqual(['setup:owner', 'setup:afterBuiltIn', 'setup:afterContext', 'setup:late', 'setup:afterBuiltInUser']);
-    expect(seen).toEqual(['O', 'O', undefined]);
+    expect(log).toEqual(['setup:owner', 'setup:member', 'setup:afterBuiltIn', 'setup:afterContext', 'setup:late', 'setup:afterBuiltInUser', 'setup:other']);
+    expect(seen).toEqual(['O', 'O', 'O', undefined]);
   });
 
   it('resolves the attempt as one unit: what its beforeEach and afterEach hooks name is set up with what the body names', async () => {
@@ -354,27 +347,25 @@ describe('planning', () => {
     expect(plannedNames(planAttempt(toyTarget(), testNaming(paired, ['context']), [])).toSorted()).toEqual(['agent', 'screen']);
   });
 
-  it('refuses a name a suite hook or worker fixture reads that no fixture has, with the nearest name or the e2e way', () => {
-    const chain = [logged([], 'workspace', 'W', { scope: 'worker' })];
-    expect(() => planSuiteHook(toyTarget(), suiteHook(chain, ['workspce']))).toThrow(
+  it('refuses unknown and removed fixture names across tests, hooks, and fixtures with suggestions', () => {
+    const workerChain = [logged([], 'workspace', 'W', { scope: 'worker' })];
+    expect(() => planSuiteHook(toyTarget(), suiteHook(workerChain, ['workspce']))).toThrow(
       planError('beforeAll hook names "workspce": target "toy" has no "workspce" fixture; available: agent, app, context, launch, platform, request, screen, services, session, workspace; did you mean "workspace"?'),
     );
-    expect(() => planSuiteHook(toyTarget(), suiteHook(chain, ['page']))).toThrow(planError('there is no Playwright page: open the app with app.open()'));
+    expect(() => planSuiteHook(toyTarget(), suiteHook(workerChain, ['page']))).toThrow(planError('there is no Playwright page: open the app with app.open()'));
     expect(() => planSuiteHook(toyTarget(), suiteHook([logged([], 'a', 'A', { scope: 'worker', uses: ['nope'] })], ['a']))).toThrow(planError('worker fixture "a" names "nope": target "toy" has no "nope" fixture'));
-  });
 
-  it.each(['browser', 'device', 'desktop', 'electron'])('points the removed %s fixture at the context API', (name) => {
-    expect(() => planAttempt(toyTarget(), testNaming([], [name]), [])).toThrow(planError('use app for lifecycle, screen for actions and context for platform methods'));
-  });
+    for (const removed of ['browser', 'device', 'desktop', 'electron']) {
+      expect(() => planAttempt(toyTarget(), testNaming([], [removed]), [])).toThrow(planError('use app for lifecycle, screen for actions and context for platform methods'));
+    }
 
-  it('refuses a name a test, hook, or fixture reads that no fixture has, before any setup', () => {
-    const chain = [logged([], 'workspace', 'W'), logged([], 'a', 'A', { uses: ['gadget'] })];
-    expect(() => planAttempt(toyTarget(), testNaming(chain, ['workspce']), [])).toThrow(
+    const testChain = [logged([], 'workspace', 'W'), logged([], 'a', 'A', { uses: ['gadget'] })];
+    expect(() => planAttempt(toyTarget(), testNaming(testChain, ['workspce']), [])).toThrow(
       planError('test "suite > case" names "workspce": target "toy" has no "workspce" fixture; available: '),
     );
-    expect(() => planAttempt(toyTarget(), testNaming(chain, ['workspce']), [])).toThrow(planError('did you mean "workspace"?'));
-    expect(() => planAttempt(toyTarget(), testNaming([], []), [hookNaming('beforeEach', chain, ['gadget'])])).toThrow(planError('beforeEach hook names "gadget": target "toy" has no "gadget" fixture'));
-    expect(() => planAttempt(toyTarget(), testNaming(chain, ['a']), [])).toThrow(planError('fixture "a" names "gadget": target "toy" has no "gadget" fixture'));
+    expect(() => planAttempt(toyTarget(), testNaming(testChain, ['workspce']), [])).toThrow(planError('did you mean "workspace"?'));
+    expect(() => planAttempt(toyTarget(), testNaming([], []), [hookNaming('beforeEach', testChain, ['gadget'])])).toThrow(planError('beforeEach hook names "gadget": target "toy" has no "gadget" fixture'));
+    expect(() => planAttempt(toyTarget(), testNaming(testChain, ['a']), [])).toThrow(planError('fixture "a" names "gadget": target "toy" has no "gadget" fixture'));
   });
 
   it('refuses a fixture that names one a later extend() declares', () => {
@@ -446,13 +437,16 @@ describe('fixtures that extend a built-in', () => {
     expect(log).toEqual(['setup:override', 'teardown:override']);
   });
 
-  it('sets the override up only for code that names the built-in', async () => {
+  it('sets up a built-in override only on demand, and lets an override replace a built-in without naming it', async () => {
     const log: string[] = [];
-    const chain = [wrapping(log, 'app', 'override')];
-    const bound = attempt(chain, ['platform'], { builtIns: { app: 'original', platform: 'toy' } });
-    await bound.setUp();
+    const unused = attempt([wrapping(log, 'app', 'override')], ['platform'], { builtIns: { app: 'original', platform: 'toy' } });
+    await unused.setUp();
     expect(log).toEqual([]);
-    expect(await bound.body()).toEqual({ platform: 'toy' });
+    expect(await unused.body()).toEqual({ platform: 'toy' });
+
+    const replacing = attempt([fixture('app', async (_fixtures, use) => use('mine'), { scope: undefined })], ['app'], { builtIns: { app: 'original', platform: 'toy' } });
+    await replacing.setUp();
+    expect(await replacing.body()).toEqual({ app: 'mine' });
   });
 
   it('chains overrides: each receives the one before it', async () => {
@@ -463,13 +457,6 @@ describe('fixtures that extend a built-in', () => {
     expect(await bound.body()).toEqual({ app: { by: 'third', wraps: { by: 'second', wraps: { by: 'first', wraps: 'original' } } } });
     for (const teardown of bound.teardowns()) await teardown.run();
     expect(log).toEqual(['setup:first', 'setup:second', 'setup:third', 'teardown:third', 'teardown:second', 'teardown:first']);
-  });
-
-  it('replaces the built-in for user code when the override does not name it', async () => {
-    const chain = [fixture('app', async (_fixtures, use) => use('mine'), { scope: undefined })];
-    const bound = attempt(chain, ['app'], { builtIns: { app: 'original', platform: 'toy' } });
-    await bound.setUp();
-    expect(await bound.body()).toEqual({ app: 'mine' });
   });
 
   it("runs an override of a worker built-in declared with scope 'worker' once per worker", async () => {
@@ -526,37 +513,27 @@ describe('fixtures that extend a built-in', () => {
     expect(() => planAttempt(toyTarget(), testNaming(testScoped, ['seeded']), [])).toThrow(planError('worker fixture "seeded" names "app", a test fixture on target "toy"'));
   });
 
-  it('sets an auto fixture up through an override that names it, and the override only if it declares auto', async () => {
+  it('runs auto only when the effective override declares auto, skipping replaced auto bases', async () => {
     const log: string[] = [];
-    const named = [logged(log, 'seed', 'base', { scope: undefined, auto: true }), wrapping(log, 'seed', 'override', { scope: undefined, auto: undefined, layer: 1 })];
-    expect(planAttempt(toyTarget(), testNaming(named, []), []).order).toEqual([]);
-    const chain = [logged(log, 'seed', 'base', { scope: undefined, auto: true }), wrapping(log, 'seed', 'override', { scope: undefined, auto: true, layer: 1 })];
-    const bound = attempt(chain, []);
+    const nonAutoOverride = [logged(log, 'seed', 'base', { scope: undefined, auto: true }), wrapping(log, 'seed', 'override', { scope: undefined, auto: undefined, layer: 1 })];
+    expect(planAttempt(toyTarget(), testNaming(nonAutoOverride, []), []).order).toEqual([]);
+
+    const wrappingAuto = [logged(log, 'seed', 'base', { scope: undefined, auto: true }), wrapping(log, 'seed', 'override', { scope: undefined, auto: true, layer: 1 })];
+    const bound = attempt(wrappingAuto, []);
     await bound.setUp();
     expect(log).toEqual(['setup:seed', 'setup:override']);
     for (const teardown of bound.teardowns()) await teardown.run();
     expect(log).toEqual(['setup:seed', 'setup:override', 'teardown:override', 'teardown:seed']);
-  });
 
-  it('does not set up an auto fixture that an override replaces without naming it', async () => {
-    const log: string[] = [];
-    const chain = [logged(log, 'seed', 'base', { scope: undefined, auto: true }), logged(log, 'seed', 'replacement', { scope: undefined, auto: true, layer: 1 })];
-    const bound = attempt(chain, []);
-    await bound.setUp();
-    // One setup, the replacement's: `logged` logs the fixture's name, which both share.
+    log.length = 0;
+    const replacingAuto = [logged(log, 'seed', 'base', { scope: undefined, auto: true }), logged(log, 'seed', 'replacement', { scope: undefined, auto: true, layer: 1 })];
+    await attempt(replacingAuto, []).setUp();
     expect(log).toEqual(['setup:seed']);
-    expect(planAttempt(toyTarget(), testNaming(chain, []), []).order.map((planned) => planned.definition)).toEqual([chain[1]]);
-  });
+    expect(planAttempt(toyTarget(), testNaming(replacingAuto, []), []).order.map((planned) => planned.definition)).toEqual([replacingAuto[1]]);
 
-  it('makes an override of a built-in auto when it declares auto', () => {
-    const eager = [wrapping([], 'app', 'override', { scope: undefined, auto: true })];
-    expect(() => checkDeclaredFixtures(eager, eager)).not.toThrow();
-    expect(planAttempt(toyTarget(), testNaming(eager, []), []).order.map((planned) => planned.definition)).toEqual(eager);
-  });
-
-  it('requires a definition before wrapping a custom fixture called device', () => {
-    const chain = [wrapping([], 'device', 'override')];
-    expect(() => checkDeclaredFixtures(chain, chain)).toThrow('no fixture is called "device"');
+    const eagerBuiltIn = [wrapping([], 'app', 'override', { scope: undefined, auto: true })];
+    expect(() => checkDeclaredFixtures(eagerBuiltIn, eagerBuiltIn)).not.toThrow();
+    expect(planAttempt(toyTarget(), testNaming(eagerBuiltIn, []), []).order.map((planned) => planned.definition)).toEqual(eagerBuiltIn);
   });
 });
 

@@ -5,7 +5,7 @@
  * resolution to treat a factory called without options as its id.
  */
 
-import type { BuiltinReporter, Reporter } from '../run-types.ts';
+import type { BuiltinReporter, FinishedRun, Reporter, ReportFile } from '../run-types.ts';
 
 /** A registered symbol, not a module-private one, since the config may import another copy of `e2e`. */
 const BUILTIN_ID = Symbol.for('e2e.reporter.builtin');
@@ -46,6 +46,14 @@ interface BuiltinMark {
 export function builtin<R extends Reporter>(id: BuiltinReporter, reporter: R, asId = false, stream?: 'stdout' | 'stderr'): R {
   Object.defineProperty(reporter, BUILTIN_ID, { value: { id, asId, ...(stream === undefined ? {} : { stream }) } satisfies BuiltinMark });
   return reporter;
+}
+
+/** Renders one file only when the runner wrote report.json. */
+export function builtinFile(id: BuiltinReporter, makeFile: (run: FinishedRun) => ReportFile): Reporter {
+  return builtin(id, {
+    name: id,
+    reportFiles: (run) => (run.reportPath === undefined ? [] : [makeFile(run)]),
+  });
 }
 
 /** The mark a built-in factory left on `reporter`; undefined for any other reporter. */

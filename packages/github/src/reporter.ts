@@ -9,6 +9,16 @@ import { upsertArtifact, upsertComment } from './post.ts';
 const SUMMARY_LABEL = 'GitHub';
 const ARTIFACT_SUMMARY_LABEL = 'GitHub artifact';
 
+/** The message of anything thrown, for a summary row. */
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/** The summary row for a pull request artifact that was not published. */
+function notPublished(detail: string): { readonly label: string; readonly text: string } {
+  return { label: ARTIFACT_SUMMARY_LABEL, text: `not published: ${detail}` };
+}
+
 /** One document to publish to the pull request's Artifacts tab. */
 export interface GitHubArtifact {
   /** `'html'` publishes as `embedded_html`; `'markdown'` publishes as `generic`. */
@@ -214,7 +224,7 @@ async function writeSummary(context: ActionsContext, text: string, deps: ReportD
     await deps.appendFile(context.stepSummaryPath, `${text}\n`);
     return 'written';
   } catch (error) {
-    return { failed: error instanceof Error ? error.message : String(error) };
+    return { failed: messageOf(error) };
   }
 }
 
@@ -236,22 +246,13 @@ function resolveArtifactOption(option: GitHubOptions['artifact']): GitHubArtifac
 
 /** Counts Unicode code points, matching GitHub's server-side name length rule. */
 function codePointLength(value: string): number {
-  let count = 0;
-  for (const _ of value) count += 1;
-  return count;
+  return Array.from(value).length;
 }
 
 /** Cuts `value` to at most `maxCodePoints` Unicode code points. */
 function truncateCodePoints(value: string, maxCodePoints: number): string {
-  if (codePointLength(value) <= maxCodePoints) return value;
-  let result = '';
-  let count = 0;
-  for (const ch of value) {
-    if (count >= maxCodePoints) break;
-    result += ch;
-    count += 1;
-  }
-  return result;
+  // A negative end would make `slice` count from the back instead of keeping nothing.
+  return Array.from(value).slice(0, Math.max(0, maxCodePoints)).join('');
 }
 
 /** Cleans an arbitrary scope string (`key` or `job`) into characters GitHub's artifact names allow. */
@@ -333,27 +334,16 @@ async function publishArtifact(
     doc = config.report === 'markdown' ? { format: 'markdown', body: markdownPage } : await config.report(foldedRun, signal);
   } catch (error) {
     if (signal.aborted) throw error;
-    const detail = error instanceof Error ? error.message : String(error);
-    return { label: ARTIFACT_SUMMARY_LABEL, text: `not published: ${detail}` };
+    return notPublished(messageOf(error));
   }
-  if (doc === undefined) {
-    return { label: ARTIFACT_SUMMARY_LABEL, text: 'not published: no report was rendered' };
-  }
-  if (doc.format !== 'html' && doc.format !== 'markdown') {
-    return { label: ARTIFACT_SUMMARY_LABEL, text: `not published: unsupported artifact format "${String(doc.format)}"` };
-  }
-  if (doc.body.trim() === '') {
-    return { label: ARTIFACT_SUMMARY_LABEL, text: 'not published: artifact body is empty' };
-  }
-  if (doc.body.includes('\0')) {
-    return { label: ARTIFACT_SUMMARY_LABEL, text: 'not published: artifact body contains binary data' };
-  }
+  if (doc === undefined) return notPublished('no report was rendered');
+  if (doc.format !== 'html' && doc.format !== 'markdown') return notPublished(`unsupported artifact format "${String(doc.format)}"`);
+  if (doc.body.trim() === '') return notPublished('artifact body is empty');
+  if (doc.body.includes('\0')) return notPublished('artifact body contains binary data');
 
   const explicitName = config.name !== undefined ? config.name : doc.name;
   const resolved = resolveArtifactName(foldedRun, context, doc.format, key, explicitName);
-  if ('invalid' in resolved) {
-    return { label: ARTIFACT_SUMMARY_LABEL, text: `not published: ${resolved.invalid}` };
-  }
+  if ('invalid' in resolved) return notPublished(resolved.invalid);
 
   try {
     const url = await upsertArtifact({
@@ -372,8 +362,7 @@ async function publishArtifact(
     return { label: ARTIFACT_SUMMARY_LABEL, text: url };
   } catch (error) {
     if (signal.aborted) throw error;
-    const detail = error instanceof Error ? error.message : String(error);
-    return { label: ARTIFACT_SUMMARY_LABEL, text: `not published: ${detail}` };
+    return notPublished(messageOf(error));
   }
 }
 
@@ -444,19 +433,10 @@ export async function reportRun(
   // Run comment and PR artifact independently so a failure in one never blocks or hides the other.
   const [commentResult, artifactResult] = await Promise.allSettled([runComment(), runArtifact()]);
   if (signal.aborted) throw signal.reason ?? new Error('aborted');
-  const commentRow =
-    commentResult.status === 'fulfilled'
-      ? { label: SUMMARY_LABEL, text: commentResult.value }
-      : {
-          label: SUMMARY_LABEL,
-          text: `comment not posted: ${commentResult.reason instanceof Error ? commentResult.reason.message : String(commentResult.reason)}`,
-        };
-  const artifactRow =
-    artifactResult.status === 'fulfilled'
-      ? artifactResult.value
-      : {
-          label: ARTIFACT_SUMMARY_LABEL,
-          text: `not published: ${artifactResult.reason instanceof Error ? artifactResult.reason.message : String(artifactResult.reason)}`,
-        };
+  const commentRow = {
+    label: SUMMARY_LABEL,
+    text: commentResult.status === 'fulfilled' ? commentResult.value : `comment not posted: ${messageOf(commentResult.reason)}`,
+  };
+  const artifactRow = artifactResult.status === 'fulfilled' ? artifactResult.value : notPublished(messageOf(artifactResult.reason));
   return [commentRow, artifactRow, ...summaryErrorRows];
 }

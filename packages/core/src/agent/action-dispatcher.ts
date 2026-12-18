@@ -10,13 +10,14 @@
  * and queue as `runTool`.
  */
 
-import { isKeyModifier, KEY_MODIFIERS, type KeyModifier } from '../engine/contract.ts';
+import { isKeyModifier, KEY_MODIFIERS, SCROLL_STEP, type KeyModifier } from '../engine/contract.ts';
 import type { LocatorAction, LocatorActionKind, SemanticNode, ViewportPoint, ViewportSize } from '../engine/surface.ts';
-import { asEngineError, ConfigurationError, TestError } from '../internal/errors.ts';
+import { asEngineError, ConfigurationError, MAX_STALE_RELOCATIONS, TestError } from '../internal/errors.ts';
 import { requireKey } from '../internal/keys.ts';
+import { SCROLL_INTO_VIEW_LIMIT_MS, scrollIntoViewGaveUp, SWIPE } from '../internal/swipe.ts';
 import { sleep } from '../internal/time.ts';
 import { clampToViewport, requireFinitePoint, requireViewportSize, viewportShare } from '../internal/geometry.ts';
-import type { ActionEvent, ActionHook, BeforeActionHook, ClickOptions, JsonValue, Momentum, ScrollDirection, Secret } from '../types.ts';
+import type { ActionEvent, ActionHook, BeforeActionHook, ClickOptions, JsonValue, ScrollDirection, Secret } from '../types.ts';
 import { PROJECT_TOOL_EVENT_PREFIX, READ_ONLY_GRAMMAR, type GrammarActionName } from './action-names.ts';
 import { actionEvent, containerText, describeAction, describeTarget, withinKey, type PlacedPoint, type Placement, type RecordableAction } from './actions.ts';
 import { describePosition, hasTwinsWithoutTestId, matchedTierRank, relocateDescriptor } from '../cache/relocate.ts';
@@ -68,30 +69,11 @@ const CREDENTIAL_PROBE_BASE = 'http://navigate.invalid/';
 const SMALL_INPUT_NUMBER = 1000;
 
 /**
- * How many times a targeted action re-finds its node after the engine reports
- * it stale. One relocation covers a re-render between the observation and the
- * action; the second covers a render tick landing between the fresh look and
- * the action itself. A control that keeps vanishing faster than that is
- * reported to the model as gone.
- */
-const MAX_STALE_RELOCATIONS = 2;
-
-/**
- * How far one grammar scroll moves. The engine's default flick is half the
- * scrolled box; a deliberate scroll of three quarters keeps every row on
- * screen at least once while covering a long feed in fewer actions.
- */
-const SCROLL_MOMENTUM: Momentum = 'slow';
-
-/**
- * How many pages a scroll to a text may turn. Each page moves as a grammar
- * scroll does (`SCROLL_MOMENTUM`): three quarters of the list, so every row
- * is on screen in at least one look and none is skipped between pages, and a
- * drag that starts inside the list, not in the chrome under it, which a
- * longer flick on a full-screen list lands in and loses. A windowed table of
- * five thousand short rows is over four hundred pages on a browser; the cap
- * bounds a text that never shows, the step's own clock bounds the time, and a
- * screen that stops moving ends the paging before either.
+ * Maximum number of pages a text scroll can turn. Each page is one
+ * `scrollUntilVisible` step (`SCROLL_STEP`, 0.65 of the list), so a windowed
+ * table of 5,000 short rows takes roughly 500 pages in a browser. This cap
+ * stops searches for text that never appears, while the step timeout and
+ * stalled-screen detection end paging sooner.
  */
 const MAX_SCROLL_UNTIL_SCREENS = 800;
 const MAX_SCROLL_UNTIL_TEXT_CHARS = 200;
@@ -690,7 +672,7 @@ export class ActionDispatcher {
       throw new TestError('INVALID_ARGUMENT', `invalid scroll direction "${String(direction)}"`);
     }
     const viewport = async (): Promise<RecordableAction> => {
-      await this.session.swipe(direction, SCROLL_MOMENTUM, this.accounting.actionOperation());
+      await this.session.swipe({ kind: 'swipe', direction, ...SWIPE }, this.accounting.actionOperation());
       return { name: 'scroll', direction };
     };
     if (target === undefined) return this.runAction('scroll', viewport);
@@ -702,7 +684,7 @@ export class ActionDispatcher {
       return this.targeted(resolved, async (node, observation) => {
         await this.session.perform(
           node.ref,
-          { kind: 'swipe', direction, momentum: SCROLL_MOMENTUM },
+          { kind: 'swipe', direction, ...SWIPE },
           this.accounting.actionOperation(),
         );
         // How much of the screen the list covered decides, on replay, whether
@@ -749,24 +731,60 @@ export class ActionDispatcher {
       let paged: Pick<Extract<RecordableAction, { name: 'scrollUntil' }>, 'node' | 'spans'> = {};
       let previous: PageReading | undefined;
       let still = 0;
+      let stale = 0;
+      // After scrollIntoView gives up, such as on a moving row, fall back to
+      // checking and paging as on engines without scrollIntoView.
+      let intoViewGaveUp = false;
       let within = list;
-      for (let screens = 0; ; screens += 1) {
-        // Only the list being paged is read while it is on screen; once it is
-        // gone the whole screen is, as the paging itself falls back to the viewport.
-        // The list is re-found as paging re-finds it, `#` prefix, renumbered
-        // tree, and renamed scroll view included, so the two read one node.
-        const scope = within === undefined || observation.kind !== 'semantic' ? undefined : this.scrollTargetOrLost(within)?.node;
-        const found = observation.kind === 'semantic' ? nodeReading(observation, needle, scope) : undefined;
+      let screens = 0;
+      // Only the list being paged is read while it is on screen; once it is
+      // gone the whole screen is, as the paging itself falls back to the viewport.
+      // The list is re-found as paging re-finds it, `#` prefix, renumbered
+      // tree, and renamed scroll view included, so the two read one node.
+      const readFound = (seen: AgentObservation) => {
+        if (seen.kind !== 'semantic') return undefined;
+        const scope = within === undefined ? undefined : this.scrollTargetOrLost(within)?.node;
+        return nodeReading(seen, needle, scope);
+      };
+      for (;;) {
+        const found = readFound(observation);
         if (found !== undefined) {
           // An engine that can bring a node in does, whatever the box says: a
-          // windowed list renders a row a little before it is visible. One
-          // that cannot, a device lists what it draws, takes one more page
-          // for a row still past the edge.
-          if (this.verbs.has('scrollTo')) {
-            await this.session.perform(found.ref, { kind: 'scrollIntoView' }, this.accounting.actionOperation());
-            return { name: 'scrollUntil', text, direction, screens, ...paged };
+          // windowed list renders a row a little before it is visible. Without
+          // `scrollIntoView`, page once more if the row is still past the edge.
+          if (!this.verbs.has('scrollTo') || intoViewGaveUp) {
+            if (isInViewport(found.rect, observation.viewport)) return { name: 'scrollUntil', text, direction, screens, ...paged };
+          } else {
+            const operation = this.accounting.actionOperation();
+            try {
+              await this.session.perform(found.ref, { kind: 'scrollIntoView' }, { ...operation, timeoutMs: Math.min(operation.timeoutMs, SCROLL_INTO_VIEW_LIMIT_MS) });
+            } catch (cause) {
+              // A cancelled or expired step ends here, whatever the scroll reports.
+              this.accounting.checkpoint(cause);
+              // Re-read the screen when a windowed list remounted the row, or
+              // when scrollIntoView timed out or rejected a moving row, since
+              // the row may have left the screen since the last read.
+              const engineError = asEngineError(cause);
+              if (engineError?.code === 'NODE_STALE' && engineError.retryable && stale < MAX_STALE_RELOCATIONS) {
+                stale += 1;
+                observation = await this.feed.look('raw');
+                continue;
+              }
+              if (!scrollIntoViewGaveUp(cause)) throw cause;
+              intoViewGaveUp = true;
+              observation = await this.feed.look('raw');
+              // The step may have ended or been cancelled during the look.
+              this.accounting.checkpoint();
+              continue;
+            }
+            if (isInViewport(found.rect, observation.viewport)) return { name: 'scrollUntil', text, direction, screens, ...paged };
+            // Browsers scroll an off-edge row into view, but a device leaves a
+            // row alone when it can't find a scroll container for it. Re-read
+            // the row and page once more if it's still past the edge.
+            observation = await this.feed.look('raw');
+            const again = readFound(observation);
+            if (again !== undefined && isInViewport(again.rect, observation.viewport)) return { name: 'scrollUntil', text, direction, screens, ...paged };
           }
-          if (isInViewport(found.rect, observation.viewport)) return { name: 'scrollUntil', text, direction, screens, ...paged };
         }
         if (screens >= MAX_SCROLL_UNTIL_SCREENS) throw notFound(`within ${String(MAX_SCROLL_UNTIL_SCREENS)} screens ${direction}`);
         const reading = observation.kind === 'semantic' ? readPage(observation) : undefined;
@@ -787,6 +805,7 @@ export class ActionDispatcher {
         // reaches the end does so after that, and those polls would call the
         // list ended. It is re-read for the held-still beat.
         observation = await this.readScrolledPage(previous);
+        screens += 1;
       }
     });
   }
@@ -827,11 +846,11 @@ export class ActionDispatcher {
   ): Promise<{ paged: Pick<Extract<RecordableAction, { name: 'scrollUntil' }>, 'node' | 'spans'>; within: ExecutorTarget | undefined }> {
     const resolved = list === undefined ? undefined : this.scrollTargetOrLost(list);
     if (resolved === undefined) {
-      await this.session.swipe(direction, SCROLL_MOMENTUM, this.accounting.actionOperation());
+      await this.session.swipe({ kind: 'swipe', direction, ...SCROLL_STEP }, this.accounting.actionOperation());
       return { paged: {}, within: undefined };
     }
     const { node, observation } = resolved;
-    await this.session.perform(node.ref, { kind: 'swipe', direction, momentum: SCROLL_MOMENTUM }, this.accounting.actionOperation());
+    await this.session.perform(node.ref, { kind: 'swipe', direction, ...SCROLL_STEP }, this.accounting.actionOperation());
     return { paged: { node, ...(node.rect === undefined ? {} : { spans: viewportShare(node.rect, observation.viewport) }) }, within: list };
   }
 
@@ -1070,8 +1089,11 @@ export class ActionDispatcher {
    */
   private armAfter(action: RecordableAction | { readonly name: 'tool' }): void {
     if (action.name === 'scrollUntil' && !this.verbs.has('scrollTo')) return;
-    const changeWaitMs = changeWaitAfter(action, { replaying: this.options.trace()?.replaying === true });
-    if (changeWaitMs !== undefined) this.feed.armChange(changeWaitMs);
+    const replaying = this.options.trace()?.replaying === true;
+    const changeWaitMs = changeWaitAfter(action, { replaying });
+    if (changeWaitMs !== undefined) {
+      this.feed.armChange(changeWaitMs, replaying && action.name === 'switchTab' ? action.tab + 1 : undefined);
+    }
   }
 
   /**

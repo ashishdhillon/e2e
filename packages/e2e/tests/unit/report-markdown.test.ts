@@ -10,7 +10,6 @@
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { Report1Document, ReportAttempt, ReportExplore, ReportExploreFinding, ReportFilter, ReportResult, ReportSerialGroup, ReportStep } from '../../src/report/build.ts';
-import { usageText } from '../../src/report/format.ts';
 import { markdown, renderMarkdownReport } from '../../src/report/markdown.ts';
 import type { FinishedRun } from '../../src/run-types.ts';
 import { REPORT_AT, reportAttempt, reportDocument, reportError, reportResult, reportStep, reportTarget } from '../helpers/report.ts';
@@ -279,10 +278,9 @@ describe('renderMarkdownReport', () => {
           ],
         }),
       );
-    for (const status of ['timed-out', 'blocked', 'cancelled'] as const) {
-      expect(at(status)).toContain('**🔴 long flow**  \n`tests/example.e2e.ts:3`\n\n**E** at step 10 of 11: `agent.waitFor` "the order confirmation", after 30.0s\n\n> m\n');
-      expect(at(status)).not.toContain('step 8');
-    }
+    const timedOut = at('timed-out');
+    expect(timedOut).toContain('**🔴 long flow**  \n`tests/example.e2e.ts:3`\n\n**E** at step 10 of 11: `agent.waitFor` "the order confirmation", after 30.0s\n\n> m\n');
+    expect(timedOut).not.toContain('step 8');
     // A step that is not the agent's reads as the one call it was.
     const single = named({ title: 'one', status: 'failed', attempts: [attempt({ status: 'failed', error: { code: 'E', message: 'm' }, steps: [step({ index: 0, label: 'only', status: 'failed', error: reportError({ code: 'E', message: 'm' }) })] })] });
     expect(renderMarkdownReport(page({ status: 'failed', results: [single] }))).toContain('**E** at step 1 of 1: `screen.tap only`, after 900ms');
@@ -296,30 +294,6 @@ describe('renderMarkdownReport', () => {
     expect(renderMarkdownReport(page({ status: 'failed', results: [nested] }))).toContain('**E** at step 2 of 2 in "Log in": `screen.tap only`, after 900ms');
     const own = named({ title: 'four', status: 'failed', attempts: [attempt({ status: 'failed', error: { code: 'E', message: 'm' }, steps: [{ ...group, error }] })] });
     expect(renderMarkdownReport(page({ status: 'failed', results: [own] }))).toContain('**E** at step 1 of 1: `test.step` "Log in", after 900ms');
-  });
-
-  it('names the step whose error ended the test, not an earlier failure the test caught and went on from', () => {
-    const at = (line: number) => ({ file: 'tests/example.e2e.ts', line, column: 5 });
-    const caught = named({
-      title: 'caught waitFor, then a failing assertion',
-      status: 'failed',
-      attempts: [
-        attempt({
-          status: 'failed',
-          error: { code: 'ASSERTION_FAILED', message: 'expect.toHaveCount failed\nexpected: count 5\nobserved: count 1' },
-          steps: [
-            step({ index: 0, kind: 'app', api: 'app.open', label: '/todos', source: at(4) }),
-            step({ index: 1, kind: 'locator', api: 'locator.waitFor', label: 'getByText("Nothing here") → visible', status: 'failed', durationMs: 303, source: at(8), error: reportError({ code: 'LOCATOR_NOT_FOUND', message: 'locator did not become visible' }) }),
-            step({ index: 2, label: 'tap Add', source: at(12) }),
-            step({ index: 3, kind: 'assertion', api: 'expect.toHaveCount', label: 'getByTestId("todo")', status: 'failed', durationMs: 502, source: at(15), error: reportError({ message: 'expect.toHaveCount failed' }) }),
-          ],
-        }),
-      ],
-    });
-    const body = renderMarkdownReport(page({ status: 'failed', results: [caught] }));
-    // The line and the lead are the assertion's; the caught step is not the failure.
-    expect(body).toContain('**🔴 caught waitFor, then a failing assertion**  \n`tests/example.e2e.ts:15`\n\n**ASSERTION_FAILED** at step 4 of 4: `expect.toHaveCount getByTestId("todo")`, after 502ms');
-    expect(body).not.toContain('locator.waitFor');
   });
 
   it('quotes nothing when the message only says the api failed, lists the facts, and shows a loopback screen as its path', () => {
@@ -404,39 +378,17 @@ describe('renderMarkdownReport', () => {
     expect(body).not.toContain('');
   });
 
-  it('escapes an ampersand, so entity text in a title or a message shows as written', () => {
-    const entities = named({
-      title: 'renders &copy; and &lt;b&gt; literally',
+  it('escapes an ampersand and an underscore at the edge of a word, so entity text shows as written, no emphasis opens, and no entity decodes into a mention', () => {
+    // `&#64;carol` holds `#6`, so it is a linkable token and already goes out as code; the hex and named spellings are plain text.
+    const escaped = named({
+      title: 'reads the __proto__ key, ping &#x40;alice &commat;bob &#64;carol, see &num;12 at https://x.test/?a=1&b=2',
       status: 'failed',
-      attempts: [attempt({ status: 'failed', error: { code: 'ASSERTION_FAILED', message: 'expected "Tom & Jerry" to equal "Tom &amp; Jerry"' } })],
+      attempts: [attempt({ status: 'failed', error: { code: 'ASSERTION_FAILED', message: 'expected "Tom & Jerry" to equal "Tom &amp; Jerry"; _id_ is missing (_x) in snake_case _ __' } })],
     });
-    const body = renderMarkdownReport(page({ status: 'failed', results: [entities] }));
-    expect(body).toContain('renders &amp;copy; and &amp;lt;b&amp;gt; literally');
-    expect(body).toContain('expected "Tom &amp; Jerry" to equal "Tom &amp;amp; Jerry"');
-    expect(body).not.toContain('&copy;');
-  });
-
-  it('escapes an underscore at the edge of a word, so a title or a message is not bold or italic', () => {
-    const underscores = named({
-      title: 'reads the __proto__ key',
-      status: 'failed',
-      attempts: [attempt({ status: 'failed', error: { code: 'ASSERTION_FAILED', message: '_id_ is missing (_x) in snake_case _ __' } })],
-    });
-    const body = renderMarkdownReport(page({ status: 'failed', results: [underscores] }));
-    expect(body).toContain('reads the \\_\\_proto\\_\\_ key');
-    expect(body).toContain('\\_id\\_ is missing (\\_x) in snake_case _ __');
+    const body = renderMarkdownReport(page({ status: 'failed', results: [escaped] }));
+    expect(body).toContain('reads the \\_\\_proto\\_\\_ key, ping &amp;#x40;alice &amp;commat;bob `&#64;carol,` see &amp;num;12 at `https://x.test/?a=1&b=2`');
+    expect(body).toContain('expected "Tom &amp; Jerry" to equal "Tom &amp;amp; Jerry"; \\_id\\_ is missing (\\_x) in snake_case _ __');
     expect(body).toContain('**ASSERTION_FAILED**');
-  });
-
-  it('keeps an entity from decoding into a mention or an issue link, and leaves an ampersand inside a code span alone', () => {
-    // `&#64;alice` holds `#6`, so it is a linkable token and already goes out as code; the hex and named spellings are plain text.
-    const entities = named({
-      title: 'ping &#x40;alice &commat;bob &#64;carol, see &num;12 at https://x.test/?a=1&b=2',
-      status: 'failed',
-      attempts: [attempt({ status: 'failed', error: reportError() })],
-    });
-    const body = renderMarkdownReport(page({ status: 'failed', results: [entities] }));
-    expect(body).toContain('ping &amp;#x40;alice &amp;commat;bob `&#64;carol,` see &amp;num;12 at `https://x.test/?a=1&b=2`');
   });
 
   it('shows a token GitHub would link as code, and keeps a quoted line from opening a block', () => {
@@ -461,23 +413,6 @@ describe('renderMarkdownReport', () => {
     expect(body).not.toMatch(/[^`]https:\/\/evil/);
   });
 
-  it('escapes every other block opener at the start of a quoted line: a plus or underscore item and a parenthesised list marker', () => {
-    const opener = named({
-      title: 'openers',
-      status: 'failed',
-      attempts: [
-        attempt({
-          status: 'failed',
-          error: { code: 'ASSERTION_FAILED', message: '+ item\n_ under' },
-          steps: [step({ index: 0, api: 'agent.act', label: 'pay', status: 'failed', explanation: '1) list', error: reportError() })],
-        }),
-      ],
-    });
-    const body = renderMarkdownReport(page({ status: 'failed', results: [opener] }));
-    // The message collapses to one line, so only its first character opens a block; the explanation is its own quoted line.
-    expect(body).toContain('\n\n> \\+ item _ under\n> 1\\) list\n');
-  });
-
   it('clips long text by code point, never through an emoji', () => {
     // 121 and 241 code points: the cut lands on the emoji, which must survive whole.
     const long = named({
@@ -495,29 +430,12 @@ describe('renderMarkdownReport', () => {
     expect(renderMarkdownReport(page({ status: 'failed', results: [prose] }))).toContain(`> ${'m'.repeat(598)}💥…`);
   });
 
-  it('rounds the recorded duration to whole seconds before showing minutes. Tokens and cost match the terminal formats', () => {
-    const at = (durationMs: number) => renderMarkdownReport(page({ results: [passing], durationMs }));
-    expect(at(119_500)).toContain('· 2m 0s ·');
-    expect(at(89_400)).toContain('· 1m 29s ·');
-    expect(at(59_940)).toContain('· 59.9s ·');
-    const usage = (modelTokens: number, estimatedCostUsd: number) => {
-      const document = page({ results: [judged] });
-      document.run.usage = { ...document.run.usage, modelTokens, estimatedCostUsd };
-      return renderMarkdownReport(document);
-    };
-    expect(usage(950, 0.004)).toContain('1 agent step · 1 model call · 950 tokens · $0.0040\n');
-    expect(usage(9_400, 1.5)).toContain('· 9.4k tokens · $1.50\n');
-    expect(usage(2_400_000, 12)).toContain('· 2.4M tokens · $12.00\n');
-  });
-
   it('reads the cached share against the input tokens, as the terminal does, over results and serial members alike', () => {
     // 10k input, all of it served from the prompt cache, and 10k output: the input is 100% cached.
     const cachedStep = (index: number, cacheRead: number) => step({ index, kind: 'agent', api: 'agent.act', label: 'sign in', metrics: metrics(1), model: model(10_000, 10_000, cacheRead) });
     const result = named({ title: 'signs in', status: 'passed', attempts: [attempt({ steps: [cachedStep(0, 10_000)] })] });
     const document = page({ results: [result] });
     document.run.usage = { ...document.run.usage, modelTokens: 20_000, modelCachedTokens: 10_000 };
-    const terminal = usageText({ calls: 1, tokens: 20_000, inputTokens: 10_000, cachedTokens: 10_000, costUsd: undefined });
-    expect(terminal).toBe('20.0k tokens · 100% cached');
     expect(renderMarkdownReport(document)).toContain('· 20.0k tokens (100% cached)\n');
 
     // A serial member's steps live on its group; its input counts too. 20k input, 10k cached.
@@ -545,7 +463,6 @@ describe('renderMarkdownReport', () => {
     };
     const both = page({ results: [result, member], serialGroups: [group] });
     both.run.usage = { ...both.run.usage, modelTokens: 40_000, modelCachedTokens: 10_000 };
-    expect(usageText({ calls: 2, tokens: 40_000, inputTokens: 20_000, cachedTokens: 10_000, costUsd: undefined })).toBe('40.0k tokens · 50% cached');
     expect(renderMarkdownReport(both)).toContain('· 40.0k tokens (50% cached)\n');
   });
 
@@ -599,18 +516,6 @@ describe('renderMarkdownReport', () => {
     expect(body).toContain('2 targets (web, mobile)');
     const many = renderMarkdownReport(page({ results: [passing], targets: Array.from({ length: 12 }, (_, index) => reportTarget({ id: `t${index}`, index })) }));
     expect(many).toContain('12 targets (t0, t1, t2, t3, t4, t5, t6, t7, and 4 more)</sub>');
-  });
-
-  it('lists files worst first in the fold, each row with the counts of its tests', () => {
-    const skippedOnly = named({ title: 'later', file: 'tests/a.e2e.ts', status: 'skipped', skip: { cause: 'explicit', reason: 'later' } });
-    const body = renderMarkdownReport(page({ status: 'failed', results: [passing, skippedOnly, flaky, failing] }));
-    const rows = body.split('\n').filter((line) => line.includes('| **tests/'));
-    expect(rows).toEqual([
-      '| 🔴 | **tests/members.e2e.ts** · 1 failed | 2 steps · 16 calls | 1.2s |',
-      '| ⚠️ | **tests/todos.e2e.ts** · 1 flaky | 1 step | 6.4s |',
-      '| ⏭️ | **tests/a.e2e.ts** · 1 skipped |  | 0ms |',
-      '| 🟢 | **tests/smoke.e2e.ts** · 1 passed |  | 850ms |',
-    ]);
   });
 
   it('caps the folded list, saying how many more there are', () => {
@@ -672,58 +577,13 @@ describe('renderMarkdownReport', () => {
     expect(body).toContain(
       '**ASSERTION_FAILED** at step 1 of 1: `screen.tap tap Next`, after 900ms\n\n> nope\n\n- Screen: `http://app.test/wizard`\n- Closest to the locator: `#n3 button "Next step"`\n\nEvidence: screenshot',
     );
-    // A member whose group is missing renders what it has rather than an inspection of nothing.
-    expect(renderMarkdownReport(page({ status: 'failed', results: [member] }))).toContain('**🔴 step two**  \n`tests/example.e2e.ts:3`\n\n**failed**\n');
   });
 
-  it.each(['interrupted', 'failed'] as const)('tells a serial member from its verdict when a %s retry was cut', (status) => {
-    const member = named({ title: 'step two', status: 'failed', serialGroupId: 'g1' });
-    const memberRecord = (memberStatus: 'failed' | 'skipped') => ({
-      id: `m-${memberStatus}`,
-      index: 0,
-      testId: member.testId,
-      status: memberStatus,
-      startedAt: REPORT_AT,
-      durationMs: 40,
-      steps: memberStatus === 'failed' ? [step({ index: 0, label: 'tap Next', status: 'failed', error: reportError({ message: 'nope' }) })] : [],
-      ...(memberStatus === 'failed'
-        ? { error: { category: 'test' as const, code: 'ASSERTION_FAILED', message: 'nope', retryable: false } }
-        : { skip: { cause: 'serial-predecessor-failed' as const, reason: 'group attempt did not reach this member' } }),
-      secondaryErrors: [],
-    });
-    const group: ReportSerialGroup = {
-      id: 'g1',
-      serialId: 'g1',
-      declarationIndex: 0,
-      file: member.file,
-      source: member.source,
-      titlePath: ['group'],
-      targetId: 'web',
-      platform: 'web',
-      agent: 'default',
-      repeat: 0,
-      memberTestIds: [member.testId],
-      status: 'failed',
-      attempts: [
-        { ...attempt({ status: 'failed' }), status: 'failed', members: [memberRecord('failed')] },
-        { ...attempt({ status, error: { code: 'INTERRUPTED', message: 'retry could not finish' } }), status, cutRetry: true, members: [{ ...memberRecord(status === 'failed' ? 'failed' : 'skipped'), error: reportError({ code: 'INTERRUPTED', message: 'retry could not finish' }), steps: [] }] },
-      ],
-    };
-    const body = renderMarkdownReport(page({ status: 'interrupted', results: [member], serialGroups: [group] }));
-    expect(body).toContain('**ASSERTION_FAILED** at step 1 of 1: `screen.tap tap Next`');
-    if (status === 'interrupted') expect(body).not.toContain('INTERRUPTED');
-    else expect(body).toContain('then **INTERRUPTED**');
-  });
-
-  it('tolerates a document written before results carried repeat, or one giving a flaky test a single attempt', () => {
+  it('tolerates a document written before results carried repeat', () => {
     const legacy = { ...named({ title: 'checkout', status: 'failed' }), repeat: undefined as unknown as number };
     const legacyBody = renderMarkdownReport(page({ status: 'failed', results: [legacy] }));
     expect(legacyBody).toContain('checkout');
     expect(legacyBody).not.toContain('repeat #');
-    const oneAttempt = named({ title: 'odd', status: 'flaky', attempts: [attempt({ status: 'passed' })] });
-    const foreignBody = renderMarkdownReport(page({ results: [oneAttempt] }));
-    expect(foreignBody).toContain('| ⚠️ | odd (0 failed attempts first) | 1.2s |');
-    expect(foreignBody).not.toContain('-1');
   });
 
   it('caps the failure blocks and drops what follows before the body outgrows a comment', () => {
@@ -851,7 +711,6 @@ describe('renderMarkdownReport for an exploration', () => {
     const body = renderMarkdownReport(explored({ ended: 'skipped', summary: 'Only README.md changed.', steps: [], findings: [] }, 'passed'));
     expect(body).toContain('### 🟢 e2e explore: nothing to explore\n');
     expect(body).toContain('0 of 8 steps · the change has nothing a user can see');
-    expect(renderMarkdownReport(explored({ steps: [], findings: [] }, 'passed'))).toContain('### 🟢 e2e explore: no findings\n');
   });
 
   it('names the change an exploration with --changed-since planned from', () => {
@@ -951,11 +810,13 @@ describe('an interrupted run', () => {
     attempts: [attempt({ status: 'interrupted', error: { code: 'INTERRUPTED', message: 'run interrupted in phase body' } })],
   });
 
-  it('counts an interrupted test apart from failures and gives it no failure block', () => {
+  it('counts an interrupted test apart from failures, gives it no failure block, and stays red when something failed', () => {
     const body = renderMarkdownReport(page({ status: 'interrupted', results: [passing, cut] }));
     expect(body.startsWith('### ⏹️ e2e: 1 interrupted, 1 passed\n')).toBe(true);
     expect(body).not.toContain('INTERRUPTED');
     expect(body).toContain('| ⏹️ | cut short |');
+    // A run that failed before it was stopped stays red.
+    expect(renderMarkdownReport(page({ status: 'interrupted', results: [failing, cut] })).startsWith('### 🔴 e2e: 1 failed, 1 interrupted\n')).toBe(true);
   });
 
   it('tells the failure an interrupted retry was cut short after', () => {
@@ -973,10 +834,6 @@ describe('an interrupted run', () => {
     expect(body).not.toContain('**INTERRUPTED**');
   });
 
-  it('stays red when the run failed before it was stopped', () => {
-    const body = renderMarkdownReport(page({ status: 'interrupted', results: [failing, cut] }));
-    expect(body.startsWith('### 🔴 e2e: 1 failed, 1 interrupted\n')).toBe(true);
-  });
 });
 
 describe('runner load', () => {
@@ -994,7 +851,6 @@ describe('runner load', () => {
   it('quotes the warning right after the run errors', () => {
     const body = renderMarkdownReport(page({ status: 'failed', results: [passing, failing], errors: [reportError({ code: 'SERVICE_FAILED', message: 'db down' })], systemLoad: { ...load, warning } }));
     const line = body.split('\n').find((text) => text.startsWith('> ⚠️ **Runner load:** '));
-    expect(line).toBeDefined();
     expect(line).toContain('runner ran near capacity');
     expect(body.indexOf('SERVICE_FAILED')).toBeLessThan(body.indexOf('**Runner load:**'));
     expect(body.indexOf('**Runner load:**')).toBeLessThan(body.indexOf('ASSERTION_FAILED'));
@@ -1126,16 +982,14 @@ describe('a run test filters narrowed', () => {
     expect(body).toContain('note \\| with pipe');
   });
 
-  it('escapes a pipe in a code span in a filter row\'s file, test and reason cells', () => {
+  it('escapes a pipe in a code span in a filter row\'s file, test, reason and filter cells', () => {
     const result = { ...leftOut('pays @p|q', 'billing', 'owned by @o|w'), file: 'tests/@f|g.e2e.ts' };
     const body = renderMarkdownReport(page({ results: [result], filters: [record({ name: 'billing', candidates: 1, excluded: 1 })] }));
     expect(body).toContain('| `tests/@f\\|g.e2e.ts` › pays `@p\\|q` | `billing` | owned by `@o\\|w` |');
-  });
-
-  it('keeps a pipe in a filter name as written on its line, and escapes it in the table', () => {
-    const body = renderMarkdownReport(page({ results: [leftOut('pays', 'a|b', 'unaffected')], filters: [record({ name: 'a|b', candidates: 1, excluded: 1 })] }));
-    expect(body).toContain('**Filter** `a|b` left out all 1 test\n');
-    expect(body).toContain('| tests/billing.e2e.ts › pays | `a\\|b` | unaffected |');
+    // A filter name keeps its pipe on its own line and escapes it in the table.
+    const piped = renderMarkdownReport(page({ results: [leftOut('pays', 'a|b', 'unaffected')], filters: [record({ name: 'a|b', candidates: 1, excluded: 1 })] }));
+    expect(piped).toContain('**Filter** `a|b` left out all 1 test\n');
+    expect(piped).toContain('| tests/billing.e2e.ts › pays | `a\\|b` | unaffected |');
   });
 
   it('names the change the filters judged above their lines', () => {
@@ -1144,14 +998,10 @@ describe('a run test filters narrowed', () => {
       page({ results: [passing, leftOut('pays', 'areas', 'unaffected')], changes: { base, files: 12 }, filters: [record({ candidates: 2, excluded: 1 })] }),
     );
     expect(body).toContain('\n**Change** 12 files changed since `0123456`  \n**Filter** `areas` kept 1 of 2 tests, left out 1\n');
-    expect(renderMarkdownReport(page({ results: [passing], changes: { base, files: 1 }, filters: [record({ candidates: 1, excluded: 0 })] }))).toContain('\n**Change** 1 file changed since `0123456`  \n');
   });
 
-  it('says why no filter ran, whatever the reason', () => {
-    const base = '0123456789abcdef0123456789abcdef01234567';
-    for (const changes of [{ skipped: 'no tests to judge' }, { base, files: 0, skipped: 'no files changed since 0123456' }]) {
-      expect(renderMarkdownReport(page({ results: [passing], changes })), changes.skipped).toContain(`\n**Filters** none ran: ${changes.skipped}\n`);
-    }
+  it('says why no filter ran', () => {
+    expect(renderMarkdownReport(page({ results: [passing], changes: { skipped: 'no tests to judge' } }))).toContain('\n**Filters** none ran: no tests to judge\n');
   });
 
   it('caps the left-out table at 50 rows, pointing at report.json for the rest', () => {

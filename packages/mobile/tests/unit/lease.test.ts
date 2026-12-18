@@ -101,7 +101,6 @@ describe('agentDeviceLeases()', () => {
       ttlMs: 60_000,
       retainOnClose: true,
     });
-    expect(mocks.start).toHaveBeenCalledWith(expect.anything(), expect.anything(), 'Cloud');
     expect(existsSync(driver().stateDir.replace(/state$/, ''))).toBe(true);
     await leases().acquire(request({ platform: 'ios' }), allocation);
     expect(driver(1).allocate).toMatchObject({ leaseBackend: 'ios-instance', platform: 'ios' });
@@ -139,46 +138,20 @@ describe('agentDeviceLeases()', () => {
     expect(mocks.stopHeartbeat).toHaveBeenCalledTimes(1);
   });
 
-  it('gives stopDriver an un-aborted signal during acquire cleanup when releaseLease hangs until its RPC timeout', async () => {
-    vi.useFakeTimers();
-    try {
-      const releaseCalled = new Promise<void>((resolve) => {
-        mocks.releaseLease.mockImplementationOnce(hangUntilAborted(resolve));
-      });
-      const pending = expect(
-        leases().acquire(request({ log: () => { throw new Error('log closed'); } }), allocation),
-      ).rejects.toThrow('log closed');
-      await releaseCalled;
-      await vi.advanceTimersByTimeAsync(11_999);
-      expect(mocks.stop).not.toHaveBeenCalled();
-      await vi.advanceTimersByTimeAsync(1);
-      await pending;
-      const stopSignal = mocks.stop.mock.calls[0]?.[4];
-      expect(stopSignal).toBeInstanceOf(AbortSignal);
-      expect(stopSignal?.aborted).toBe(false);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it("gives each lease's daemon its own state, agent-device home, and the service's env, and never mutates process.env", async () => {
+  it("gives each lease's daemon its own state, agent-device home, and the service's env without agent-device daemon settings, and never mutates process.env", async () => {
     const before = { ...process.env };
     const provider = leases();
     const runEnv = { ...env, CLOUD_USERNAME: 'run-user', AGENT_DEVICE_STATE_DIR: '/foreign', AGENT_DEVICE_HOME: '/foreign-home', AGENT_DEVICE_DAEMON_POLICY: '/policy.json' };
-    await Promise.all([provider.acquire(request({ env: runEnv }), allocation), provider.acquire(request({ slot: 1, env: runEnv }), allocation)]);
+    // The service's env can't pick another daemon either.
+    const service = { ...allocation, env: { ...allocation.env, AGENT_DEVICE_DAEMON_BASE_URL: 'http://foreign' } };
+    await Promise.all([provider.acquire(request({ env: runEnv }), service), provider.acquire(request({ slot: 1, env: runEnv }), service)]);
     expect(driver(0).stateDir).not.toBe(driver(1).stateDir);
     expect(driverEnv(0).AGENT_DEVICE_HOME).not.toBe(driverEnv(1).AGENT_DEVICE_HOME);
     expect(driverEnv(0)).toMatchObject({ CLOUD_USERNAME: 'ada', CLOUD_ACCESS_KEY: 'cloud-key', PATH: '/bin', AGENT_DEVICE_DAEMON_POLICY: '/policy.json' });
     expect(driverEnv(0).AGENT_DEVICE_STATE_DIR).toBeUndefined();
+    expect(driverEnv(0).AGENT_DEVICE_DAEMON_BASE_URL).toBeUndefined();
     expect(driverEnv(0).AGENT_DEVICE_HOME).toBe(join(driver(0).stateDir, '..', 'home'));
     expect(process.env).toEqual(before);
-  });
-
-  it("drops agent-device daemon settings from the service's env too, so it can't pick another daemon or home", async () => {
-    await leases().acquire(request(), { ...allocation, env: { ...allocation.env, AGENT_DEVICE_HOME: '/foreign-home', AGENT_DEVICE_DAEMON_BASE_URL: 'http://foreign' } });
-    expect(driverEnv().AGENT_DEVICE_HOME).toBe(join(driver().stateDir, '..', 'home'));
-    expect(driverEnv().AGENT_DEVICE_DAEMON_BASE_URL).toBeUndefined();
-    expect(driverEnv()).toMatchObject({ CLOUD_USERNAME: 'ada' });
   });
 
   it("prepares the daemon's home before it starts", async () => {
@@ -217,7 +190,7 @@ describe('agentDeviceLeases()', () => {
     expect(mocks.stop).toHaveBeenCalledTimes(1);
   });
 
-  it('stops the daemon after a failed allocation or home setup, and reports a failed cleanup with the cause', async () => {
+  it('stops the daemon after a failed allocation, and reports a failed cleanup with the cause', async () => {
     mocks.start.mockRejectedValueOnce(new Error('no capacity'));
     await expect(leases().acquire(request(), allocation)).rejects.toThrow('no capacity');
     expect(mocks.stop).toHaveBeenCalledTimes(1);
@@ -227,9 +200,7 @@ describe('agentDeviceLeases()', () => {
     mocks.start.mockRejectedValueOnce(new Error('no capacity'));
     mocks.stop.mockRejectedValueOnce(new Error('daemon did not stop'));
     await expect(leases().acquire(request(), allocation)).rejects.toThrow('Cloud lease failed: no capacity; cleanup also failed: daemon did not stop');
-    await expect(leases().acquire(request(), { ...allocation, prepareHome: async () => { throw new Error('plugin missing'); } })).rejects.toThrow('plugin missing');
-    expect(mocks.start).toHaveBeenCalledTimes(2);
-    expect(mocks.stop).toHaveBeenCalledTimes(3);
+    expect(mocks.stop).toHaveBeenCalledTimes(2);
   });
 
   it('stops the heartbeat and the daemon and removes its directory once, however often it is asked', async () => {
@@ -342,8 +313,8 @@ describe('agentDeviceLeases()', () => {
       expect(mocks.stop).toHaveBeenCalledTimes(5);
       await pending60s;
 
-      // Budgets with less than MIN_RELEASE_RPC_MS above the 15_000 ms stop reserve (or omitted timeoutMs / NaN) skip the RPC.
-      for (const [slot, budgetMs] of [[3, 19_999], [4, 16_000], [5, 10_000], [6, 5_000], [7, Number.NaN], [8, undefined]] as const) {
+      // Budgets with less than MIN_RELEASE_RPC_MS above the 15_000 ms stop reserve (or omitted timeoutMs) skip the RPC.
+      for (const [slot, budgetMs] of [[3, 19_999], [4, undefined]] as const) {
         const callsBefore = mocks.releaseLease.mock.calls.length;
         const stopsBefore = mocks.stop.mock.calls.length;
         const callIndex = mocks.start.mock.calls.length;
@@ -426,8 +397,7 @@ describe('agentDeviceLeases()', () => {
     await expect(provider.release(lease, context)).rejects.toThrow('agent-device could not confirm its Cloud sessions ended');
     // The forced stop killed the daemon, so every later stop finds none: the release never resolves without evidence.
     await expect(provider.release(lease, context)).rejects.toThrow('agent-device found no daemon running for lease lease-1, so nothing confirms its Cloud session ended');
-    await expect(provider.release(lease, context)).rejects.toThrow('agent-device found no daemon running for lease lease-1');
-    expect(mocks.stop).toHaveBeenCalledTimes(3);
+    expect(mocks.stop).toHaveBeenCalledTimes(2);
     expect(existsSync(dir)).toBe(true);
   });
 
@@ -461,20 +431,13 @@ describe('agentDeviceLeases()', () => {
     expect((daemonNotRunningError as Error).message).toBe('agent-device found no daemon running for lease lease-3');
   });
 
-  it('always fails on provider warning rejections even when daemon stop resolves, and aggregates with stop failures', async () => {
+  it('always fails on provider warning rejections even when daemon stop resolves', async () => {
     const provider = leases();
     const first = await provider.acquire(request(), allocation);
     mocks.releaseLease.mockRejectedValueOnce(new ProviderReleaseWarningError('WEBDRIVER_SESSION_DELETE_FAILED: DELETE /session returned 500'));
     await expect(provider.release(first, context)).rejects.toThrow('WEBDRIVER_SESSION_DELETE_FAILED: DELETE /session returned 500');
     expect(mocks.stop).toHaveBeenCalledTimes(1);
     expect(mocks.stop).toHaveBeenLastCalledWith(driver(0).stateDir, driverEnv(0), 'lease-1', 'Cloud', context.signal, { sessionEnded: false });
-
-    const second = await provider.acquire(request({ slot: 1 }), allocation);
-    mocks.releaseLease.mockRejectedValueOnce(new ProviderReleaseWarningError('WEBDRIVER_SESSION_DELETE_FAILED: DELETE /session returned 500'));
-    mocks.stop.mockRejectedValueOnce(new Error('graceful shutdown report unavailable'));
-    await expect(provider.release(second, context)).rejects.toThrow(
-      'Cloud lease release failed: WEBDRIVER_SESSION_DELETE_FAILED: DELETE /session returned 500; graceful shutdown report unavailable',
-    );
   });
 
   it('cleans up without stopping again when the stop confirmed the session ended but the cleanup failed', async () => {

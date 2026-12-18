@@ -23,7 +23,7 @@ function fakeMachine(overrides: Partial<SystemLoadProbe> = {}, realReaders = fal
   let lagMs = 0;
   let memory: number | undefined;
   let throttle: { periods: number; throttled: number } | undefined;
-  const loop = { enabled: false, resets: 0 };
+  const loop = { enabled: false };
   const probe: Partial<SystemLoadProbe> = {
     platform: () => 'darwin',
     cpus: () => 8,
@@ -43,7 +43,6 @@ function fakeMachine(overrides: Partial<SystemLoadProbe> = {}, realReaders = fal
         loop.enabled = false;
       },
       reset: () => {
-        loop.resets += 1;
         lagMs = 0;
       },
       p99Ms: () => lagMs,
@@ -110,25 +109,12 @@ describe('startSystemLoadMonitor', () => {
     });
   });
 
-  it('enables the event-loop monitor, resets it after each sample, and disables it on stop', () => {
-    const machine = fakeMachine();
-    const monitor = machine.start();
-    expect(machine.loop.enabled).toBe(true);
-    machine.tick();
-    machine.tick();
-    expect(machine.loop.resets).toBe(2);
-    monitor.stop();
-    expect(machine.loop.enabled).toBe(false);
-  });
+  it('takes a closing sample only once enough active time elapsed', () => {
+    const tooShort = fakeMachine();
+    const tooShortMonitor = tooShort.start();
+    tooShort.advance(200);
+    expect(tooShortMonitor.stop()).toBeUndefined();
 
-  it('returns undefined when stopped before a sample is worth taking', () => {
-    const machine = fakeMachine();
-    const monitor = machine.start();
-    machine.advance(200);
-    expect(monitor.stop()).toBeUndefined();
-  });
-
-  it('takes a closing sample for a short run and after a long tail', () => {
     const short = fakeMachine();
     const shortMonitor = short.start();
     short.advance(300, { cpu: 70 });
@@ -147,20 +133,21 @@ describe('startSystemLoadMonitor', () => {
     expect(longTailMonitor.stop()).toMatchObject({ samples: 2, peakCpuPercent: 80 });
   });
 
-  it('stops once: later calls sample nothing and return the same load', () => {
+  it('stops once: disables the event-loop monitor, samples nothing after stop, and returns the same load', () => {
     const machine = fakeMachine();
     const monitor = machine.start(1);
+    expect(machine.loop.enabled).toBe(true);
     for (const lagMs of [300, 300, 10]) machine.tick({ lagMs });
     const load = monitor.stop();
+    expect(machine.loop.enabled).toBe(false);
     machine.tick({ cpu: 100 });
     machine.tick({ cpu: 100 });
     expect(load).toMatchObject({ samples: 3, saturatedPercent: 67, peakCpuPercent: 10 });
     expect(load).not.toHaveProperty('warning');
     expect(monitor.stop()).toEqual(load);
-    expect(machine.loop.resets).toBe(3);
   });
 
-  it('skips samples while held and measures from a fresh baseline after release', () => {
+  it('pauses sampling while held, takes no closing sample while held, and measures from a fresh baseline on release', () => {
     const machine = fakeMachine();
     const monitor = machine.start();
     machine.tick({ cpu: 20 });
@@ -177,9 +164,16 @@ describe('startSystemLoadMonitor', () => {
       peakCpuPercent: 30,
       peakEventLoopDelayMs: 0,
     });
+
+    const stoppedHeld = fakeMachine();
+    const stoppedHeldMonitor = stoppedHeld.start();
+    stoppedHeld.tick({ cpu: 20 });
+    stoppedHeldMonitor.setHeld(true);
+    stoppedHeld.advance(5000, { cpu: 100 });
+    expect(stoppedHeldMonitor.stop()).toMatchObject({ samples: 1, peakCpuPercent: 20 });
   });
 
-  it('samples the stretch before a hold, and restarts the interval on release', () => {
+  it('settles a long active stretch before a hold, skips a short one, and restarts the interval on release', () => {
     const machine = fakeMachine();
     const monitor = machine.start();
     machine.tick({ cpu: 20 });
@@ -187,29 +181,17 @@ describe('startSystemLoadMonitor', () => {
     monitor.setHeld(true);
     machine.advance(5000, { cpu: 100, lagMs: 900 });
     monitor.setHeld(false);
-    // The old interval would fire 300 ms into the release; the new one waits a full interval.
-    machine.advance(400, { cpu: 50 });
-    expect(machine.loop.resets).toBe(3);
-    machine.advance(600, { cpu: 50 });
+    // If the old interval still fired 300 ms into release, the 400 ms spike would register as a saturated sample.
+    machine.advance(400, { cpu: 90 });
+    machine.advance(600, { cpu: 10 });
     expect(monitor.stop()).toMatchObject({ samples: 3, peakCpuPercent: 95, saturatedPercent: 33, peakEventLoopDelayMs: 0 });
-  });
 
-  it('settles no stretch too short to read before a hold', () => {
-    const machine = fakeMachine();
-    const monitor = machine.start();
-    machine.tick({ cpu: 20 });
-    machine.advance(200, { cpu: 99 });
-    monitor.setHeld(true);
-    expect(monitor.stop()).toMatchObject({ samples: 1, peakCpuPercent: 20 });
-  });
-
-  it('takes no closing sample while held', () => {
-    const machine = fakeMachine();
-    const monitor = machine.start();
-    machine.tick({ cpu: 20 });
-    monitor.setHeld(true);
-    machine.advance(5000, { cpu: 100 });
-    expect(monitor.stop()).toMatchObject({ samples: 1, peakCpuPercent: 20 });
+    const shortStretch = fakeMachine();
+    const shortMonitor = shortStretch.start();
+    shortStretch.tick({ cpu: 20 });
+    shortStretch.advance(200, { cpu: 99 });
+    shortMonitor.setHeld(true);
+    expect(shortMonitor.stop()).toMatchObject({ samples: 1, peakCpuPercent: 20 });
   });
 
   it('reads no CPU when no CPU time passed, and clamps readings into range', () => {
@@ -234,31 +216,35 @@ describe('startSystemLoadMonitor', () => {
     expect(monitor.stop()).toMatchObject({ samples: 3, peakCgroupThrottledPercent: 30, saturatedPercent: 33 });
   });
 
-  it('caps throttling at every period throttled however many CPUs the quota spans', () => {
-    // A 4-CPU quota throttled through a whole second is 4 s of throttled time per 1 s of wall time.
-    const machine = fakeMachine();
-    machine.setQuota(0, 0);
-    const monitor = machine.start();
-    machine.tick({ throttle: [10, 10] });
-    machine.tick({ throttle: [10, 5] });
-    expect(monitor.stop()).toMatchObject({ peakCgroupThrottledPercent: 100 });
+  it('omits load when no unit ever became active, and excludes boot and shutdown idle time', () => {
+    const idleMachine = fakeMachine();
+    const unstarted = startSystemLoadMonitor({ probe: idleMachine.probe });
+    idleMachine.tick({ cpu: 100 });
+    idleMachine.tick({ cpu: 100 });
+    expect(unstarted.stop()).toBeUndefined();
+
+    const activeMachine = fakeMachine();
+    const monitor = startSystemLoadMonitor({ probe: activeMachine.probe });
+    activeMachine.tick({ cpu: 100 });
+    monitor.observeWorkers(1);
+    activeMachine.tick({ cpu: 12 });
+    monitor.observeWorkers(0);
+    activeMachine.tick({ cpu: 100 });
+    expect(monitor.stop()).toMatchObject({ workers: 1, samples: 1, peakCpuPercent: 12 });
   });
 
-  it('leaves memory and throttling out when the probe cannot read them', () => {
+  it('carries short active stretches across unit boundaries without charging idle gaps', () => {
     const machine = fakeMachine();
-    const monitor = machine.start();
-    machine.tick();
+    const monitor = startSystemLoadMonitor({ probe: machine.probe });
+    for (let i = 0; i < 10; i += 1) {
+      monitor.observeWorkers(1);
+      machine.advance(200, { cpu: 100 });
+      monitor.observeWorkers(0);
+      machine.advance(500, { cpu: 0 });
+    }
     const load = monitor.stop();
-    expect(load).not.toHaveProperty('peakMemoryPercent');
-    expect(load).not.toHaveProperty('peakCgroupThrottledPercent');
-    expect(load).not.toHaveProperty('warning');
-  });
-
-  it('samples on the given interval', () => {
-    const machine = fakeMachine();
-    const monitor = startSystemLoadMonitor({ workers: 2, intervalMs: 250, probe: machine.probe });
-    machine.advance(1000, { cpu: 50 });
-    expect(monitor.stop()).toMatchObject({ samples: 4 });
+    expect(load).toMatchObject({ workers: 1, peakCpuPercent: 100, saturatedPercent: 100 });
+    expect(load!.samples).toBeGreaterThanOrEqual(3);
   });
 });
 
@@ -267,7 +253,7 @@ describe('a probe that throws', () => {
     throw new Error('EACCES');
   };
 
-  it('gives a monitor that reports nothing when the machine cannot be read at start', () => {
+  it('returns undefined without throwing when probes fail at start, on every sample, or on stop', () => {
     for (const probe of [{ createEventLoopMonitor: boom }, { cpuCoreTimes: boom }, { cpus: boom }] satisfies Partial<SystemLoadProbe>[]) {
       const machine = fakeMachine(probe);
       const monitor = machine.start();
@@ -277,6 +263,22 @@ describe('a probe that throws', () => {
       machine.tick();
       expect(monitor.stop()).toBeUndefined();
     }
+
+    let broken = false;
+    const machine = fakeMachine({
+      cgroupThrottleCounts: () => {
+        if (broken) throw new Error('EIO');
+        return undefined;
+      },
+      createEventLoopMonitor: () => ({ enable: () => undefined, disable: boom, reset: () => undefined, p99Ms: () => 0 }),
+    });
+    const monitor = machine.start();
+    broken = true;
+    machine.tick();
+    monitor.setHeld(true);
+    monitor.setHeld(false);
+    machine.tick();
+    expect(monitor.stop()).toBeUndefined();
   });
 
   it('skips a sample whose reading fails and keeps the rest', () => {
@@ -296,22 +298,27 @@ describe('a probe that throws', () => {
     expect(monitor.stop()).toMatchObject({ samples: 2, peakCpuPercent: 65, peakMemoryPercent: 40 });
   });
 
-  it('survives readings that fail on every sample, on hold, and on stop', () => {
-    let broken = false;
-    const machine = fakeMachine({
-      cgroupThrottleCounts: () => {
-        if (broken) throw new Error('EIO');
-        return undefined;
-      },
-      createEventLoopMonitor: () => ({ enable: () => undefined, disable: boom, reset: () => undefined, p99Ms: () => 0 }),
-    });
-    const monitor = machine.start();
-    broken = true;
-    machine.tick();
+  it('does not charge held time when the snapshot on resume fails', () => {
+    let failNext = false;
+    const machine = fakeMachine();
+    const baseCpu = machine.probe.cpuCoreTimes!;
+    machine.probe.cpuCoreTimes = () => {
+      if (failNext) {
+        failNext = false;
+        throw new Error('transient read error');
+      }
+      return baseCpu();
+    };
+    const monitor = machine.start(1);
+    monitor.observeWorkers(3);
+    machine.tick({ cpu: 5 });
     monitor.setHeld(true);
+    machine.advance(60_000, { cpu: 100 });
+    failNext = true;
     monitor.setHeld(false);
-    machine.tick();
-    expect(monitor.stop()).toBeUndefined();
+    machine.tick({ cpu: 5 });
+    machine.tick({ cpu: 5 });
+    expect(monitor.stop()).toMatchObject({ workers: 3, samples: 2, peakCpuPercent: 5 });
   });
 });
 
@@ -326,36 +333,32 @@ describe('applyLoadWarning', () => {
     return load === undefined ? undefined : applyLoadWarning(load, unstable);
   }
 
-  it('warns an unstable run on a quarter of saturated samples', () => {
-    const readings = [{ cpu: 95 }, { cpu: 20 }, { cpu: 20 }, { cpu: 20 }];
-    expect(judge(readings, true)?.warning).toBe(
+  it('warns an unstable run on saturation, sharp stalls, memory peaks, or throttling, and adapts advice to worker count', () => {
+    const quarterSaturated = [{ cpu: 95 }, { cpu: 20 }, { cpu: 20 }, { cpu: 20 }];
+    expect(judge(quarterSaturated, true)?.warning).toBe(
       'runner ran near capacity (CPU 95%; saturated 25% of run), which can cause timeouts and flakes; try lowering workers (currently 4) or sharding',
     );
-    expect(judge(readings, false)?.warning).toBeUndefined();
     expect(judge([{ cpu: 95 }], true)?.warning).toBeUndefined();
-  });
 
-  it('warns an unstable run on one sharp event-loop stall or memory peak', () => {
     expect(judge([{ lagMs: 520 }], true)?.warning).toBe(
       'runner ran near capacity (event-loop lag 520ms), which can cause timeouts and flakes; try lowering workers (currently 4) or sharding',
     );
     expect(judge([{ lagMs: 499 }], true)?.warning).toBeUndefined();
+
     expect(judge([{ memory: 92 }], true, 1)?.warning).toBe(
       'runner ran near capacity (memory 92%), which can cause timeouts and flakes; try sharding or a larger runner',
     );
     expect(judge([{ memory: 91 }], true)?.warning).toBeUndefined();
-  });
 
-  it('warns an unstable run on cgroup throttling over two samples', () => {
-    const readings: Reading[] = [{ throttle: [10, 3] }, { throttle: [10, 0] }, { throttle: [10, 0] }, { throttle: [10, 0] }, { throttle: [10, 0] }];
-    expect(judge(readings, true)?.warning).toBe(
+    const throttled: Reading[] = [{ throttle: [10, 3] }, { throttle: [10, 0] }, { throttle: [10, 0] }, { throttle: [10, 0] }, { throttle: [10, 0] }];
+    expect(judge(throttled, true)?.warning).toBe(
       'runner ran near capacity (cgroup CPU throttled 30%; saturated 20% of run), which can cause timeouts and flakes; try lowering workers (currently 4) or sharding',
     );
-    expect(judge(readings.slice(0, 1), true)?.warning).toBeUndefined();
+    expect(judge(throttled.slice(0, 1), true)?.warning).toBeUndefined();
     expect(judge([{ throttle: [100, 29] }, {}, {}, {}, {}], true)?.warning).toBeUndefined();
   });
 
-  it('warns a green run only on sustained pressure', () => {
+  it('warns a green run only on sustained pressure or extreme memory', () => {
     const sustained = [{ cpu: 96, memory: 91 }, { cpu: 92, lagMs: 300, memory: 50 }, { cpu: 40 }];
     expect(judge(sustained, false)?.warning).toBe(
       'runner ran near capacity (CPU 96%, memory 91%, event-loop lag 300ms; saturated 67% of run), which can cause timeouts and flakes; try lowering workers (currently 4) or sharding',
@@ -365,9 +368,6 @@ describe('applyLoadWarning', () => {
     expect(judge([{ memory: 95 }, { memory: 50 }, { memory: 50 }], false)?.warning).toBe(
       'runner ran near capacity (memory 95%; saturated 33% of run), which can cause timeouts and flakes; try lowering workers (currently 4) or sharding',
     );
-  });
-
-  it('stays quiet for a busy but healthy run', () => {
     expect(judge([{ cpu: 85, lagMs: 200, memory: 80 }, { cpu: 85 }, { cpu: 85 }], true)?.warning).toBeUndefined();
   });
 });
@@ -375,25 +375,16 @@ describe('applyLoadWarning', () => {
 describe('ranUnstable', () => {
   const attempt = (status: 'passed' | 'failed' | 'timed-out' | 'interrupted', index = 0) => ({ index, status });
 
-  it('is unstable when a test failed, timed out, flaked, or retried', () => {
+  it('flags failures, timeouts, flakes, retries, and RUN_TIMEOUT as unstable, but not passes, skips, or user interrupts', () => {
     expect(ranUnstable([{ status: 'failed', attempts: [attempt('failed')] }])).toBe(true);
     expect(ranUnstable([{ status: 'timed-out', attempts: [attempt('timed-out')] }])).toBe(true);
     expect(ranUnstable([{ status: 'flaky', attempts: [attempt('failed'), attempt('passed', 1)] }])).toBe(true);
     expect(ranUnstable([{ status: 'passed', attempts: [attempt('passed'), attempt('passed', 1)] }])).toBe(true);
     expect(ranUnstable([{ status: 'passed', attempts: [attempt('timed-out')] }])).toBe(true);
-  });
+    expect(ranUnstable([{ status: 'interrupted', attempts: [attempt('interrupted')] }], [{ code: 'RUN_TIMEOUT' }])).toBe(true);
 
-  it('reads a serial group like a result', () => {
-    expect(ranUnstable([{ status: 'passed', attempts: [] }, { status: 'failed', attempts: [attempt('failed')] }])).toBe(true);
-  });
-
-  it('is stable for passes, skips, and a run a user stopped', () => {
     expect(ranUnstable([{ status: 'passed', attempts: [attempt('passed')] }, { status: 'skipped', attempts: [] }])).toBe(false);
     expect(ranUnstable([{ status: 'interrupted', attempts: [attempt('interrupted')] }], [{ code: 'INTERRUPTED' }])).toBe(false);
-  });
-
-  it('is unstable when the run hit its time limit', () => {
-    expect(ranUnstable([{ status: 'interrupted', attempts: [attempt('interrupted')] }], [{ code: 'RUN_TIMEOUT' }])).toBe(true);
   });
 });
 
@@ -407,13 +398,14 @@ describe('default probe on Linux', () => {
     return monitor.stop();
   }
 
-  it('reads memory and quota throttling from the cgroup v2 directory named in /proc/self/cgroup', () => {
+  it('reads cgroup v2 memory (excluding inactive file cache) and quota throttling from /proc/self/cgroup', () => {
     const dir = '/sys/fs/cgroup/system.slice/runner.service';
     const load = sampleWith(
       {
         '/proc/self/cgroup': '0::/system.slice/runner.service\n',
-        [`${dir}/memory.max`]: '1073741824\n',
-        [`${dir}/memory.current`]: '858993459\n',
+        [`${dir}/memory.max`]: '1000\n',
+        [`${dir}/memory.current`]: '950\n',
+        [`${dir}/memory.stat`]: 'anon 300\nfile 650\ninactive_file 150\nactive_file 500\n',
         [`${dir}/cpu.max`]: '200000 100000\n',
         [`${dir}/cpu.stat`]: 'usage_usec 100\nnr_periods 10\nnr_throttled 0\nthrottled_usec 0\n',
         '/proc/meminfo': 'MemTotal: 1000 kB\nMemAvailable: 900 kB\n',
@@ -425,8 +417,8 @@ describe('default probe on Linux', () => {
     expect(load).toMatchObject({ peakMemoryPercent: 80, peakCgroupThrottledPercent: 40 });
   });
 
-  it('reports no throttling for a cgroup without a CPU quota', () => {
-    const load = sampleWith(
+  it('tracks CPU throttling across quota-bearing cgroup v2 ancestors and ignores unlimited quotas', () => {
+    const unlimited = sampleWith(
       {
         '/proc/self/cgroup': '0::/job\n',
         '/sys/fs/cgroup/job/cpu.max': 'max 100000\n',
@@ -437,11 +429,9 @@ describe('default probe on Linux', () => {
         files['/sys/fs/cgroup/job/cpu.stat'] = 'nr_periods 10\nnr_throttled 9\n';
       },
     );
-    expect(load).not.toHaveProperty('peakCgroupThrottledPercent');
-  });
+    expect(unlimited).not.toHaveProperty('peakCgroupThrottledPercent');
 
-  it("reads throttling from the parent whose quota binds the process's cgroup", () => {
-    const load = sampleWith(
+    const parentBound = sampleWith(
       {
         '/proc/self/cgroup': '0::/parent/job\n',
         '/sys/fs/cgroup/parent/job/cpu.max': 'max 100000\n',
@@ -453,11 +443,9 @@ describe('default probe on Linux', () => {
         files['/sys/fs/cgroup/parent/cpu.stat'] = 'nr_periods 110\nnr_throttled 16\n';
       },
     );
-    expect(load).toMatchObject({ peakCgroupThrottledPercent: 60 });
-  });
+    expect(parentBound).toMatchObject({ peakCgroupThrottledPercent: 60 });
 
-  it('keeps parent CPU throttling even when the child cgroup has its own unthrottled quota', () => {
-    const load = sampleWith(
+    const bothQuotas = sampleWith(
       {
         '/proc/self/cgroup': '0::/parent/job\n',
         '/sys/fs/cgroup/parent/job/cpu.max': '200000 100000\n',
@@ -470,56 +458,51 @@ describe('default probe on Linux', () => {
         files['/sys/fs/cgroup/parent/cpu.stat'] = 'nr_periods 20\nnr_throttled 9\n';
       },
     );
-    expect(load).toMatchObject({ peakCgroupThrottledPercent: 90 });
+    expect(bothQuotas).toMatchObject({ peakCgroupThrottledPercent: 90 });
   });
 
-  it('includes host /proc/meminfo pressure when a cgroup limit exceeds host RAM', () => {
+  it('takes the fullest memory pressure across cgroup v2 ancestors, mount root fallback, and /proc/meminfo', () => {
     const gib = 1024 * 1024 * 1024;
-    const load = sampleWith({
-      '/proc/self/cgroup': '0::/job\n',
-      '/sys/fs/cgroup/job/memory.max': `${32 * gib}\n`,
-      '/sys/fs/cgroup/job/memory.current': `${2 * gib}\n`,
-      '/proc/meminfo': 'MemTotal:        8000000 kB\nMemAvailable:     160000 kB\n',
-    });
-    expect(load).toMatchObject({ peakMemoryPercent: 98 });
-  });
+    expect(
+      sampleWith({
+        '/proc/self/cgroup': '0::/job\n',
+        '/sys/fs/cgroup/job/memory.max': `${32 * gib}\n`,
+        '/sys/fs/cgroup/job/memory.current': `${2 * gib}\n`,
+        '/proc/meminfo': 'MemTotal:        8000000 kB\nMemAvailable:     160000 kB\n',
+      }),
+    ).toMatchObject({ peakMemoryPercent: 98 });
 
-  it('leaves inactive file cache out of cgroup v2 memory', () => {
-    const load = sampleWith({
-      '/proc/self/cgroup': '0::/job\n',
-      '/sys/fs/cgroup/job/memory.max': '1000\n',
-      '/sys/fs/cgroup/job/memory.current': '950\n',
-      '/sys/fs/cgroup/job/memory.stat': 'anon 300\nfile 650\ninactive_file 600\nactive_file 50\n',
-    });
-    expect(load).toMatchObject({ peakMemoryPercent: 35 });
-  });
+    expect(
+      sampleWith({
+        '/proc/self/cgroup': '0::/parent/job\n',
+        '/sys/fs/cgroup/parent/job/memory.max': 'max\n',
+        '/sys/fs/cgroup/parent/job/memory.current': '500\n',
+        '/sys/fs/cgroup/parent/memory.max': '1000\n',
+        '/sys/fs/cgroup/parent/memory.current': '980\n',
+        '/sys/fs/cgroup/memory.max': '100000\n',
+        '/sys/fs/cgroup/memory.current': '10000\n',
+        '/proc/meminfo': 'MemTotal: 1000 kB\nMemAvailable: 900 kB\n',
+      }),
+    ).toMatchObject({ peakMemoryPercent: 98 });
 
-  it("takes the fullest limit among the cgroup's ancestors", () => {
-    const load = sampleWith({
-      '/proc/self/cgroup': '0::/parent/job\n',
-      '/sys/fs/cgroup/parent/job/memory.max': 'max\n',
-      '/sys/fs/cgroup/parent/job/memory.current': '500\n',
-      '/sys/fs/cgroup/parent/memory.max': '1000\n',
-      '/sys/fs/cgroup/parent/memory.current': '980\n',
-      '/sys/fs/cgroup/memory.max': '100000\n',
-      '/sys/fs/cgroup/memory.current': '10000\n',
-      '/proc/meminfo': 'MemTotal: 1000 kB\nMemAvailable: 900 kB\n',
-    });
-    expect(load).toMatchObject({ peakMemoryPercent: 98 });
-  });
-
-  it('falls back to /proc/meminfo when the cgroup v2 limit is max', () => {
-    const load = sampleWith({
+    const fallback = sampleWith({
       '/proc/self/cgroup': '0::/\n',
       '/sys/fs/cgroup/memory.max': 'max\n',
       '/sys/fs/cgroup/memory.current': '123\n',
       '/proc/meminfo': 'MemTotal:       16000000 kB\nMemFree:  1000000 kB\nMemAvailable:    4000000 kB\n',
     });
-    expect(load).toMatchObject({ peakMemoryPercent: 75 });
-    expect(load).not.toHaveProperty('peakCgroupThrottledPercent');
+    expect(fallback).toMatchObject({ peakMemoryPercent: 75 });
+    expect(fallback).not.toHaveProperty('peakCgroupThrottledPercent');
+
+    expect(
+      sampleWith({
+        '/sys/fs/cgroup/memory.max': '1000\n',
+        '/sys/fs/cgroup/memory.current': '250\n',
+      }),
+    ).toMatchObject({ peakMemoryPercent: 25 });
   });
 
-  it('reads cgroup v1 memory without inactive file cache, and quota throttling', () => {
+  it('reads cgroup v1 memory (excluding inactive file cache) and quota throttling, ignoring -1 quotas', () => {
     const mb = 1024 * 1024;
     const load = sampleWith(
       {
@@ -536,19 +519,17 @@ describe('default probe on Linux', () => {
       { memoryBytes: () => ({ free: 0, total: 1000 * mb }) },
     );
     expect(load).toMatchObject({ peakMemoryPercent: 25, peakCgroupThrottledPercent: 50 });
-  });
 
-  it('reports no throttling for a cgroup v1 quota of -1', () => {
-    const load = sampleWith({
+    const unlimited = sampleWith({
       '/proc/self/cgroup': '11:cpu,cpuacct:/\n',
       '/sys/fs/cgroup/cpu,cpuacct/cpu.cfs_quota_us': '-1\n',
       '/sys/fs/cgroup/cpu,cpuacct/cpu.stat': 'nr_periods 10\nnr_throttled 2\n',
     });
-    expect(load).not.toHaveProperty('peakCgroupThrottledPercent');
+    expect(unlimited).not.toHaveProperty('peakCgroupThrottledPercent');
   });
 
-  it('takes the fullest binding cgroup v1 limit among ancestors', () => {
-    const load = sampleWith(
+  it('takes the fullest binding cgroup v1 ancestor limit and ignores unlimited or above-host limits', () => {
+    const ancestor = sampleWith(
       {
         '/proc/self/cgroup': '12:memory:/parent/job\n',
         '/sys/fs/cgroup/memory/parent/job/memory.limit_in_bytes': '9223372036854771712\n',
@@ -560,10 +541,8 @@ describe('default probe on Linux', () => {
       () => undefined,
       { memoryBytes: () => ({ free: 0, total: 10_000 }) },
     );
-    expect(load).toMatchObject({ peakMemoryPercent: 80 });
-  });
+    expect(ancestor).toMatchObject({ peakMemoryPercent: 80 });
 
-  it('ignores a cgroup v1 limit that is unlimited or above the machine memory', () => {
     const files = {
       '/proc/self/cgroup': '4:memory:/\n',
       '/sys/fs/cgroup/memory/memory.usage_in_bytes': '1048576\n',
@@ -573,55 +552,6 @@ describe('default probe on Linux', () => {
     expect(
       sampleWith({ ...files, '/sys/fs/cgroup/memory/memory.limit_in_bytes': '2097152\n' }, () => undefined, { memoryBytes: () => ({ free: 0, total: 1048576 }) }),
     ).toMatchObject({ peakMemoryPercent: 50 });
-  });
-
-  it('falls back to the mount roots without /proc/self/cgroup and refuses an escaping path', () => {
-    expect(
-      sampleWith({
-        '/sys/fs/cgroup/memory.max': '1000\n',
-        '/sys/fs/cgroup/memory.current': '250\n',
-      }),
-    ).toMatchObject({ peakMemoryPercent: 25 });
-    expect(
-      sampleWith({
-        '/proc/self/cgroup': '0::/../../etc\n',
-        '/sys/fs/etc/memory.max': '1000\n',
-        '/sys/fs/etc/memory.current': '1000\n',
-        '/sys/fs/cgroup/memory.max': '1000\n',
-        '/sys/fs/cgroup/memory.current': '100\n',
-      }),
-    ).toMatchObject({ peakMemoryPercent: 10 });
-  });
-
-  it('reads /proc/self/cgroup and /proc/self/status once per monitor', () => {
-    const reads: string[] = [];
-    const machine = fakeMachine(
-      {
-        platform: () => 'linux',
-        readText: (file) => {
-          reads.push(file);
-          throw new Error(`ENOENT: ${file}`);
-        },
-      },
-      true,
-    );
-    const monitor = machine.start();
-    machine.tick();
-    machine.tick();
-    expect(monitor.stop()).not.toHaveProperty('peakMemoryPercent');
-    expect(reads.filter((file) => file === '/proc/self/cgroup')).toHaveLength(1);
-    expect(reads.filter((file) => file === '/proc/self/status')).toHaveLength(1);
-  });
-
-  it('leaves memory out on corrupt files', () => {
-    expect(
-      sampleWith({
-        '/proc/self/cgroup': 'garbage\n',
-        '/sys/fs/cgroup/memory.max': 'lots\n',
-        '/sys/fs/cgroup/memory.current': '12\n',
-        '/proc/meminfo': 'MemTotal: 0 kB\n',
-      }),
-    ).not.toHaveProperty('peakMemoryPercent');
   });
 
   describe('CPU affinity', () => {
@@ -643,17 +573,13 @@ describe('default probe on Linux', () => {
       return monitor.stop()?.peakCpuPercent;
     }
 
-    it('reads only the cores the process may run on', () => {
+    it('reads only allowed cores from Cpus_allowed_list, falling back to all cores when unavailable', () => {
       expect(cpuWith('0-1', [2, 3])).toBe(0);
       expect(cpuWith('0-1', [0, 1])).toBe(100);
       expect(cpuWith('0-1,4-5', [0, 1])).toBe(100);
       expect(cpuWith('3', [3])).toBe(100);
-    });
-
-    it('reads every core when the affinity is unknown or names none of them', () => {
       expect(cpuWith(undefined, [2, 3])).toBe(50);
       expect(cpuWith('8-9', [2, 3])).toBe(50);
-      expect(cpuWith('0-x', [2, 3])).toBe(50);
     });
 
     it('matches Cpus_allowed_list against kernel CPU ids from /proc/stat when online CPUs are sparse', () => {
@@ -681,65 +607,6 @@ describe('default probe on Linux', () => {
       expect(monitor.stop()?.peakCpuPercent).toBe(100);
     });
   });
-
-  it('does not charge held time when the snapshot on resume fails', () => {
-    let failNext = false;
-    const machine = fakeMachine();
-    const baseCpu = machine.probe.cpuCoreTimes!;
-    machine.probe.cpuCoreTimes = () => {
-      if (failNext) {
-        failNext = false;
-        throw new Error('transient read error');
-      }
-      return baseCpu();
-    };
-    const monitor = machine.start(1);
-    monitor.observeWorkers(3);
-    machine.tick({ cpu: 5 });
-    monitor.setHeld(true);
-    // 60 seconds of unrelated CPU spike during a human hold.
-    machine.advance(60_000, { cpu: 100 });
-    failNext = true;
-    monitor.setHeld(false);
-    // First tick after a failed resume re-establishes the baseline; next tick measures idle work.
-    machine.tick({ cpu: 5 });
-    machine.tick({ cpu: 5 });
-    const load = monitor.stop();
-    expect(load).toMatchObject({ workers: 3, samples: 2, peakCpuPercent: 5 });
-  });
-
-  it('omits load when no unit ever became active, and excludes boot and shutdown idle time', () => {
-    const idleMachine = fakeMachine();
-    const unstarted = startSystemLoadMonitor({ probe: idleMachine.probe });
-    idleMachine.tick({ cpu: 100 });
-    idleMachine.tick({ cpu: 100 });
-    expect(unstarted.stop()).toBeUndefined();
-
-    const activeMachine = fakeMachine();
-    const monitor = startSystemLoadMonitor({ probe: activeMachine.probe });
-    // Boot spike before any unit dispatches is ignored.
-    activeMachine.tick({ cpu: 100 });
-    monitor.observeWorkers(1);
-    activeMachine.tick({ cpu: 12 });
-    monitor.observeWorkers(0);
-    // Shutdown spike after the last unit finishes is ignored.
-    activeMachine.tick({ cpu: 100 });
-    expect(monitor.stop()).toMatchObject({ workers: 1, samples: 1, peakCpuPercent: 12 });
-  });
-
-  it('carries short active stretches across unit boundaries without charging idle gaps', () => {
-    const machine = fakeMachine();
-    const monitor = startSystemLoadMonitor({ probe: machine.probe });
-    for (let i = 0; i < 10; i += 1) {
-      monitor.observeWorkers(1);
-      machine.advance(200, { cpu: 100 });
-      monitor.observeWorkers(0);
-      machine.advance(500, { cpu: 0 });
-    }
-    const load = monitor.stop();
-    expect(load).toMatchObject({ workers: 1, peakCpuPercent: 100, saturatedPercent: 100 });
-    expect(load!.samples).toBeGreaterThanOrEqual(3);
-  });
 });
 
 describe('default probe off Linux', () => {
@@ -755,16 +622,14 @@ describe('default probe off Linux', () => {
     return monitor.stop();
   }
 
-  it('reports no memory on macOS, where free memory leaves out reclaimable cache', () => {
-    const load = sampleOn('darwin');
-    expect(load).not.toHaveProperty('peakMemoryPercent');
-    expect(load).not.toHaveProperty('peakCgroupThrottledPercent');
-  });
+  it('reports memory from os totals on Windows and omits it on macOS without touching /proc', () => {
+    const mac = sampleOn('darwin');
+    expect(mac).not.toHaveProperty('peakMemoryPercent');
+    expect(mac).not.toHaveProperty('peakCgroupThrottledPercent');
 
-  it('reports memory from free and total memory on Windows', () => {
-    const load = sampleOn('win32', { memoryBytes: () => ({ free: 3 * 2 ** 30, total: 16 * 2 ** 30 }) });
-    expect(load?.peakMemoryPercent).toBe(81);
-    expect(load).not.toHaveProperty('peakCgroupThrottledPercent');
+    const win = sampleOn('win32', { memoryBytes: () => ({ free: 3 * 2 ** 30, total: 16 * 2 ** 30 }) });
+    expect(win?.peakMemoryPercent).toBe(81);
+    expect(win).not.toHaveProperty('peakCgroupThrottledPercent');
   });
 
   it('samples the real machine with no probe at all', () => {

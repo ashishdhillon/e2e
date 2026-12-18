@@ -63,6 +63,6 @@
     "node": "^22.22.3 || >=24.8.0"
   },
   "dependencies": {
-    "@agent-device/browserstack": "0.22.4"
+    "@agent-device/browserstack": "0.22.5"
   }
 }

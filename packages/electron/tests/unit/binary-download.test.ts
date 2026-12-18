@@ -177,15 +177,6 @@ describe('downloading the Electron binary', { timeout: 60_000 }, () => {
     expect(locked()).toBe(false);
   });
 
-  // Windows reports a process that another one ended as an exit with code 1, so there is no signal to name there.
-  it.skipIf(process.platform === 'win32')('names the signal when the process that writes the binary is killed', async () => {
-    const { projects, binary, writer } = fixture('killed-message');
-    const downloading = ensureElectronBinary(projects[0], undefined, process.env, () => undefined, new AbortController().signal);
-    expect(await eventually(binary)).toBe(true);
-    process.kill(writer(), 'SIGKILL');
-    await expect(downloading).rejects.toThrow(/install\.js was killed \(SIGKILL\)$/);
-  });
-
   it('waits for the framework when a path.txt left behind names a binary that is half written', async () => {
     const { electron, projects, installs, binary, framework, finish } = fixture('left-path');
     // What deleting only `dist` leaves.

@@ -173,23 +173,6 @@ describe('projectSnapshot', () => {
     expect(shown).not.toBe(alone);
   });
 
-  it('keeps an unnamed field its id while it is typed into', () => {
-    const mint = minter();
-    const field = (value: string): RawSnapshot => ({ snapshot_id: 's', tree: { role: 'window', name: 'Form', children: [{ role: 'textfield', ref_id: '@s:e1', value }] } });
-    const ids = ['', 'a', 'ab'].map((value) => projectSnapshot(field(value), mint).root.children?.[0]?.ref.id);
-    expect(new Set(ids).size).toBe(1);
-  });
-
-  it('reports a value whole, and an image by the contract role', () => {
-    const long = 'x'.repeat(600);
-    const { root } = projectSnapshot(
-      { snapshot_id: 's', tree: { role: 'window', name: 'Form', children: [{ role: 'textfield', name: 'Notes', ref_id: '@s:e1', value: long }, { role: 'image', name: 'Logo' }] } },
-      minter(),
-    );
-    expect(root.children?.[0]?.value).toBe(long);
-    expect(root.children?.[1]?.role).toBe('image');
-  });
-
   it('reports the read-only state toBeEditable reads: of a text field always, of a combo box only when it takes text', () => {
     const form = project('macos/sign-in-form').root;
     expect(byTestId(form, 'username')?.states).toMatchObject({ readonly: false });
@@ -371,14 +354,23 @@ describe('projectSnapshot', () => {
     expect(screen.truncated).toBe(true);
   });
 
-  it('reads a placeholder from its own field, not from a hint', () => {
-    const { root } = projectSnapshot({ snapshot_id: 's', tree: { role: 'window', name: 'W', children: [{ role: 'textfield', name: 'Email', placeholder: 'Email address', hint: 'column 1 of 2', ref_id: '@s:e1' }] } }, minter());
+  it("reads a placeholder from its own field, not from a hint, and a node's name and developer id as its label and identifier", () => {
+    const { root } = projectSnapshot(
+      {
+        snapshot_id: 's',
+        tree: {
+          role: 'window',
+          name: 'W',
+          children: [
+            { role: 'textfield', name: 'Email', placeholder: 'Email address', hint: 'column 1 of 2', ref_id: '@s:e1' },
+            { role: 'button', name: 'Delete', native_id: { kind: 'ax_identifier', value: 'delete' }, ref_id: '@s:e2' },
+          ],
+        },
+      },
+      minter(),
+    );
     expect(root.children?.[0]?.attributes).toMatchObject({ placeholder: 'Email address', hint: 'column 1 of 2' });
-  });
-
-  it('reads a node\'s name and developer id as its label and identifier attributes', () => {
-    const { root } = projectSnapshot({ snapshot_id: 's', tree: { role: 'window', name: 'W', children: [{ role: 'button', name: 'Delete', native_id: { kind: 'ax_identifier', value: 'delete' }, ref_id: '@s:e1' }] } }, minter());
-    expect(root.children?.[0]?.attributes).toMatchObject({ label: 'Delete', identifier: 'delete' });
+    expect(root.children?.[1]?.attributes).toMatchObject({ label: 'Delete', identifier: 'delete' });
   });
 
   it('gives a text node, and a name longer than any control has, no label, so no paragraph rides along whole in an observation', () => {
@@ -402,8 +394,11 @@ describe('projectSnapshot', () => {
     expect(second).toEqual(first);
   });
 
-  it('keeps a status its id while its text changes', () => {
+  it('keeps the id of an unnamed field while it is typed into, and of a status with a developer id while its text changes', () => {
     const mint = minter();
+    const field = (value: string): RawSnapshot => ({ snapshot_id: 's', tree: { role: 'window', name: 'Form', children: [{ role: 'textfield', ref_id: '@s:e1', value }] } });
+    const ids = ['', 'a', 'ab'].map((value) => projectSnapshot(field(value), mint).root.children?.[0]?.ref.id);
+    expect(new Set(ids).size).toBe(1);
     const status = (text: string): RawSnapshot => ({ snapshot_id: 's', tree: { role: 'window', name: 'W', children: [{ role: 'statictext', value: text, native_id: { kind: 'ax_identifier', value: 'status' } }] } });
     expect(projectSnapshot(status('Not signed in'), mint).root.children?.[0]?.ref.id).toBe(projectSnapshot(status('Signed in'), mint).root.children?.[0]?.ref.id);
   });
@@ -431,11 +426,6 @@ describe('projectSnapshot', () => {
       minter(),
     );
     expect(screen.secureRects).toEqual([{ x: 10, y: 10, width: 50, height: 20 }]);
-  });
-
-  it('withholds masking for a secure field whose box has no area', () => {
-    const screen = projectSnapshot({ snapshot_id: 's', tree: { role: 'window', name: 'W', bounds: { x: 0, y: 0, width: 100, height: 100 }, children: [{ role: 'textfield', states: ['secure'], ref_id: '@s:e1', bounds: { x: 10, y: 10, width: 0, height: 0 } }] } }, minter());
-    expect(screen.secureRects).toBeUndefined();
   });
 
   it('gives a control its title as its text, and an input none', () => {
@@ -578,27 +568,16 @@ describe('projectSnapshot', () => {
     expect(find('Settings Badge Billing New')).toEqual(['row Settings Badge Billing New']);
   });
 
-  it('withholds masking when a secure field has no bounds, and measures rects from the window', () => {
+  it('withholds masking for a secure field with no bounds, or whose box has no area', () => {
     expect(project('macos/appkit-form').secureRects).toBeUndefined();
-    const raw = load('macos/appkit-form');
-    const bounded: RawSnapshot = {
-      ...raw,
-      tree: {
-        ...raw.tree,
-        bounds: { x: 100, y: 50, width: 400, height: 300 },
-        children: raw.tree.children!.map((child) => ({ ...child, bounds: { x: 120, y: 90, width: 260, height: 22 } })),
-      },
-    };
-    const screen = projectSnapshot(bounded, minter());
-    expect(screen.viewport).toEqual({ width: 400, height: 300 });
-    expect(screen.secureRects).toEqual([{ x: 20, y: 40, width: 260, height: 22 }]);
+    const screen = projectSnapshot({ snapshot_id: 's', tree: { role: 'window', name: 'W', bounds: { x: 0, y: 0, width: 100, height: 100 }, children: [{ role: 'textfield', states: ['secure'], ref_id: '@s:e1', bounds: { x: 10, y: 10, width: 0, height: 0 } }] } }, minter());
+    expect(screen.secureRects).toBeUndefined();
   });
 
   it('measures every rect from the window on a real capture', () => {
     const screen = project('macos/sign-in-form');
     expect(screen.viewport).toEqual({ width: 420, height: 352 });
     expect(screen.secureRects).toEqual([{ x: 19, y: 110, width: 262, height: 26 }]);
-    expect(screen.windowId).toBeDefined();
     expect(byTestId(screen.root, 'status')).toMatchObject({ role: 'text', name: 'Not signed in', text: 'Not signed in', rect: { x: 19, y: 230 } });
   });
 

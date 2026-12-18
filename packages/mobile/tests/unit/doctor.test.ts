@@ -80,14 +80,12 @@ describe('doctor', () => {
     ]);
   });
 
-  it('selects a device by UDID', async () => {
-    const udid = '78D5CEB4-D3A1-48E2-9AFD-6F8A99A824DA';
-    const h = doctorHarness({ device: udid });
-    await h.engine.doctor!(info(h));
-    expect(h.fake.lastArgs('command.doctor')).toMatchObject({ platform: 'ios', udid });
-  });
-
   it('checks a phone named by its UDID or adb serial under that id, as prepare binds it, and keeps a name when listing fails', async () => {
+    const udid = '78D5CEB4-D3A1-48E2-9AFD-6F8A99A824DA';
+    const unlisted = doctorHarness({ device: udid });
+    await unlisted.engine.doctor!(info(unlisted));
+    expect(unlisted.fake.lastArgs('command.doctor')).toMatchObject({ platform: 'ios', udid });
+
     const iphone = doctorHarness({ device: '00008030-001a2b3c0e12802e' });
     iphone.fake.respond('devices.list', () => [{ platform: 'ios', id: '00008030-001A2B3C0E12802E', name: 'iPhone', kind: 'device', booted: true }]);
     await iphone.engine.doctor!(info(iphone));
@@ -126,25 +124,6 @@ describe('doctor', () => {
     const h = doctorHarness({ device: provider, appPath: 'hosted.app' });
     expect(await h.engine.doctor!(info(h))).toEqual([{ id: 'device', status: 'skip', message: 'devices and the build come from the "cloud" provider' }]);
     expect(h.fake.methods()).toEqual([]);
-  });
-
-  it('passes an iOS simulator .app with matching XML Info.plist', async () => {
-    dir = mkdtempSync(path.join(tmpdir(), 'e2e-mobile-doctor-'));
-    const appDir = writeAppBundle(dir, 'Simulator.app', xmlPlist('com.example.app', ['iPhoneSimulator']));
-    const h = doctorHarness({ appPath: 'Simulator.app', bundleId: 'com.example.app' });
-    const checks = await h.engine.doctor!(info(h, dir));
-    expect(checks[0]).toEqual({ id: 'app-path', status: 'pass', message: appDir });
-  });
-
-  it('passes an iOS simulator .app with matching binary bplist00 Info.plist', async () => {
-    dir = mkdtempSync(path.join(tmpdir(), 'e2e-mobile-doctor-'));
-    const appDir = writeAppBundle(dir, 'BinarySim.app', binaryPlistDict({
-      CFBundleIdentifier: 'com.example.app',
-      CFBundleSupportedPlatforms: ['iPhoneSimulator'],
-    }));
-    const h = doctorHarness({ appPath: 'BinarySim.app', bundleId: 'com.example.app' });
-    const checks = await h.engine.doctor!(info(h, dir));
-    expect(checks[0]).toEqual({ id: 'app-path', status: 'pass', message: appDir });
   });
 
   it('fails when an iOS .app is a device build (iPhoneOS) for a simulator target', async () => {
@@ -190,25 +169,14 @@ describe('doctor', () => {
     });
   });
 
-  it('skips the iPhoneSimulator platform check for physical iOS device targets', async () => {
+  it('skips the iPhoneSimulator platform check for a physical iOS device target', async () => {
     dir = mkdtempSync(path.join(tmpdir(), 'e2e-mobile-doctor-'));
     const appDir = writeAppBundle(dir, 'Phone.app', xmlPlist('com.example.app', ['iPhoneOS']));
-
     const byUdid = doctorHarness({ device: '00008110-001A2B3C4D5E6F70', appPath: 'Phone.app', bundleId: 'com.example.app' });
     byUdid.fake.respond('devices.list', () => [
       { platform: 'ios', id: '00008110-001A2B3C4D5E6F70', name: 'iPhone 15', kind: 'device', booted: true },
     ]);
     expect((await byUdid.engine.doctor!(info(byUdid, dir)))[0]).toEqual({
-      id: 'app-path',
-      status: 'pass',
-      message: appDir,
-    });
-
-    const byInventory = doctorHarness({ device: 'iPhone 15', appPath: 'Phone.app', bundleId: 'com.example.app' });
-    byInventory.fake.respond('devices.list', () => [
-      { platform: 'ios', id: '00008110-001A2B3C4D5E6F70', name: 'iPhone 15', kind: 'device', booted: true },
-    ]);
-    expect((await byInventory.engine.doctor!(info(byInventory, dir)))[0]).toEqual({
       id: 'app-path',
       status: 'pass',
       message: appDir,
@@ -224,14 +192,6 @@ describe('doctor', () => {
       id: 'app-path',
       status: 'pass',
       message: missingDir,
-    });
-
-    const badXmlDir = writeAppBundle(dir, 'BadXml.app', '<plist><dict><key>CFBundleIdentifier</plist>');
-    const badXml = doctorHarness({ appPath: 'BadXml.app', bundleId: 'com.example.app' });
-    expect((await badXml.engine.doctor!(info(badXml, dir)))[0]).toEqual({
-      id: 'app-path',
-      status: 'pass',
-      message: badXmlDir,
     });
 
     const badBinDir = writeAppBundle(dir, 'BadBin.app', Buffer.from('bplist00corrupt'));

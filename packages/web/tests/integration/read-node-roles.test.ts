@@ -770,4 +770,55 @@ describe('HTML-AAM implicit roles in Chromium role queries', () => {
     const rawFound = await handle.locate({ kind: 'custom', type: 'selector', value: 'role=form[name="Search"]' }, op);
     expect(rawFound.map((node) => node.testId)).toEqual(['search-form']);
   });
+
+  it('checks mixed state by effective role on role-overridden inputs and indeterminate radios', async () => {
+    const tab = await testPage(handle);
+    await tab.setContent(`
+      <input id="btn-mixed" type="checkbox" role="button" aria-pressed="mixed" data-testid="btn-mixed">
+      <input id="btn-pressed" type="checkbox" role="button" aria-pressed="true" data-testid="btn-pressed">
+      <input id="ind-radio" type="radio" checked data-testid="ind-radio">
+    `);
+    await tab.evaluate(() => {
+      (document.getElementById('btn-pressed') as HTMLInputElement).indeterminate = true;
+      (document.getElementById('ind-radio') as HTMLInputElement).indeterminate = true;
+    });
+    const pressedTrue = await handle.locate({ kind: 'query', query: { kind: 'role', value: { kind: 'string', value: 'button', exact: true }, states: { pressed: true } } }, op);
+    const pressedFalse = await handle.locate({ kind: 'query', query: { kind: 'role', value: { kind: 'string', value: 'button', exact: true }, states: { pressed: false } } }, op);
+    const radioTrue = await handle.locate({ kind: 'query', query: { kind: 'role', value: { kind: 'string', value: 'radio', exact: true }, states: { checked: true } } }, op);
+    const radioFalse = await handle.locate({ kind: 'query', query: { kind: 'role', value: { kind: 'string', value: 'radio', exact: true }, states: { checked: false } } }, op);
+    expect(pressedTrue.map((node) => node.testId)).toEqual(['btn-pressed']);
+    expect(pressedFalse.map((node) => node.testId)).toEqual([]);
+    expect(radioTrue.map((node) => node.testId)).toEqual([]);
+    expect(radioFalse.map((node) => node.testId)).toEqual([]);
+  });
+
+  it('excludes name-prohibited titles, time/term/mark/definition/generic labels, aria-placeholder, and editor placeholders from strict getByRole names', async () => {
+    const tab = await testPage(handle);
+    await tab.setContent(`
+      <p title="Help" data-testid="para">Plain copy</p>
+      <p role="none" aria-label="Lead" data-testid="role-none">None role</p>
+      <div role="generic" aria-label="G" data-testid="role-generic">Box</div>
+      <time aria-label="AL" data-testid="time-el">2026-12-17</time>
+      <dfn aria-label="T" data-testid="term-el">Term</dfn>
+      <mark aria-label="M" data-testid="mark-el">Mark</mark>
+      <dl><dd aria-label="D" data-testid="def-el">Def</dd></dl>
+      <textarea aria-placeholder="Details" data-testid="ta"></textarea>
+      <div contenteditable="true" role="textbox" aria-placeholder="Hello" data-placeholder="World" data-testid="ed-both"></div>
+      <div contenteditable="true" role="textbox" data-placeholder="OnlyEditor" data-testid="ed-only"></div>
+    `);
+    const locateIds = async (role: string, name: string) => (await handle.locate(byRole(role, name), op)).map((node) => node.testId);
+    expect(await locateIds('paragraph', 'Help')).toEqual([]);
+    expect(await locateIds('paragraph', '')).toEqual(['para']);
+    expect(await locateIds('none', 'Lead')).toEqual(['role-none']);
+    expect(await locateIds('generic', 'G')).toEqual([]);
+    expect(await locateIds('time', 'AL')).toEqual([]);
+    expect(await locateIds('term', 'T')).toEqual([]);
+    expect(await locateIds('mark', 'M')).toEqual([]);
+    expect(await locateIds('definition', 'D')).toEqual([]);
+    expect(await locateIds('textbox', 'Details')).toEqual([]);
+    expect(await locateIds('textbox', 'Hello')).toEqual([]);
+    expect(await locateIds('textbox', 'World')).toEqual([]);
+    expect(await locateIds('textbox', 'OnlyEditor')).toEqual([]);
+    expect(await locateIds('textbox', '')).toEqual(['ta', 'ed-both', 'ed-only']);
+  });
 });

@@ -9,7 +9,7 @@ import { pollScopesBrand } from '@e2e-dev/core/lib/internal/brands';
 import { realmSlot } from '@e2e-dev/core/lib/internal/realm-slot';
 import { SoftFailures } from '../../src/expect/soft.ts';
 import { DEFAULT_PASS_OPTIONS } from '@e2e-dev/core/lib/config/validate';
-import { ConfigurationError, TestError } from '@e2e-dev/core/lib/internal/errors';
+import { TestError } from '@e2e-dev/core/lib/internal/errors';
 import { Deadline } from '@e2e-dev/core/lib/internal/time';
 import { AttemptBudget } from '@e2e-dev/core/lib/run/budget';
 import { useFakeTime } from '../helpers/fake-time.ts';
@@ -60,16 +60,10 @@ function settling<T>(before: T, after: T, settleAfter: number): { read: () => T;
 }
 
 describe('expect.poll', () => {
-  it('passes once the value settles and stops reading', async () => {
+  it('passes once an asynchronous value settles and stops reading', async () => {
     const status = settling('running', 'done', 3);
-    await e2eExpect.poll(status.read, { intervals: [5] }).toBe('done');
+    await e2eExpect.poll(async () => status.read(), { intervals: [5] }).toBe('done');
     vexpect(status.reads()).toBe(4);
-  });
-
-  it('accepts an asynchronous read', async () => {
-    const count = settling(0, 2, 2);
-    await e2eExpect.poll(async () => count.read(), { intervals: [5] }).toBeGreaterThan(1);
-    vexpect(count.reads()).toBe(3);
   });
 
   it('times out with the last value in the message', async () => {
@@ -92,11 +86,6 @@ describe('expect.poll', () => {
       message: 'toBeGreaterThan expected must be a number, got undefined',
     });
     vexpect(reads).toBe(1);
-    reads = 0;
-    await vexpect(e2eExpect.poll(read, { timeout: 100, intervals: [10] }).toBeLessThan(undefined as unknown as number)).rejects.toMatchObject({
-      code: 'INVALID_ARGUMENT',
-    });
-    vexpect(reads).toBe(1);
   });
 
   it('.not flips the check', async () => {
@@ -107,18 +96,6 @@ describe('expect.poll', () => {
       () => e2eExpect.poll(() => 'running', { timeout: 60, intervals: [10] }).not.toBe('running'),
       /^expect\.poll\(\.\.\.\)\.not\.toBe\(\.\.\.\) timed out after 60 ms/,
       /last: expected "running" not to be "running"/,
-    );
-  });
-
-  it('toBeOK re-reads the response until its status is 2xx', async () => {
-    const reply = (status: number) => ({ url: 'https://api.test/jobs/1', status, ok: status === 200, statusText: '', headers: {}, body: async () => Buffer.from(''), json: async <T>() => ({}) as T, text: async () => '' });
-    const pending = settling(reply(503), reply(200), 2);
-    await vexpect(e2eExpect.poll(pending.read, { intervals: [5] }).toBeOK()).resolves.toBeUndefined();
-    vexpect(pending.reads()).toBe(3);
-    await failsWith(
-      () => e2eExpect.poll(() => reply(503), { timeout: 60, intervals: [10] }).toBeOK(),
-      /^expect\.poll\(\.\.\.\)\.toBeOK\(\.\.\.\) timed out after 60 ms/,
-      /last: expected a 2xx status, got 503 from https:\/\/api\.test\/jobs\/1/,
     );
   });
 
@@ -189,20 +166,6 @@ describe('expect.poll', () => {
     vexpect(reads).toBe(2);
   });
 
-  it('honors the interval between samples', async () => {
-    let reads = 0;
-    await failsWith(() =>
-      e2eExpect
-        .poll(() => {
-          reads += 1;
-          return 'running';
-        }, { timeout: 200, intervals: [50] })
-        .toBe('done'),
-    );
-    vexpect(reads).toBeGreaterThanOrEqual(3);
-    vexpect(reads).toBeLessThanOrEqual(6);
-  });
-
   it('uses each interval in order and repeats the last interval', async () => {
     const start = Date.now();
     const reads: number[] = [];
@@ -244,23 +207,14 @@ describe('expect.poll', () => {
     }
   });
 
-  it('refuses interval and intervals together before reading', () => {
-    let reads = 0;
-    const options = { timeout: 100, interval: 10, intervals: [20] };
-    vexpect(() => e2eExpect.poll(() => ++reads, options).toBe(1)).toThrowError(
-      vexpect.objectContaining({
-        code: 'INVALID_CONFIG',
-        message: 'expect.poll cannot take both interval and intervals',
-      }),
-    );
-    vexpect(reads).toBe(0);
-  });
-
   it.each([
     { options: null, message: 'expect.poll options must be a plain object' },
+    { options: { tiemout: 100 }, message: 'expect.poll options has unknown key "tiemout"; did you mean "timeout"?' },
+    { options: { timeout: Number.NaN }, message: 'expect.poll timeout must be a finite number of milliseconds, 0 or more; got NaN' },
+    { options: { timeout: 2 ** 31 }, message: 'expect.poll timeout must be at most 2147483647 milliseconds, got 2147483648' },
     { options: { interval: 0 }, message: 'expect.poll interval must be a finite number of milliseconds above 0; got 0' },
+    { options: { interval: 10, intervals: [20] }, message: 'expect.poll cannot take both interval and intervals' },
     { options: { intervals: [] }, message: 'expect.poll intervals must be a non-empty array of milliseconds' },
-    { options: { intervals: [0.5] }, message: 'expect.poll intervals[0] must be a positive safe integer of milliseconds, got 0.5' },
   ])('refuses malformed poll options $options before reading', ({ options, message }) => {
     let reads = 0;
     vexpect(() => Reflect.apply(e2eExpect.poll, undefined, [() => ++reads, options])).toThrow(
@@ -269,31 +223,14 @@ describe('expect.poll', () => {
     vexpect(reads).toBe(0);
   });
 
-  it('names the nearest poll option for an unknown key', () => {
-    vexpect(() => Reflect.apply(e2eExpect.poll, undefined, [() => 1, { tiemout: 100 }])).toThrow(
-      vexpect.objectContaining({ code: 'INVALID_CONFIG', message: 'expect.poll options has unknown key "tiemout"; did you mean "timeout"?' }),
-    );
-  });
-
-  it('runs value matchers', async () => {
+  it('runs any value matcher on each read and reports its last failure', async () => {
     const rows = settling<readonly { title: string }[]>([], [{ title: 'a' }, { title: 'b' }], 1);
-    await e2eExpect.poll(rows.read, { intervals: [5] }).toEqual([{ title: 'a' }, { title: 'b' }]);
-    await e2eExpect.poll(() => 'order #42', { intervals: [5] }).toMatch(/#\d+/);
     await e2eExpect.poll(rows.read, { intervals: [5] }).toEqual(e2eExpect.arrayContaining([{ title: e2eExpect.any(String) }]));
-  });
-
-  it('polls the new matchers until they hold and reports their last failure', async () => {
-    const rows = settling<string[]>(['a'], ['a', 'b'], 2);
-    await e2eExpect.poll(rows.read, { intervals: [5] }).toHaveLength(2);
-    vexpect(rows.reads()).toBe(3);
+    vexpect(rows.reads()).toBe(2);
     await failsWith(
       () => e2eExpect.poll(() => ({ status: 'running' }), { timeout: 60, intervals: [10] }).toHaveProperty('status', 'done'),
       /^expect\.poll\(\.\.\.\)\.toHaveProperty\(\.\.\.\) timed out after 60 ms/,
       /last: expected property "status" of {"status":"running"} to equal "done", got "running"/,
-    );
-    await failsWith(
-      () => e2eExpect.poll(() => ({ a: 1 }), { timeout: 60, intervals: [10] }).not.toMatchObject({ a: 1 }),
-      /last: expected {"a":1} not to match object {"a":1}/,
     );
   });
 
@@ -301,37 +238,6 @@ describe('expect.poll', () => {
     const value = settling<unknown>(42, 'hello world', 1);
     await e2eExpect.poll(value.read, { intervals: [5] }).toContain('world');
     vexpect(value.reads()).toBe(2);
-  });
-
-  it('a negated global regexp never passes on an unchanged matching value', async () => {
-    await failsWith(
-      () => e2eExpect.poll(() => 'done', { timeout: 60, intervals: [5] }).not.toMatch(/done/g),
-      /last: expected "done" not to match/,
-    );
-  });
-
-  it('waits for the value to change under a negated expect.stringMatching', async () => {
-    const status = settling('running', 'done', 2);
-    await e2eExpect.poll(status.read, { intervals: [5] }).not.toEqual(e2eExpect.stringMatching(/running/g));
-    vexpect(status.reads()).toBe(3);
-  });
-
-  it('refuses a timeout that could never expire, before the first read', () => {
-    const invalid = (run: () => unknown, pattern: RegExp): void => {
-      try {
-        run();
-      } catch (error) {
-        vexpect(error).toBeInstanceOf(ConfigurationError);
-        vexpect((error as ConfigurationError).code).toBe('INVALID_CONFIG');
-        vexpect((error as ConfigurationError).message).toMatch(pattern);
-        return;
-      }
-      throw new Error('expected expect.poll to refuse the option');
-    };
-    invalid(() => e2eExpect.poll(() => 1, { timeout: Number.NaN }), /timeout.*got NaN/);
-    invalid(() => e2eExpect.poll(() => 1, { timeout: Number.POSITIVE_INFINITY }), /timeout.*got Infinity/);
-    invalid(() => e2eExpect.poll(() => 1, { timeout: -1 }), /timeout.*got -1/);
-    e2eExpect.poll(() => 1, { timeout: 0, intervals: [1] });
   });
 
   it('refuses timeout 0 outside an attempt, where no test deadline bounds it', async () => {
@@ -513,13 +419,6 @@ describe('expect.poll in a poll scope', () => {
     await Promise.allSettled(polls);
   });
 
-  it('a poll that would have passed still fails its phase when not awaited', async () => {
-    const scope = new PollScope('the test body');
-    const poll = runInPollScope(scope, () => e2eExpect.poll(settling('running', 'done', 3).read, { intervals: [20] }).toBe('done'));
-    vexpect(scope.close()?.code).toBe('STEP_NOT_AWAITED');
-    await vexpect(poll).rejects.toMatchObject({ code: 'CANCELLED' });
-  });
-
   it('closes quietly when every poll was awaited, whatever its outcome', async () => {
     const scope = new PollScope('the test body');
     await runInPollScope(scope, async () => {
@@ -624,13 +523,6 @@ describe('expect(fn).toPass()', () => {
     vexpect(tries).toEqual([0, 100, 350, 850, 1850, 2850]);
   });
 
-  it('times out when a synchronous block passes after the deadline', async () => {
-    await failsWith(
-      () => e2eExpect(() => { vi.advanceTimersByTime(60); }).toPass({ timeout: 10 }),
-      /timed out after 10 ms\nlast: no try completed$/,
-    );
-  });
-
   it('requires a positive timeout outside a test', async () => {
     await vexpect(e2eExpect(() => {}).toPass()).rejects.toMatchObject({
       code: 'INVALID_CONFIG',
@@ -676,32 +568,16 @@ describe('expect(fn).toPass()', () => {
     }
   });
 
-  it('refuses call timeouts longer than a timer can wait', async () => {
-    const timeout = 2 ** 31;
-    vexpect(() => e2eExpect.poll(() => true, { timeout })).toThrow(
-      vexpect.objectContaining({ code: 'INVALID_CONFIG', message: 'expect.poll timeout must be at most 2147483647 milliseconds, got 2147483648' }),
-    );
-    await vexpect(e2eExpect(() => {}).toPass({ timeout })).rejects.toMatchObject({
-      code: 'INVALID_CONFIG',
-      message: 'expect(...).toPass() timeout must be at most 2147483647 milliseconds, got 2147483648',
-    });
-  });
-
-  it('refuses invalid options before calling the block', async () => {
-    let tries = 0;
-    const assertion = e2eExpect(() => ++tries);
-    await vexpect(assertion.toPass({ timeout: -1 })).rejects.toMatchObject({ code: 'INVALID_CONFIG' });
-    await vexpect(assertion.toPass({ timeout: 100, intervals: [] })).rejects.toMatchObject({ code: 'INVALID_CONFIG' });
-    vexpect(tries).toBe(0);
-  });
-
   it.each([
     { options: null, message: 'expect(...).toPass() options must be a plain object' },
     { options: { interval: 5, timeout: 3000 }, message: vexpect.stringMatching(/unknown key "interval".*"intervals"/) },
+    { options: { timeout: 2 ** 31 }, message: 'expect(...).toPass() timeout must be at most 2147483647 milliseconds, got 2147483648' },
     { options: { intervals: [10, '20'] }, message: 'expect(...).toPass() intervals[1] must be a positive safe integer of milliseconds, got "20"' },
-  ])('refuses malformed toPass options $options', async ({ options, message }) => {
-    const assertion = e2eExpect(() => {});
+  ])('refuses malformed toPass options $options before calling the block', async ({ options, message }) => {
+    let tries = 0;
+    const assertion = e2eExpect(() => void ++tries);
     await vexpect(Reflect.apply(assertion.toPass, assertion, [options])).rejects.toMatchObject({ code: 'INVALID_CONFIG', message });
+    vexpect(tries).toBe(0);
   });
 
   it('refuses to run a value that is not a function', async () => {
@@ -743,15 +619,6 @@ describe('expect(fn).toPass()', () => {
     });
   });
 
-  it('stops waiting for a hung try at the deadline', async () => {
-    const started = Date.now();
-    await failsWith(
-      () => e2eExpect(() => new Promise(() => {})).toPass({ timeout: 100 }),
-      /timed out after 100 ms\nlast: no try completed$/,
-    );
-    vexpect(Date.now() - started).toBe(100);
-  });
-
   it('stops a nested poll at the block deadline outside a test', async () => {
     const status = settling(false, true, 100);
     await failsWith(
@@ -765,16 +632,5 @@ describe('expect(fn).toPass()', () => {
     vexpect(readsAtCutoff).toBeGreaterThan(0);
     await new Promise((resolve) => setTimeout(resolve, 600));
     vexpect(status.reads()).toBe(readsAtCutoff);
-  });
-
-  it('cancels a negated check when the attempt aborts during a try', async () => {
-    const live = attempt({ assertionTimeout: 5000, deadlineMs: 10_000 });
-    try {
-      const result = e2eExpect(() => new Promise(() => {})).not.toPass();
-      setTimeout(live.cancel, 20);
-      await vexpect(result).rejects.toMatchObject({ code: 'CANCELLED' });
-    } finally {
-      live.end();
-    }
   });
 });

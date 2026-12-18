@@ -642,6 +642,8 @@ export interface SettleOptions<T> {
   readonly changedFrom?: PendingChange | undefined;
   /** The shape `changedFrom` is compared against; defaults to `shapeOf`. */
   readonly changeShapeOf?: ((value: T) => string | undefined) | undefined;
+  /** Evidence outside the shape that two stable captures confirm the pending action. */
+  readonly confirmsChange?: ((previous: T, current: T) => boolean) | undefined;
   /**
    * Whether a capture is a screen in transition rather than a screen: an
    * empty document between two pages, say. After an action, such a capture
@@ -706,10 +708,12 @@ export async function settleObservation<T>(
       clock.remainingMs() > pollMs
     ) {
       await sleep(pollMs, clock.signal);
+      const previous = value;
       value = await capture();
       const next = shapeOf(value);
       if (next === undefined) return value;
       held = next === shape && !transitional(value);
+      if (held && options.confirmsChange?.(previous, value) === true) return value;
       shape = next;
     }
   }

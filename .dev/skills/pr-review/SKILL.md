@@ -24,7 +24,7 @@ Focus on:
 - **Every changed public surface**: show all of them in `### Public API` (test/config/CLI, `e2e/*`, `@e2e-dev/core*`, engines, providers, reporters, CLI flags, wire schemas, error codes).
 - **Broken counterparts**: flag only counterparts that are now broken or misleading for users (never ask for `AGENTS.md` edits or drive-by cross-engine parity). Never ask to document implementation details or low-value bugfix caveats in `docs/` or `skills/`; flag PRs that add them, or that stuff API specs or platform quirks into `skills/e2e/` (see `.dev/skills/authoring-docs/SKILL.md`).
 - **Changesets**: flag only missing changesets for user-visible `packages/*` changes, wrong `0.x` bumps, internal error codes/details leaked to users, or `**Breaking:**` on an unaffected package. Never nitpick formatting.
-- **Real defects**: wrong behavior or missed root cause; swallowed errors, unbounded waits, unhelpful error messages; stale/half-updated state; leaked processes/sockets/timers; leaky public APIs; security invariant breaks (`SECURITY.md`); genuinely over-engineered abstractions; tests that cannot fail; unreachable code.
+- **Real defects**: wrong behavior or missed root cause; swallowed errors, unbounded waits, unhelpful error messages; stale/half-updated state; leaked processes/sockets/timers; leaky public APIs; security invariant breaks (`SECURITY.md`); genuinely over-engineered abstractions; tests that cannot fail or fail the test value bar in `.dev/skills/writing-tests/SKILL.md` (unreachable/synthetic inputs, internal mock call lists, redundant same-branch proliferation); unreachable code.
 
 ## 3. Check what CI skipped
 

@@ -194,14 +194,15 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
 
   /**
    * Whether the element's `checked` or `pressed` state is mixed, as
-   * Playwright's role selector reads it: an indeterminate checkbox,
-   * `aria-checked="mixed"` on a role that takes it (a native checkbox or
-   * radio keeps its own state), or `aria-pressed="mixed"` on a button.
+   * Playwright's role selector reads it: an indeterminate checkbox or radio
+   * whose effective role takes `checked`, `aria-checked="mixed"` on a role
+   * that takes it, or `aria-pressed="mixed"` on a button.
    */
   const isMixed = (el: Element, role: string | null): boolean => {
-    if (el instanceof HTMLInputElement && (el.type === 'checkbox' || el.type === 'radio')) return el.type === 'checkbox' && el.indeterminate;
     if (role === 'button') return (el.getAttribute('aria-pressed') ?? '').toLowerCase() === 'mixed';
-    return role !== null && ARIA_CHECKED_ROLES.indexOf(role) !== -1 && (el.getAttribute('aria-checked') ?? '').toLowerCase() === 'mixed';
+    if (role === null || ARIA_CHECKED_ROLES.indexOf(role) === -1) return false;
+    if (el instanceof HTMLInputElement && (el.type === 'checkbox' || el.type === 'radio')) return el.indeterminate;
+    return (el.getAttribute('aria-checked') ?? '').toLowerCase() === 'mixed';
   };
 
   /** ARIA uses the first recognized token, then native semantics if none is recognized. */
@@ -1258,8 +1259,17 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     return fits && !isHidden(parent);
   });
 
+  /** Whether ARIA prohibits author naming on `role`, matching Playwright's role-name exclusion list (`presentation`, not `none`). */
+  const prohibitsName = (role: string): boolean =>
+    role === 'definition'
+    || role === 'mark'
+    || role === 'term'
+    || role === 'time'
+    || NAME_PROHIBITED_ROLES.indexOf(role) !== -1;
+
   /** The element's accessible name when it reads as `role`. With `accnameOnly`, only W3C accname name-from-content roles derive a name from text content. */
   const nameAs = (el: Element, role: string | null, accnameOnly = false): string | null => {
+    if (accnameOnly && role !== null && prohibitsName(role)) return null;
     // accname reads a labelledby reference (2B) before the element's own aria-label (2C).
     const referenced = referencedNamesOf(el, nameWalk([], true));
     if (referenced !== null) return referenced.join(' ');
@@ -1319,8 +1329,8 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
       const placeholder = el.getAttribute('placeholder');
       if (placeholder !== null && placeholder.trim() !== '') return placeholder.trim();
       const ariaPlaceholder = el.getAttribute('aria-placeholder');
-      if (ariaPlaceholder !== null && ariaPlaceholder.trim() !== '') return ariaPlaceholder.trim();
-      if (isEditingHost(el)) return editorPlaceholderOf(el);
+      if (!accnameOnly && ariaPlaceholder !== null && ariaPlaceholder.trim() !== '') return ariaPlaceholder.trim();
+      if (!accnameOnly && isEditingHost(el)) return editorPlaceholderOf(el);
     }
     return null;
   };
@@ -2387,7 +2397,9 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
         || hasAttribute.call(target, 'title')
         || (((target as Element & { ariaLabelledByElements?: readonly Element[] | null }).ariaLabelledByElements?.length ?? 0) > 0);
       if (
-        (NAME_FROM_CONTENT_ROLES.has(node.role) && !ACCNAME_CONTENT_ROLES.has(node.role))
+        prohibitsName(node.role)
+        || (isPlaceholderNamed(el, node.role) && (hasAttribute.call(el, 'aria-placeholder') || (isEditingHost(el) && editorPlaceholderOf(el) !== null)))
+        || (NAME_FROM_CONTENT_ROLES.has(node.role) && !ACCNAME_CONTENT_ROLES.has(node.role))
         || associatedLabels(el).some(needsAccname)
         || (caption !== undefined && needsAccname(caption))
         || (el instanceof HTMLInputElement && (el.type === 'file' || el.type === 'button' || el.type === 'submit' || el.type === 'reset'))

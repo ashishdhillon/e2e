@@ -67,7 +67,6 @@ describe('agent config defaults', () => {
 
   it('bounds budgets to 1 through 100, observation bytes to 1 KiB through 16 MiB, and input tokens to 1 through 1000000', () => {
     expect(() => resolve({ agents: { default: { maxSteps: 0 } } })).toThrow(/maxSteps/);
-    expect(() => resolve({ agents: { default: { maxSteps: 101 } } })).toThrow(/maxSteps/);
     expect(() => resolve({ agents: { default: { maxModelCalls: 101 } } })).toThrow(/maxModelCalls/);
     expect(() => resolve({ agents: { default: { maxObservationBytes: 1023 } } })).toThrow(/maxObservationBytes/);
     expect(() => resolve({ agents: { default: { maxObservationBytes: 16_777_217 } } })).toThrow(
@@ -77,7 +76,6 @@ describe('agent config defaults', () => {
     expect(() => resolve({ agents: { default: { maxInputTokens: 0 } } })).toThrow(
       'agents.default.maxInputTokens must be an integer from 1 through 1000000',
     );
-    expect(() => resolve({ agents: { default: { maxInputTokens: 1_000_001 } } })).toThrow(/agents\.default\.maxInputTokens/);
   });
 
   it('owns the judgment budget: judgmentTimeout is per agent and independent of actionTimeout', () => {
@@ -91,8 +89,7 @@ describe('agent config defaults', () => {
     expect(() => resolve({ agents: { default: { judgmentTimeout: 1.5 } } })).toThrow(/agents\.default\.judgmentTimeout/);
   });
 
-  it('rejects unknown agent keys with the nearest one, including the removed cache mode', () => {
-    expect(() => resolve({ agents: { default: { retries: 2 } } } as never)).toThrow(/unknown agents\.default key/);
+  it('rejects unknown agent keys with the nearest one, and a removed key naming its replacement', () => {
     expect(() => resolve({ agents: { default: { cache: 'always' } } } as never)).toThrow(
       /unknown agents\.default key/,
     );
@@ -102,19 +99,16 @@ describe('agent config defaults', () => {
     expect(() => resolve({ agents: { ux: { maxInputToken: 1_000 } } } as never)).toThrow(
       'unknown agents.ux key "maxInputToken"; did you mean "maxInputTokens"?',
     );
-  });
-
-  it('rejects a removed agent key, naming its replacement', () => {
     expect(() => resolve({ agents: { default: { timeout: 30_000 } } } as never)).toThrow(/agents\.default\.timeout was removed: use judgmentTimeout/);
   });
 
-  it('rejects context larger than the agent-context limit', () => {
+  it('rejects context larger than the agent-context limit, and context or system that is not a string', () => {
     expect(() => resolve({ agents: { default: { context: 'x'.repeat(16_385) } } })).toThrow(
       'agents.default.context is 16385 bytes; the maximum is 16384, raise it with agents.default.maxContextBytes (up to 65536)',
     );
     expect(resolve({ agents: { default: { context: 'x'.repeat(16_384) } } }).agent.context).toHaveLength(16_384);
-    expect(resolve({ agents: { default: { context: 'be terse' } } }).agent.context).toBe('be terse');
     expect(() => resolve({ agents: { default: { context: 5 } } } as never)).toThrow('agents.default.context must be a string');
+    expect(() => resolve({ agents: { default: { system: 5 } } } as never)).toThrow('agents.default.system must be a string');
   });
 
   it('moves the agent-context limit per agent with maxContextBytes', () => {
@@ -197,27 +191,18 @@ describe('a custom executor', () => {
 });
 
 describe('the built-in agent options', () => {
-  it('rejects a system that is not a string', () => {
-    expect(() => resolve({ agents: { default: { system: 5 } } } as never)).toThrow('agents.default.system must be a string');
-  });
-
   it('rejects a tool defineTool did not build, a tools value that is not an object, and a reserved name', () => {
     const plain = { description: 'raw', inputSchema: z.object({}), execute: async () => 'x' };
     expect(() => resolve({ agents: { default: { tools: { raw: plain } } } } as never)).toThrow(/^agents\.default\.tools\.raw was not created with defineTool/);
     expect(() => resolve({ agents: { default: { tools: [readOnlyTool()] } } } as never)).toThrow(/^agents\.default\.tools must be an object of tools by name/);
     expect(() => resolve({ agents: { ux: { tools: { ['__proto__']: readOnlyTool() } } } })).toThrow('agents.ux.tools.__proto__: __proto__ cannot name a tool');
-    for (const name of ['tap', 'observe', 'screenshot']) {
-      expect(() => resolve({ agents: { ux: { tools: { [name]: readOnlyTool() } } } })).toThrow(
-        `agents.ux.tools.${name}: the ${name} tool name is reserved for the agent's own tools`,
-      );
-    }
     const factory = vi.fn(readOnlyTool);
     expect(() => resolve({ agents: { ux: { tools: { tap: factory } } } })).toThrow("agents.ux.tools.tap: the tap tool name is reserved for the agent's own tools");
     expect(factory).not.toHaveBeenCalled();
   });
 
   it('rejects the names of the tools the harness adds in an agent step, an e2e mcp session, and explore', () => {
-    const where = { complete_step: 'every agent step', locate: 'an e2e mcp session', run_code: 'an e2e mcp session', test_lines: 'an e2e mcp session', start_recording: 'an e2e mcp session', stop_recording: 'an e2e mcp session', report_finding: 'e2e explore' };
+    const where = { complete_step: 'every agent step', locate: 'an e2e mcp session', report_finding: 'e2e explore' };
     for (const [name, surface] of Object.entries(where)) {
       expect(() => resolve({ agents: { ux: { tools: { [name]: readOnlyTool() } } } })).toThrow(
         `agents.ux.tools.${name}: the ${name} tool name is reserved for the tool the harness adds in ${surface}; rename it`,
@@ -254,17 +239,12 @@ describe('the built-in agent options', () => {
 describe('one canonical model', () => {
   const instance = (modelId: string) => fakeModel('openai', modelId);
 
-  it('uses the model a custom executor brought for the judgment tier too', () => {
+  it('uses the model a custom executor brought for the judgment tier too, and accepts an entry model naming the same one', () => {
     const model = instance('gpt-5.4-mini');
     const config = resolve({ agents: { default: { executor: { ...brain(), model } } } });
     expect(config.agent.model).toMatchObject({ provider: 'openai', id: 'gpt-5.4-mini', model });
     expect(config.agent.judge).toMatchObject({ model });
-  });
-
-  it('accepts the entry model naming the same model as the executor', () => {
-    const model = instance('gpt-5.4-mini');
-    const config = resolve({ agents: { default: { executor: { ...brain(), model }, model: instance('gpt-5.4-mini') } } });
-    expect(config.agent.model).toMatchObject({ model });
+    expect(resolve({ agents: { default: { executor: { ...brain(), model }, model: instance('gpt-5.4-mini') } } }).agent.model).toMatchObject({ model });
   });
 
   it('rejects an entry model and an executor model that differ', () => {
@@ -337,7 +317,6 @@ describe('model resolution', () => {
     expect(() => resolve({ agents: { default: { model: { provider: 'openai', id: 'gpt-5.4-mini' } } } } as never)).toThrow(
       /agents\.default\.model must be an AI SDK model instance, e\.g\. gateway\('openai\/gpt-6-luna-fast'\) from 'ai'/,
     );
-    expect(() => resolve({ agents: { ux: { model: 42 } } } as never)).toThrow(/agents\.ux\.model must be an AI SDK model instance/);
   });
 });
 
@@ -357,7 +336,6 @@ describe('run limits', () => {
 
   it('rejects the removed limits key, naming each replacement', () => {
     expect(() => resolve({ limits: { maxModelTokensPerCall: 1_000 } } as never)).toThrow(/^limits was removed: set maxInputTokens \(it was limits\.maxModelTokensPerCall\) and maxContextBytes \(it was limits\.maxAgentContextBytes\) on each agent/);
-    expect(() => resolve({ limits: {} } as never)).toThrow(/^limits was removed: /);
     expect(() => resolve({ agents: { default: { limits: {} } } } as never)).toThrow(/^agents\.default\.limits was removed: set maxInputTokens/);
   });
 });

@@ -27,7 +27,8 @@
     ".claude/skills/ship-pr/**",
     ".claude/skills/verify/**",
     ".claude/skills/writing-changesets/**",
-    ".claude/skills/writing-pr/**"
+    ".claude/skills/writing-pr/**",
+    ".claude/skills/writing-tests/**"
   ],
   "rules": {
     // Sequential execution is the contract of a test runner, not a perf bug.

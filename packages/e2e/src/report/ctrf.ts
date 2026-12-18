@@ -8,7 +8,7 @@
 
 import path from 'node:path';
 import { recordedText, sanitizeRecordedText } from '@e2e-dev/core/lib/internal/errors';
-import { builtin } from './builtin-id.ts';
+import { builtinFile } from './builtin-id.ts';
 import type { Reporter } from '../run-types.ts';
 import type { Report1Document, ReportError, ReportResult, ReportSerialGroup, ReportStep } from './build.ts';
 import { repeatSuffix } from './format.ts';
@@ -448,17 +448,9 @@ export interface CtrfReporterOptions {
  * when the report itself was not written.
  */
 export function ctrf(options: CtrfReporterOptions = {}): Reporter {
-  return builtin('ctrf', {
-    name: 'ctrf',
-    reportFiles: (run) =>
-      run.reportPath === undefined
-        ? []
-        : [
-            {
-              path: options.outputFile ?? path.join(run.outputDir, 'ctrf.json'),
-              content: renderCtrfReport(run.report, { artifactsDir: attachmentBase(run), redact: run.redact }),
-              label: 'CTRF',
-            },
-          ],
-  });
+  return builtinFile('ctrf', (run) => ({
+    path: options.outputFile ?? path.join(run.outputDir, 'ctrf.json'),
+    content: renderCtrfReport(run.report, { artifactsDir: attachmentBase(run), redact: run.redact }),
+    label: 'CTRF',
+  }));
 }

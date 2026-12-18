@@ -7,12 +7,12 @@
  */
 
 import type { Protocol } from 'devtools-protocol';
-import { callAborted, EngineError, raceAbort, TestError, withTimeout } from '@e2e-dev/core/engine';
+import { callAborted, EngineError, raceAbort, sleep, TestError, withTimeout } from '@e2e-dev/core/engine';
 import { READER_INIT_SCRIPTS, REGISTRY_KEY, unreachableReason } from '@e2e-dev/dom';
 import type { ClockCall } from '../clock.ts';
 import type { WebMedia } from '../media.ts';
 import { invalidState } from '../support.ts';
-import type { Connection, Session } from './cdp/connection.ts';
+import { ProtocolError, type Connection, type Session } from './cdp/connection.ts';
 import { HeldInput, Keyboard, Mouse, type DragProbe } from './cdp/input.ts';
 import { isNavigationRaceError, PageScriptError, PRE_MUTATION_DETACHED, stale } from './errors.ts';
 import { CLOCK_INIT_SCRIPT, clockControl } from './in-page/clock.ts';
@@ -32,6 +32,10 @@ const CONTEXT_WAIT_MS = 10_000;
 
 /** How long `title()` waits on a page that does not answer before it reports no title. */
 const TITLE_TIMEOUT_MS = 1_000;
+
+/** Chromium rejects top-level Page commands with -32000 during the few ms after renderer commit before the browser marks the new RenderFrameHost active. */
+const COMMITTING_PAGE = /Not attached to an active page/;
+const COMMIT_RETRY_MS = 10;
 
 /** Installs isolated-world capture listeners to detect whether a mousemove starts an un-prevented HTML5 drag. */
 const ARM_DRAG_PROBE = `function () {
@@ -522,6 +526,11 @@ function buildUserAgentMetadata(userAgent: string): Protocol.Emulation.UserAgent
   }
   if (userAgent.includes('ARM')) architecture = 'arm';
   return { mobile: /\bMobile\b/i.test(userAgent), model: '', architecture, platform, platformVersion };
+}
+
+/** Whether a frame with no world yet has a document that would paint: one that committed anything but an empty `about:blank`. */
+export function paintsWithoutWorld(frame: Pick<CdpFrame, 'mainWorldId' | 'url'>): boolean {
+  return frame.mainWorldId === undefined && frame.url !== '' && frame.url !== 'about:blank';
 }
 
 export class CdpPage {
@@ -1223,6 +1232,23 @@ export class CdpPage {
     }
   }
 
+  /** Whether any live frame that did not fail setup has committed a non-blank URL without a main execution context yet. */
+  hasPendingFrameWorld(): boolean {
+    for (const frame of this.frameStates.values()) {
+      if (!this.setupFailed(frame.frameId) && paintsWithoutWorld(frame)) return true;
+    }
+    return false;
+  }
+
+  /** Waits until every non-failed non-blank frame has a live main execution context (or detaches). */
+  waitForFrameWorlds(timeoutMs: number, signal?: AbortSignal): Promise<void> {
+    if (!this.hasPendingFrameWorld()) return Promise.resolve();
+    return this.waitFor(() => {
+      if (this.crashedFlag) throw new EngineError('ENGINE_FAILURE', 'screenshot waiting for frames to settle: the page crashed', { retryable: false });
+      return this.hasPendingFrameWorld() ? undefined : true;
+    }, timeoutMs, 'screenshot waiting for frames to settle', signal).then(() => undefined);
+  }
+
   /** Waits for the main frame's current document (or one newer than `beforeLoaderId`) to reach `waitUntil`. */
   waitForLoadState(waitUntil: WaitUntil, timeoutMs: number, signal?: AbortSignal, beforeLoaderId?: string): Promise<void> {
     return this.settle(beforeLoaderId, waitUntil, timeoutMs, signal, 'load state');
@@ -1344,10 +1370,20 @@ export class CdpPage {
   /** Reloads the main frame's document and waits for the new one to reach `waitUntil`. */
   async reload(options: Omit<NavigateOptions, 'checkRouteAbort' | 'appUnreachable' | 'referrer'>): Promise<void> {
     const deadline = Date.now() + options.timeoutMs;
-    const before = this.live(this.mainFrameId).loaderId;
-    const beforeCommit = this.documents;
+    let before = this.live(this.mainFrameId).loaderId;
+    let beforeCommit = this.documents;
     options.signal?.throwIfAborted();
-    await this.raceWait(this.session.send('Page.reload', {}), Math.max(1, deadline - Date.now()), options.signal, 'reload');
+    await this.sendActivePage(
+      () => {
+        // Re-read before each attempt so a navigation finishing during a commit-gap retry cannot satisfy this reload.
+        before = this.live(this.mainFrameId).loaderId;
+        beforeCommit = this.documents;
+        return this.session.send('Page.reload', {});
+      },
+      deadline,
+      options.signal,
+      'reload',
+    );
     await this.settle(before, options.waitUntil ?? 'load', Math.max(1, deadline - Date.now()), options.signal, 'reload', undefined, beforeCommit);
     this.throwIfErrorPage();
   }
@@ -1372,14 +1408,28 @@ export class CdpPage {
   private async traverse(delta: -1 | 1, options: Omit<NavigateOptions, 'checkRouteAbort' | 'appUnreachable' | 'referrer'>): Promise<void> {
     const direction = delta < 0 ? 'back' : 'forward';
     const deadline = Date.now() + options.timeoutMs;
-    const { currentIndex, entries } = await this.raceWait(this.session.send('Page.getNavigationHistory'), Math.max(1, deadline - Date.now()), options.signal, 'navigation');
-    const entry = entries[currentIndex + delta];
-    if (entry === undefined) throw new EngineError('NOT_ACTIONABLE', `the tab has no page to go ${direction} to`, { retryable: false });
-    options.signal?.throwIfAborted();
-    const before = this.live(this.mainFrameId).loaderId;
-    const documents = this.documents;
-    const within = this.withinDocument;
-    await this.raceWait(this.session.send('Page.navigateToHistoryEntry', { entryId: entry.id }), Math.max(1, deadline - Date.now()), options.signal, 'navigation');
+    const { before, documents, within } = await this.sendActivePage(
+      async (attemptSignal) => {
+        const { currentIndex, entries } = await this.session.send('Page.getNavigationHistory');
+        const entry = entries[currentIndex + delta];
+        if (entry === undefined) throw new EngineError('NOT_ACTIONABLE', `the tab has no page to go ${direction} to`, { retryable: false });
+        options.signal?.throwIfAborted();
+        attemptSignal.throwIfAborted();
+        if (Date.now() >= deadline) {
+          throw new EngineError('OPERATION_TIMEOUT', 'navigation timed out', { retryable: false });
+        }
+        const snapshot = {
+          before: this.live(this.mainFrameId).loaderId,
+          documents: this.documents,
+          within: this.withinDocument,
+        };
+        await this.session.send('Page.navigateToHistoryEntry', { entryId: entry.id });
+        return snapshot;
+      },
+      deadline,
+      options.signal,
+      'navigation',
+    );
     // A move to an entry of the same document commits no document: the move itself is the navigation.
     await this.waitFor(() => (this.documents !== documents || this.withinDocument !== within ? true : undefined), Math.max(1, deadline - Date.now()), 'navigation', options.signal);
     if (this.documents === documents) {
@@ -1390,6 +1440,43 @@ export class CdpPage {
     }
     await this.settle(before, options.waitUntil ?? 'load', Math.max(1, deadline - Date.now()), options.signal, 'navigation', undefined, documents);
     this.throwIfErrorPage();
+  }
+
+  /**
+   * Sends a top-level `Page.*` command bounded by `deadline` and `signal`,
+   * retrying across Chromium's brief RenderDocument commit gap where the
+   * browser rejects the command with `Not attached to an active page`.
+   */
+  private async sendActivePage<T>(
+    send: (attemptSignal: AbortSignal) => Promise<T>,
+    deadline: number,
+    signal: AbortSignal | undefined,
+    what: string,
+  ): Promise<T> {
+    let lastCause: unknown;
+    for (let attempt = 0; ; attempt += 1) {
+      if (signal?.aborted) throw callAborted(signal, what);
+      const beforeSend = deadline - Date.now();
+      if (attempt > 0 && beforeSend <= 0) {
+        throw new EngineError('OPERATION_TIMEOUT', `${what} timed out waiting for the page to finish committing`, {
+          retryable: false,
+          cause: lastCause,
+        });
+      }
+      const attemptAbort = new AbortController();
+      try {
+        return await this.raceWait(send(attemptAbort.signal), Math.max(1, beforeSend), signal, what);
+      } catch (cause) {
+        attemptAbort.abort(cause);
+        if (!(cause instanceof ProtocolError) || cause.code !== -32000 || !COMMITTING_PAGE.test(cause.message)) throw cause;
+        lastCause = cause;
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) {
+          throw new EngineError('OPERATION_TIMEOUT', `${what} timed out waiting for the page to finish committing`, { retryable: false, cause });
+        }
+        await sleep(Math.min(COMMIT_RETRY_MS, remaining), signal);
+      }
+    }
   }
 
   /** Bounds a protocol call by a timeout and a signal. */
@@ -1906,8 +1993,10 @@ export class CdpPage {
         const frame = this.frameOfContext(session, executionContextId);
         if (frame === undefined) return;
         if (frame.mainWorldId === executionContextId) {
+          this.frameChangeCount += 1;
           frame.mainWorldId = undefined;
           frame.functions.clear();
+          this.changed();
         }
         if (frame.isolatedWorldId === executionContextId) {
           frame.isolatedWorldId = undefined;
@@ -1915,7 +2004,16 @@ export class CdpPage {
         }
       }),
       session.on('Runtime.executionContextsCleared', () => {
-        for (const frame of this.frameStates.values()) if (frame.session === session) this.dropContexts(frame);
+        let droppedMain = false;
+        for (const frame of this.frameStates.values()) {
+          if (frame.session !== session) continue;
+          if (frame.mainWorldId !== undefined) droppedMain = true;
+          this.dropContexts(frame);
+        }
+        if (droppedMain) {
+          this.frameChangeCount += 1;
+          this.changed();
+        }
       }),
       session.on('Network.requestWillBeSent', (event) => {
         // A redirect reuses the request id: the request is still the same one in flight.

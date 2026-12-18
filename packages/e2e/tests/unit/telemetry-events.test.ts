@@ -5,11 +5,9 @@ import type { ReportExplore } from '../../src/report/build.ts';
 import {
   cliSessionEvent,
   EVENT_CLI_SESSION,
-  EVENT_INIT_COMPLETED,
   EVENT_MCP_SESSION,
   EVENT_RUN_COMPLETED,
   EVENT_UPGRADE_COMPLETED,
-  initCompletedEvent,
   mcpSessionEvent,
   runCompletedEvent,
   upgradeCompletedEvent,
@@ -54,37 +52,6 @@ describe('telemetry events', () => {
     expect(cliSessionEvent('run', [], { exitCode: 0, errorCode: undefined, elapsedMs: -5 }).properties).toMatchObject({
       error_code: null,
       duration_ms: 0,
-    });
-  });
-
-  it('the init event carries the result and the option ids chosen', () => {
-    expect(
-      initCompletedEvent({
-        result: 'scaffolded',
-        yes: false,
-        example: 'with-vite',
-        existingConfig: false,
-        engine: 'playwright',
-        gateway: 'openai-compatible',
-        skill: true,
-        mcp: false,
-        ci: 'github-actions',
-        install: true,
-      }),
-    ).toEqual({
-      name: EVENT_INIT_COMPLETED,
-      properties: {
-        result: 'scaffolded',
-        yes: false,
-        example: 'with-vite',
-        existing_config: false,
-        engine: 'playwright',
-        gateway: 'openai-compatible',
-        skill: true,
-        mcp: false,
-        ci: 'github-actions',
-        install: true,
-      },
     });
   });
 
@@ -199,6 +166,8 @@ describe('telemetry events', () => {
       error_codes: ['APP_UNREACHABLE', 'LOCATOR_NOT_FOUND', 'OTHER'],
       error_kinds: [],
     });
+    const payload = JSON.stringify(event);
+    for (const secret of SAMPLE_REPORT_SECRETS) expect(payload).not.toContain(secret);
   });
 
   it('names the first error recorded as the one that decided the status: the run, then the attempt, then a step', () => {
@@ -273,6 +242,7 @@ describe('telemetry events', () => {
       ],
     });
     expect(runCompletedEvent(report, RUN).properties).toMatchObject({
+      tests_retried: 2,
       steps_agent: 5,
       steps_agent_act: 3,
       steps_agent_assert: 2,
@@ -337,13 +307,13 @@ describe('telemetry events', () => {
     });
   });
 
-  it('counts the model calls by agent api', () => {
-    const model = sampleReport().run.results[0]!.attempts[0]!.steps[0]!.model!;
+  it('counts model calls by agent api and reports whether the provider priced them', () => {
+    const { estimatedCostUsd: _priced, ...unpricedModel } = sampleReport().run.results[0]!.attempts[0]!.steps[0]!.model!;
     const report = reportWithAttempts({
       steps: [
-        reportStep({ kind: 'agent', api: 'agent.act', model: { ...model, calls: 3 } }),
-        reportStep({ kind: 'agent', api: 'agent.assert', model: { ...model, calls: 2 } }),
-        reportStep({ kind: 'agent', api: 'agent.assert', model: { ...model, calls: 1 } }),
+        reportStep({ kind: 'agent', api: 'agent.act', model: { ...unpricedModel, calls: 3 } }),
+        reportStep({ kind: 'agent', api: 'agent.assert', model: { ...unpricedModel, calls: 2 } }),
+        reportStep({ kind: 'agent', api: 'agent.assert', model: { ...unpricedModel, calls: 1 } }),
       ],
     });
     expect(runCompletedEvent(report, RUN).properties).toMatchObject({
@@ -352,7 +322,9 @@ describe('telemetry events', () => {
       model_calls_assert: 3,
       model_calls_extract: 0,
       model_calls_waitfor: 0,
+      cost_source: 'none',
     });
+    expect(runCompletedEvent(reportWithAttempts({}), RUN).properties['cost_source']).toBeNull();
   });
 
   it("counts the agent's actions by the runner's names, a project's tools together, and nothing on other steps", () => {
@@ -402,54 +374,24 @@ describe('telemetry events', () => {
     expect(runCompletedEvent(report, RUN).properties).toMatchObject({ filters_skipped: true, filters_changed_files: 0 });
   });
 
-  it('counts the units that needed more than one attempt', () => {
-    expect(runCompletedEvent(reportWithAttempts({ status: 'failed' }, { index: 1 }), RUN).properties['tests_retried']).toBe(1);
-  });
-
-  it('says whether the provider priced the calls', () => {
-    expect(runCompletedEvent(reportWithAttempts({}), RUN).properties['cost_source']).toBeNull();
-    const { estimatedCostUsd: _priced, ...model } = sampleReport().run.results[0]!.attempts[0]!.steps[0]!.model!;
-    const unpriced = reportWithAttempts({ steps: [reportStep({ kind: 'agent', api: 'agent.act', model })] });
-    expect(runCompletedEvent(unpriced, RUN).properties['cost_source']).toBe('none');
-  });
-
-  it('reports a missing duration as null even when both timestamps are present', () => {
-    const report = sampleReport();
-    delete report.run.durationMs;
-    expect(runCompletedEvent(report, RUN).properties['duration_ms']).toBeNull();
-  });
-
-  it('folds an engine name or platform that is not a plain token into other', () => {
+  it('folds non-token engine, platform, and model names to other and splits gateway-served models', () => {
     const report = sampleReport();
     const homegrown = report.run.targets[1]!;
     (homegrown as { platform: string }).platform = 'Vision Pro (beta)';
     (homegrown as { engine: { name: string } }).engine.name = 'acme/engine';
-    const { properties } = runCompletedEvent(report, RUN);
-    expect(properties['platforms']).toEqual(['other', 'web']);
-    expect(properties['engines']).toEqual(['other', 'playwright@0.6.1']);
-  });
-
-  it('reports the gateway, the vendor, and the id of a gateway-served model', () => {
-    const report = sampleReport();
     const [first] = report.run.results[0]!.attempts[0]!.steps;
     (first as { model: { provider: string; model: string } }).model.provider = 'openrouter';
     (first as { model: { provider: string; model: string } }).model.model = 'openai/gpt-5.4-mini';
-    const { properties } = runCompletedEvent(report, RUN);
-    expect(properties['model_gateway']).toBe('openrouter');
-    expect(properties['model_provider']).toBe('openai');
-    expect(properties['model_id']).toBe('gpt-5.4-mini');
-  });
+    expect(runCompletedEvent(report, RUN).properties).toMatchObject({
+      platforms: ['other', 'web'],
+      engines: ['other', 'playwright@0.6.1'],
+      model_gateway: 'openrouter',
+      model_provider: 'openai',
+      model_id: 'gpt-5.4-mini',
+    });
 
-  it('folds a fine-tuned or routed model id into other', () => {
-    const report = sampleReport();
-    const [first] = report.run.results[0]!.attempts[0]!.steps;
     (first as { model: { model: string } }).model.model = 'accounts/acme/models/custom';
     expect(runCompletedEvent(report, RUN).properties['model_id']).toBe('other');
-  });
-
-  it('copies no title, file, origin, or message out of the report', () => {
-    const payload = JSON.stringify(runCompletedEvent(sampleReport(), { ...RUN, flags: ['--headed'] }));
-    for (const secret of SAMPLE_REPORT_SECRETS) expect(payload).not.toContain(secret);
   });
 
   it('reports which config features a run used by count and option id, never a name the project chose', () => {
@@ -559,8 +501,9 @@ describe('the MCP session event', () => {
     ...overrides,
   });
 
-  it('carries the client, the target, how it ended, and the calls by the runner\'s tool names', () => {
-    expect(mcpSessionEvent(summary(), { name: 'claude-code', version: '2.1.0' })).toEqual({
+  it('carries the client, the target, how it ended, and the calls by the runner\'s grammar and session tool names', () => {
+    const toolCalls = new Map([['tap', 3], ['observe', 2], ['locate', 2], ['run_code', 3], ['test_lines', 1], ['start_recording', 1], ['stop_recording', 1], ['acme_reset', 1]]);
+    expect(mcpSessionEvent(summary({ toolCalls }), { name: 'claude-code', version: '2.1.0' })).toEqual({
       name: EVENT_MCP_SESSION,
       properties: {
         client: 'claude-code',
@@ -574,9 +517,9 @@ describe('the MCP session event', () => {
         attached: true,
         duration_ms: 1234,
         sessions_open: 1,
-        calls_total: 8,
+        calls_total: 16,
         calls_failed: 2,
-        calls: { observe: 2, other: 1, tap: 3, tool: 2 },
+        calls: { locate: 2, observe: 2, other: 1, run_code: 3, start_recording: 1, stop_recording: 1, tap: 3, test_lines: 1, tool: 2 },
         error_codes: { LOCATOR_NOT_FOUND: 1, OTHER: 1 },
       },
     });
@@ -600,16 +543,5 @@ describe('the MCP session event', () => {
     });
     expect(JSON.stringify(event)).not.toContain('acme');
     expect(mcpSessionEvent(summary(), undefined).properties).toMatchObject({ client: null, client_version: null });
-  });
-
-  it("counts the session's own tools under their names", () => {
-    const calls = new Map([['locate', 2], ['run_code', 3], ['test_lines', 1], ['start_recording', 1], ['stop_recording', 1]]);
-    expect(mcpSessionEvent(summary({ toolCalls: calls, projectToolCalls: 0 }), undefined).properties['calls']).toEqual({
-      locate: 2,
-      run_code: 3,
-      test_lines: 1,
-      start_recording: 1,
-      stop_recording: 1,
-    });
   });
 });

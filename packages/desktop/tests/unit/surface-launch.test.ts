@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { alive, failure, fakeDriver, runningCopy, slowly, snapshotAnswer, spawnApp, standIn, type Answer, type FakeDriver } from '../helpers/fake-driver.ts';
+import { alive, failure, fakeDriver, runningCopy, slowly, snapshotAnswer, spawnApp, standIn } from '../helpers/fake-driver.ts';
 import { cleanUp, last, launched, onFakeClock, operation, scratchDir, signal, startedSurface, useFakeClock, gone, ok, LOCKED, workerHome, windows, screen } from '../helpers/surface.ts';
 
 afterEach(cleanUp);
@@ -69,12 +69,14 @@ describe('DesktopSurface: launching', () => {
     expect(await gone(theirs, 300)).toBe(false);
   });
 
-  it('launches nothing for an open cancelled before the launch was sent', async () => {
+  it('launches nothing for an open cancelled, or out of budget, before the launch was sent, and leaves nothing to look for', async () => {
     const { surface, fake } = await startedSurface({});
     const controller = new AbortController();
     controller.abort();
     await expect(surface.openApp({ ...operation(), signal: controller.signal }, true)).rejects.toMatchObject({ code: 'CANCELLED' });
+    await expect(surface.openApp({ ...operation(), timeoutMs: 0 }, true)).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
     expect(fake.of('launch')).toEqual([]);
+    await surface.close(signal, 5_000);
   });
 
   it('reports an open LaunchServices refused as a failure that started nothing', async () => {
@@ -96,11 +98,13 @@ describe('DesktopSurface: launching', () => {
     });
   });
 
-  it('reports a launch whose process could not be told apart as one that may have committed, and quits the copy carrying its token', async () => {
+  it('reports a launch whose process could not be told apart as one that may have committed, and quits only the copy carrying its token', async () => {
+    const theirs = standIn();
     const { surface, fake } = await startedSurface({ launch: [spawnApp({ answer: failure('TIMEOUT', 'delivered_unverified', 'no new process carries the token', { kind: 'unclaimed' }) })] });
     await expect(surface.openApp(operation(), true)).rejects.toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED', message: expect.stringMatching(/looks for it again/) });
     await surface.close(signal, 5_000);
     expect(await gone(fake.pid)).toBe(true);
+    expect(await gone(theirs, 300)).toBe(false);
   });
 
   it('keeps a launch that ran out of time pending, and the next quit kills the process the driver then reports', async () => {
@@ -114,15 +118,6 @@ describe('DesktopSurface: launching', () => {
     expect(alive(pid)).toBe(true);
     await surface.close(signal, 5_000);
     expect(await gone(pid)).toBe(true);
-  });
-
-  it('quits the process carrying the token of a launch that failed after it may have started the app', async () => {
-    const theirs = standIn();
-    const { surface, fake } = await startedSurface({ launch: [spawnApp({ answer: failure('TIMEOUT', 'delivered_unverified') })] });
-    await expect(surface.openApp(operation(), true)).rejects.toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED' });
-    await surface.close(signal, 5_000);
-    expect(await gone(fake.pid)).toBe(true);
-    expect(await gone(theirs, 300)).toBe(false);
   });
 
   it('quits an app a launch that answered without one starts a moment later, by its token', async () => {
@@ -146,26 +141,21 @@ describe('DesktopSurface: launching', () => {
     expect(Date.now() - started).toBeLessThan(2_500);
   });
 
-  it('keeps a launch pending when the quit has no time left to look for its late app, so the next quit still finds it', async () => {
-    const { surface, fake } = await startedSurface({ launch: [failure('TIMEOUT', 'delivered_unverified', 'no new process carries the token', { kind: 'unclaimed' })] });
-    await expect(surface.openApp(operation(), true)).rejects.toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED' });
-    const { token } = last<{ token: string }>(fake, 'launch')!;
-    await expect(surface.close(signal, 400)).rejects.toMatchObject({ code: 'ENGINE_FAILURE', message: expect.stringMatching(/ran out of time/) });
-    const late = standIn();
-    fake.carriers.set(late, token);
-    await surface.close(signal, 5_000);
-    expect(await gone(late)).toBe(true);
-  });
-
-  it('keeps a launch pending when the look for its late app is cancelled, so the next quit still finds it', async () => {
-    const { surface, fake } = await startedSurface({ launch: [failure('TIMEOUT', 'delivered_unverified', 'no new process carries the token', { kind: 'unclaimed' })] });
-    await expect(surface.openApp(operation(), true)).rejects.toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED' });
-    const { token } = last<{ token: string }>(fake, 'launch')!;
-    await expect(surface.close(AbortSignal.timeout(150), 5_000)).rejects.toMatchObject({ code: 'CANCELLED' });
-    const late = standIn();
-    fake.carriers.set(late, token);
-    await surface.close(signal, 5_000);
-    expect(await gone(late)).toBe(true);
+  it('keeps a launch pending when the quit runs out of time or is cancelled looking for its late app, so the next quit still finds it', async () => {
+    const cutShort = [
+      { close: (surface: Awaited<ReturnType<typeof startedSurface>>['surface']) => surface.close(signal, 400), error: { code: 'ENGINE_FAILURE', message: expect.stringMatching(/ran out of time/) } },
+      { close: (surface: Awaited<ReturnType<typeof startedSurface>>['surface']) => surface.close(AbortSignal.timeout(150), 5_000), error: { code: 'CANCELLED' } },
+    ];
+    for (const { close, error } of cutShort) {
+      const { surface, fake } = await startedSurface({ launch: [failure('TIMEOUT', 'delivered_unverified', 'no new process carries the token', { kind: 'unclaimed' })] });
+      await expect(surface.openApp(operation(), true)).rejects.toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED' });
+      const { token } = last<{ token: string }>(fake, 'launch')!;
+      await expect(close(surface)).rejects.toMatchObject(error);
+      const late = standIn();
+      fake.carriers.set(late, token);
+      await surface.close(signal, 5_000);
+      expect(await gone(late)).toBe(true);
+    }
   });
 
   it('never kills a process that has the app\'s id when its start cannot be read and it carries no token', async () => {
@@ -230,13 +220,6 @@ describe('DesktopSurface: launching', () => {
     }
   });
 
-  it('leaves nothing to look for after an open whose budget ran out before it launched', async () => {
-    const { surface, fake } = await startedSurface({});
-    await expect(surface.openApp({ ...operation(), timeoutMs: 0 }, true)).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
-    expect(fake.of('launch')).toHaveLength(0);
-    await surface.close(signal, 5_000);
-  });
-
   it('opens again after a failed launch that left no process, rather than fail on the launch it cannot find', async () => {
     const { surface, fake } = await startedSurface({ launch: [failure('TIMEOUT', 'delivered_unverified'), spawnApp()] });
     await expect(surface.openApp(operation(), true)).rejects.toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED' });
@@ -292,12 +275,6 @@ describe('DesktopSurface: launching', () => {
     await expect(launched({ launch: [spawnApp({ exits: true, runningBefore: [quit] })], listWindows: [ok([])] }, { observe: false })).rejects.toThrow(/before it showed a window$/);
   });
 
-  it('reports a quit without a hand-off hint when the launch answer names no earlier copies', async () => {
-    // A checkout whose native addon was built before the driver reported them.
-    const stale = (fake: FakeDriver): Answer => ({ ok: true, data: { app: 'SpikeForm', pid: fake.spawn({ exits: true }) } });
-    await expect(launched({ launch: [stale], listWindows: [ok([])] }, { observe: false })).rejects.toThrow(/quit right after it launched, before it showed a window$/);
-  });
-
   it('names the copy that was already running when no new process could be claimed', async () => {
     const running = standIn();
     const { surface } = await startedSurface({ launch: [failure('TIMEOUT', 'delivered_unverified', 'Form.app was opened, but no new process carries this launch\'s token', { kind: 'unclaimed', running_before: [running] })] });
@@ -343,6 +320,7 @@ describe('DesktopSurface: attaching to a running copy', () => {
     expect(fake.of('runningCopies')).toHaveLength(1);
     expect(logs.filter((line) => line.startsWith('attached'))).toEqual([]);
     expect(fake.of('launch')).toHaveLength(1);
+    expect(fake.of('reopen')).toEqual([]);
     const own = fake.pid;
     await surface.close(signal, 2_000);
     expect(await gone(own)).toBe(true);
@@ -411,10 +389,9 @@ describe('DesktopSurface: attaching to a running copy', () => {
     await surface.openApp(operation(), true);
     expect(Date.now() - started).toBeLessThan(5_000);
     expect(last(fake, 'reopen')).toBe(fake.pid);
-    const [, copyStarted, inputId] = fake.of('reopen').at(-1)?.args ?? [];
+    const [, copyStarted] = fake.of('reopen').at(-1)?.args ?? [];
     // The copy's start time goes along, so the driver refuses a later process given the same id.
     expect(copyStarted).toBe(fake.processStarted(fake.pid));
-    expect(typeof inputId).toBe('number');
     expect(logs.at(-1)).toBe('SpikeForm showed no window and opened none on the reopen event a click on its Dock icon sends; the session opens with no window');
     expect((await surface.observe(operation(), undefined)).root.children ?? []).toEqual([]);
   });
@@ -453,11 +430,6 @@ describe('DesktopSurface: attaching to a running copy', () => {
     await expect(surface.openApp({ ...operation(), signal: controller.signal }, true)).rejects.toMatchObject({ code: 'CANCELLED' });
     const [, , inputId] = fake.of('reopen').at(-1)?.args ?? [];
     expect(fake.of('cancelInput').map((entry) => entry.args)).toEqual([[inputId]]);
-  });
-
-  it('never sends the reopen event to a copy it launched', async () => {
-    const { fake } = await launched({}, attach);
-    expect(fake.of('reopen')).toEqual([]);
   });
 
   it('says which app is missing when the bundle id names none', async () => {
@@ -524,25 +496,13 @@ describe('DesktopSurface: the launch wait', () => {
     expect(Date.now() - started).toBeLessThan(5_000);
   });
 
-  it('reads again when the driver says a read of the window may be retried', async () => {
+  it('reads again, and launches once, while a read of the window may be retried, was of a replaced window, or found a root that did not answer', async () => {
     const busy = failure('APP_UNRESPONSIVE', 'not_delivered', 'the app did not answer in time', { retryable: true });
-    const { fake } = await onFakeClock(() => launched({ snapshot: [busy, snapshotAnswer('macos/appkit-form')] }, { observe: false }));
-    expect(fake.of('snapshot').length).toBeGreaterThanOrEqual(2);
-    expect(fake.spawned).toHaveLength(1);
-  });
-
-  it('reads again when the window answered but its root did not, so the open waits for a readable window', async () => {
     const form = snapshotAnswer('macos/appkit-form') as { ok: true; data: Record<string, unknown> & { tree: Record<string, unknown> } };
     // The root's attributes stalled: a bare window with no size, and the read marked incomplete.
     const unread = { ...form, data: { ...form.data, complete: false, root_unread: true, tree: { role: 'window' } } };
-    const { fake } = await onFakeClock(() => launched({ snapshot: [unread, form] }, { observe: false }));
-    expect(fake.of('snapshot').length).toBeGreaterThanOrEqual(2);
-    expect(fake.spawned).toHaveLength(1);
-  });
-
-  it('reads again when the window was replaced while the open read it, and launches once', async () => {
-    const { fake } = await onFakeClock(() => launched({ snapshot: [failure('STALE_REF', 'not_delivered'), snapshotAnswer('macos/appkit-form')] }, { observe: false }));
-    expect(fake.of('snapshot').length).toBeGreaterThanOrEqual(2);
+    const { fake } = await onFakeClock(() => launched({ snapshot: [busy, failure('STALE_REF', 'not_delivered'), unread, form] }, { observe: false }));
+    expect(fake.of('snapshot').length).toBeGreaterThanOrEqual(4);
     expect(fake.spawned).toHaveLength(1);
   });
 

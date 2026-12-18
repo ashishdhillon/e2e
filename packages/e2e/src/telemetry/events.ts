@@ -37,7 +37,7 @@ export const EVENT_CLI_SESSION = 'e2e_cli_session';
 /** One per `e2e run`, from the report the run wrote. */
 export const EVENT_RUN_COMPLETED = 'e2e_run_completed';
 /** One per `e2e init`, however it ended: what was chosen and whether anything was written. */
-export const EVENT_INIT_COMPLETED = 'e2e_init_completed';
+const EVENT_INIT_COMPLETED = 'e2e_init_completed';
 /** One per `e2e upgrade`, however it ended: the versions it moved between and what stopped it. */
 export const EVENT_UPGRADE_COMPLETED = 'e2e_upgrade_completed';
 /** One per `open_session` an `e2e mcp` server served, sent when the session closes or its open fails. */

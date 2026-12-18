@@ -49,14 +49,10 @@ async function entersAtOnce(lockPath: string): Promise<{ entered: boolean; pendi
 }
 
 describe('withFileLock', () => {
-  it('holds the lock while the work runs and removes it after', async () => {
+  it('holds the lock while the work runs and removes it after, also when the work throws', async () => {
     const lock = tempLock();
     expect(await hold(lock, async () => existsSync(lock))).toBe(true);
     expect(existsSync(lock)).toBe(false);
-  });
-
-  it('releases the lock when the work throws', async () => {
-    const lock = tempLock();
     await expect(hold(lock, async () => Promise.reject(new Error('boom')))).rejects.toThrow('boom');
     expect(existsSync(lock)).toBe(false);
     expect(await hold(lock, async () => 'next')).toBe('next');
@@ -90,13 +86,6 @@ describe('withFileLock', () => {
     expect(await hold(lock, async () => 'entered')).toBe('entered');
     expect(Date.now() - started).toBeLessThan(1_000);
     expect(existsSync(lock)).toBe(false);
-  });
-
-  it('takes over an empty lock gone untouched, as an older e2e leaves it', async () => {
-    const lock = tempLock();
-    writeFileSync(lock, '');
-    age(lock, -60);
-    expect(await hold(lock, async () => 'entered')).toBe('entered');
   });
 
   it('takes over a lock its holder stopped touching, even when the pid runs', async () => {

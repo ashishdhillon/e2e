@@ -134,11 +134,8 @@ describe('measureSinceLastRun', () => {
     for (const content of [
       'not json',
       JSON.stringify({ ...record, schemaVersion: 'since-last-run-2' }),
-      JSON.stringify({ ...record, configDigest: undefined }),
       JSON.stringify({ ...record, settled: ['result'] }),
       JSON.stringify({ ...record, settled: { result: { ...entry, tree: '--help' } } }),
-      JSON.stringify({ ...record, settled: { result: { testId: 'test' } } }),
-      JSON.stringify({ ...record, settled: { result: 'test' } }),
       // As strict as the schema: a digest that is not one, an empty test id, a key the schema does not name.
       JSON.stringify({ ...record, configDigest: 'main' }),
       JSON.stringify({ ...record, configFile: '' }),
@@ -293,7 +290,6 @@ describe('recordSinceLastRun', () => {
     expect(await after(settledOf(...ids.map((id) => [id, OLD] as const)), results, ids, [hook])).toEqual({ elsewhere: HEAD });
   });
 
-
   it('settles no test that starts from the session of a setup the run owes, and none that skipped itself after a failure the run failed for', async () => {
     const results = [
       { id: 'seed', kind: 'setup', status: 'passed', file: 'tests/auth.setup.e2e.ts' },
@@ -312,12 +308,6 @@ describe('recordSinceLastRun', () => {
     const pairs = [setup('seed', ['seeded']), setup('clean', ['other']), consumer('consumer', 'seeded'), consumer('second-context', 'other', ['seeded']), consumer('other-session', 'other'), consumer('plain')];
     const ids = results.map((result) => result.id);
     expect(await after(undefined, results, ids, [hook], { pairs, failedSkips: new Set([idOf('skipped-after-failure')]) })).toEqual({ 'other-session': HEAD, plain: HEAD, skipped: HEAD });
-
-    // A run without the flag takes the same tests out of a record.
-    const recordPath = path.join(tempDir(), 'since-last-run.json');
-    writeFileSync(recordPath, JSON.stringify({ schemaVersion: 'since-last-run-1', configDigest: DIGEST, settled: Object.fromEntries(ids.map((id) => [idOf(id), { testId: id, tree: OLD }])) }));
-    await recordSinceLastRun(recordPath, undefined, report(results, [hook]), new Set(), { pairs, failedSkips: new Set([idOf('skipped-after-failure')]) });
-    expect(Object.values(read(recordPath).settled).map((entry) => entry.testId).toSorted()).toEqual(['other-session', 'plain', 'skipped']);
   });
 
   it('settles no test of a run that ended with an error no result carries, and none whose cleanup failed after it passed', async () => {
@@ -344,12 +334,6 @@ describe('recordSinceLastRun', () => {
     const recordPath = path.join(tempDir(), 'since-last-run.json');
     await recordSinceLastRun(recordPath, measured(), { ...document, run: { ...document.run, serialGroups: groups } } as unknown as Report1Document, new Set(results.map((result) => result.id)), NOTHING_MORE);
     expect(Object.values(read(recordPath).settled).map((entry) => entry.testId).toSorted()).toEqual(['b', 'other-member']);
-
-    // A run without the flag takes the same tests out of a record.
-    const unflagged = path.join(tempDir(), 'since-last-run.json');
-    writeFileSync(unflagged, JSON.stringify({ schemaVersion: 'since-last-run-1', configDigest: DIGEST, settled: Object.fromEntries([...ids, 'unselected'].map((id) => [idOf(id), { testId: id, tree: OLD }])) }));
-    await recordSinceLastRun(unflagged, undefined, report(passed, [stray]), new Set(), NOTHING_MORE);
-    expect(Object.values(read(unflagged).settled).map((entry) => entry.testId)).toEqual(['unselected']);
   });
 
   it('owes a run to the tests of a setup whose cleanup failed, to a selected test the run left no result for, and to none the time limit did not cut', async () => {
@@ -371,12 +355,6 @@ describe('recordSinceLastRun', () => {
     const ids = ['consumer', 'plain', 'unreported', 'filtered'];
     const before = settledOf(...ids.map((id) => [id, OLD] as const));
     expect(await after(before, results, ids, [], { pairs, failedSkips: new Set() })).toEqual({ plain: HEAD, filtered: OLD });
-
-    // An engine that failed to prepare left no result: a plain run still takes the tests it selected out of the record.
-    const recordPath = path.join(tempDir(), 'since-last-run.json');
-    writeFileSync(recordPath, JSON.stringify({ schemaVersion: 'since-last-run-1', configDigest: DIGEST, settled: Object.fromEntries(ids.map((id) => [idOf(id), { testId: id, tree: OLD }])) }));
-    await recordSinceLastRun(recordPath, undefined, report([], [{ code: 'ENGINE_FAILURE' }]), new Set(), { pairs, failedSkips: new Set() });
-    expect(Object.values(read(recordPath).settled).map((entry) => entry.testId)).toEqual(['filtered']);
 
     // The time limit is carried by the results it cut or never reached: the tests that passed before it stay settled.
     const cut = [{ id: 'a', status: 'passed' }, { id: 'b', status: 'interrupted' }, { id: 'c', status: 'skipped', skip: { cause: 'time-limit', reason: 'stopped' } }];

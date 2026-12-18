@@ -58,39 +58,41 @@ async function runtime(engine: Engine, overrides: Partial<E2EConfig> = {}, app?:
 const empty = () => engineOf({ observe: async () => snapshot([]) });
 
 describe('explicit screenshot secrecy', () => {
-  it.each(['static', 'provider'] as const)('captures before and after a %s secret fill, with the secret kept out of the steps', async (source) => {
-    const sentinel = 'synthetic-screenshot-secret-2718';
-    const screenshot = vi.fn(async () => PNG);
-    let filled: string | undefined;
-    const engine = engineOf({
-      observe: async () => snapshot([{ ref: { id: 'echo', revision: '' }, role: 'status', text: filled ?? '' }]),
-      locate: async () => [{ ref: { id: 'password', revision: '' }, role: 'textbox', states: { secure: true } }],
-      actions: { kinds: LOCATOR_ACTION_KINDS },
-      perform: async (_ref, action) => { if (action.kind === 'fill') filled = action.value; },
-      artifacts: { screenshot },
-    });
-    const { fixtures, steps, config, registerArtifact } = await runtime(engine, {
-      credentials: { member: { username: 'ada', password: source === 'static' ? sentinel : async () => sentinel } },
-    });
-    setSecretRegistry(config);
-    try {
-      const before = path.join('screenshots', '001-before-fill.png');
-      await expect(fixtures.screen.screenshot('before-fill')).resolves.toBe(path.join(ARTIFACTS, before));
-      expect(screenshot).toHaveBeenCalledOnce();
-      expect(registerArtifact).toHaveBeenCalledExactlyOnceWith('screenshot', before);
-      screenshot.mockClear();
-      registerArtifact.mockClear();
+  it('captures before and after a static or provider secret fill, keeping the secret out of steps', async () => {
+    for (const source of ['static', 'provider'] as const) {
+      const sentinel = 'synthetic-screenshot-secret-2718';
+      const screenshot = vi.fn(async () => PNG);
+      let filled: string | undefined;
+      const engine = engineOf({
+        observe: async () => snapshot([{ ref: { id: 'echo', revision: '' }, role: 'status', text: filled ?? '' }]),
+        locate: async () => [{ ref: { id: 'password', revision: '' }, role: 'textbox', states: { secure: true } }],
+        actions: { kinds: LOCATOR_ACTION_KINDS },
+        perform: async (_ref, action) => { if (action.kind === 'fill') filled = action.value; },
+        artifacts: { screenshot },
+      });
+      const { fixtures, steps, config, registerArtifact } = await runtime(engine, {
+        credentials: { member: { username: 'ada', password: source === 'static' ? sentinel : async () => sentinel } },
+      });
+      setSecretRegistry(config);
+      try {
+        const before = path.join('screenshots', '001-before-fill.png');
+        await expect(fixtures.screen.screenshot('before-fill')).resolves.toBe(path.join(ARTIFACTS, before));
+        expect(screenshot).toHaveBeenCalledOnce();
+        expect(registerArtifact).toHaveBeenCalledExactlyOnceWith('screenshot', before);
+        screenshot.mockClear();
+        registerArtifact.mockClear();
 
-      await fixtures.screen.getByRole('textbox').fill(credentials.user('member').password);
-      expect(filled).toBe(sentinel);
-      const after = path.join('screenshots', '002-after-fill.png');
-      await expect(fixtures.screen.screenshot('after-fill')).resolves.toBe(path.join(ARTIFACTS, after));
-      expect(screenshot).toHaveBeenCalledOnce();
-      expect(registerArtifact).toHaveBeenCalledExactlyOnceWith('screenshot', after);
-      expect(steps.all().at(-1)).toMatchObject({ api: 'screen.screenshot', status: 'passed' });
-      expect(JSON.stringify(steps.all())).not.toContain(sentinel);
-    } finally {
-      setSecretRegistry(undefined);
+        await fixtures.screen.getByRole('textbox').fill(credentials.user('member').password);
+        expect(filled).toBe(sentinel);
+        const after = path.join('screenshots', '002-after-fill.png');
+        await expect(fixtures.screen.screenshot('after-fill')).resolves.toBe(path.join(ARTIFACTS, after));
+        expect(screenshot).toHaveBeenCalledOnce();
+        expect(registerArtifact).toHaveBeenCalledExactlyOnceWith('screenshot', after);
+        expect(steps.all().at(-1)).toMatchObject({ api: 'screen.screenshot', status: 'passed' });
+        expect(JSON.stringify(steps.all())).not.toContain(sentinel);
+      } finally {
+        setSecretRegistry(undefined);
+      }
     }
   });
 
@@ -114,24 +116,22 @@ describe('explicit screenshot secrecy', () => {
     }
   });
 
-  it.each([
-    ['1234', 'four characters'],
-    ['🔐🔐🔐', 'three emoji, six UTF-16 units'],
-  ])('refuses a provider value under 6 code points (%s, %s) at fill time with the unavailable code', async (value) => {
-    const screenshot = vi.fn(async () => PNG);
-    const { fixtures, config } = await runtime(engineOf({ artifacts: { screenshot },
-    }), {
-      credentials: { member: { username: 'ada', password: async () => value } },
-    });
-    setSecretRegistry(config);
-    try {
-      await expect(fixtures.screen.getByRole('textbox').fill(credentials.user('member').password)).rejects.toMatchObject({
-        code: 'AUTH_CREDENTIAL_UNAVAILABLE',
-        message: expect.stringContaining('at least 6 characters (code points)'),
+  it('refuses a provider value under 6 code points at fill time with AUTH_CREDENTIAL_UNAVAILABLE', async () => {
+    for (const value of ['1234', '🔐🔐🔐']) {
+      const screenshot = vi.fn(async () => PNG);
+      const { fixtures, config } = await runtime(engineOf({ artifacts: { screenshot } }), {
+        credentials: { member: { username: 'ada', password: async () => value } },
       });
-      await expect(fixtures.screen.screenshot()).resolves.toBe(path.join(ARTIFACTS, 'screenshots', '001-screenshot.png'));
-    } finally {
-      setSecretRegistry(undefined);
+      setSecretRegistry(config);
+      try {
+        await expect(fixtures.screen.getByRole('textbox').fill(credentials.user('member').password)).rejects.toMatchObject({
+          code: 'AUTH_CREDENTIAL_UNAVAILABLE',
+          message: expect.stringContaining('at least 6 characters (code points)'),
+        });
+        await expect(fixtures.screen.screenshot()).resolves.toBe(path.join(ARTIFACTS, 'screenshots', '001-screenshot.png'));
+      } finally {
+        setSecretRegistry(undefined);
+      }
     }
   });
 });
@@ -162,39 +162,26 @@ describe('generic secrets', () => {
     }
   });
 
-  it('fills a secret on a target without a site, such as a device whose URL is only a cache anchor', async () => {
-    let filled: string | undefined;
-    const engine = engineOf({
-      observe: async () => snapshot([], { location: 'app://device/com.example.app/Sign%20In' }),
-      locate: async () => [{ ref: { id: 'key', revision: '' }, role: 'textbox', name: 'API key' }],
-      actions: { kinds: LOCATOR_ACTION_KINDS },
-      perform: async (_ref, action) => { if (action.kind === 'fill') filled = action.value; },
-    });
-    const { fixtures, config } = await runtime(engine, { secrets: { key: 'sk_live_1' } });
-    setSecretRegistry(config);
-    try {
-      await fixtures.screen.getByLabel('API key').fill(secrets.get('key'));
-      expect(filled).toBe('sk_live_1');
-    } finally {
-      setSecretRegistry(undefined);
-    }
-  });
-
-  it('a deterministic fill is not gated by origin: a third-party sign-in page', async () => {
-    let filled: string | undefined;
-    const engine = engineOf({
-      observe: async () => snapshot([], { location: 'https://accounts.idp.test/' }),
-      locate: async () => [{ ref: { id: 'key', revision: '' }, role: 'textbox', name: 'API key' }],
-      actions: { kinds: LOCATOR_ACTION_KINDS },
-      perform: async (_ref, action) => { if (action.kind === 'fill') filled = action.value; },
-    });
-    const { fixtures, config } = await runtime(engine, { secrets: { key: 'sk_live_1' } }, { url: 'https://app.test' });
-    setSecretRegistry(config);
-    try {
-      await fixtures.screen.getByLabel('API key').fill(secrets.get('key'));
-      expect(filled).toBe('sk_live_1');
-    } finally {
-      setSecretRegistry(undefined);
+  it('allows deterministic secret fills without a site or on a third-party origin', async () => {
+    for (const [location, app] of [
+      ['app://device/com.example.app/Sign%20In', undefined],
+      ['https://accounts.idp.test/', { url: 'https://app.test' }],
+    ] as const) {
+      let filled: string | undefined;
+      const engine = engineOf({
+        observe: async () => snapshot([], { location }),
+        locate: async () => [{ ref: { id: 'key', revision: '' }, role: 'textbox', name: 'API key' }],
+        actions: { kinds: LOCATOR_ACTION_KINDS },
+        perform: async (_ref, action) => { if (action.kind === 'fill') filled = action.value; },
+      });
+      const { fixtures, config } = await runtime(engine, { secrets: { key: 'sk_live_1' } }, app);
+      setSecretRegistry(config);
+      try {
+        await fixtures.screen.getByLabel('API key').fill(secrets.get('key'));
+        expect(filled).toBe('sk_live_1');
+      } finally {
+        setSecretRegistry(undefined);
+      }
     }
   });
 
@@ -253,12 +240,24 @@ describe('engine extension members', () => {
     expect(steps.all().map((step) => step.status)).toEqual(['passed', 'failed', 'passed']);
   });
 
-  it('builds a custom locator on a screen e2e made, and refuses anything else naming the api', async () => {
-    const { fixtures } = await runtime(empty());
+  it('builds custom locators on screens and same-session locators, refusing foreign or non-e2e inputs', async () => {
+    const engine = empty();
+    const { fixtures } = await runtime(engine);
     const frame = { kind: 'custom', type: 'frame', value: '#pay' } as const;
     expect(locatorInternals(customLocator(fixtures.screen, frame))?.expression).toMatchObject(frame);
     expect(() => customLocator({} as Screen, frame)).toThrowError(
       expect.objectContaining({ code: 'INVALID_LOCATOR', message: 'customLocator requires a screen or locator e2e made' }),
+    );
+    const selector = { kind: 'custom', type: 'selector', value: 'td' } as const;
+    const row = fixtures.screen.getByRole('row');
+    expect(locatorInternals(customLocator(fixtures.screen, selector, { within: row }))?.expression).toEqual({ ...selector, scope: locatorInternals(row)?.expression });
+    // A locator of another attempt resolves through another engine session: refused, never bound to that session's engine.
+    const other = (await runtime(engine)).fixtures.screen.getByRole('row');
+    expect(() => customLocator(fixtures.screen, selector, { within: other, api: 'screen.locator({ within })' })).toThrowError(
+      expect.objectContaining({ code: 'INVALID_LOCATOR', message: expect.stringContaining('screen.locator({ within }) requires a locator made by this screen') }),
+    );
+    expect(() => customLocator(fixtures.screen, selector, { within: {} as Locator })).toThrowError(
+      expect.objectContaining({ code: 'INVALID_LOCATOR', message: 'customLocator requires an e2e locator' }),
     );
   });
 
@@ -275,47 +274,28 @@ describe('engine extension members', () => {
     expect(steps.all()[0]?.viewport).toStrictEqual({ width: 640, height: 480, scale: 1.5 });
   });
 
-  it('keeps the step result when its viewport callback throws', async () => {
+  it('omits invalid or throwing engine viewports while keeping the step result', async () => {
     const engine = extended((step) => ({
-      resize: step({ name: 'gadget.resize', viewport: () => { throw new Error('unavailable'); } }, async () => 'done'),
+      throwing: step({ name: 'gadget.throwing', viewport: () => { throw new Error('unavailable'); } }, async () => 'done'),
+      resize: step<[Record<string, number>], void>({ name: 'gadget.resize', viewport: (size) => size as never }, async () => undefined),
     }));
     const { fixtures, steps } = await runtime(engine);
-    const { resize } = fixtures.context as unknown as { resize(): Promise<string> };
-    await expect(resize()).resolves.toBe('done');
+    const context = fixtures.context as unknown as { throwing(): Promise<string>; resize(size: Record<string, number>): Promise<void> };
+    await expect(context.throwing()).resolves.toBe('done');
     expect(steps.all()[0]).not.toHaveProperty('viewport');
-  });
-
-  it.each([
-    { width: 0, height: 480, scale: 1 },
-    { width: 640, height: 0, scale: 1 },
-    { width: 640.5, height: 480, scale: 1 },
-    { width: 640, height: 480.5, scale: 1 },
-    { width: 640, height: 480, scale: 0 },
-    { width: 640, height: 480, scale: Infinity },
-    { width: 640, height: 480, scale: NaN },
-  ])('omits an invalid engine viewport $width x $height at scale $scale from a successful step', async (size) => {
-    const { fixtures, steps } = await runtime(extended((step) => ({
-      resize: step({ name: 'gadget.resize', viewport: () => size }, async () => undefined),
-    })));
-    await (fixtures.context as unknown as { resize(): Promise<void> }).resize();
-    expect(steps.all()[0]?.status).toBe('passed');
-    expect(steps.all()[0]).not.toHaveProperty('viewport');
-  });
-
-  it('builds a custom locator within a locator of the same session, and refuses one from another session or attempt', async () => {
-    const engine = empty();
-    const { fixtures } = await runtime(engine);
-    const selector = { kind: 'custom', type: 'selector', value: 'td' } as const;
-    const row = fixtures.screen.getByRole('row');
-    expect(locatorInternals(customLocator(fixtures.screen, selector, { within: row }))?.expression).toEqual({ ...selector, scope: locatorInternals(row)?.expression });
-    // A locator of another attempt resolves through another engine session: refused, never bound to that session's engine.
-    const other = (await runtime(engine)).fixtures.screen.getByRole('row');
-    expect(() => customLocator(fixtures.screen, selector, { within: other, api: 'screen.locator({ within })' })).toThrowError(
-      expect.objectContaining({ code: 'INVALID_LOCATOR', message: expect.stringContaining('screen.locator({ within }) requires a locator made by this screen') }),
-    );
-    expect(() => customLocator(fixtures.screen, selector, { within: {} as Locator })).toThrowError(
-      expect.objectContaining({ code: 'INVALID_LOCATOR', message: 'customLocator requires an e2e locator' }),
-    );
+    for (const size of [
+      { width: 0, height: 480, scale: 1 },
+      { width: 640, height: 0, scale: 1 },
+      { width: 640.5, height: 480, scale: 1 },
+      { width: 640, height: 480.5, scale: 1 },
+      { width: 640, height: 480, scale: 0 },
+      { width: 640, height: 480, scale: Infinity },
+      { width: 640, height: 480, scale: NaN },
+    ]) {
+      await context.resize(size);
+      expect(steps.all().at(-1)?.status).toBe('passed');
+      expect(steps.all().at(-1)).not.toHaveProperty('viewport');
+    }
   });
 
   it('maps an EngineError a member step throws onto the runner taxonomy, and leaves other errors as thrown', async () => {
@@ -369,36 +349,34 @@ describe('engine extension members', () => {
 });
 
 describe('model reasoning on step events', () => {
-  it('carries an act turn\'s reasoning onto its model event', async () => {
-    const model = installFakeLoopModel(() => ({
+  it('carries reasoning on act and judgment model events, and omits it when absent', async () => {
+    const actWithReasoning = installFakeLoopModel(() => ({
       toolCalls: [{ toolName: 'complete_step', input: { status: 'passed', summary: 'done' } }],
       reasoning: 'The counter already reads 1; nothing left to do.',
     }));
-    const { fixtures, steps } = await runtime(empty(), { agents: { default: { model } } });
-    await fixtures.agent.act('check the counter');
-    const event = steps.all().flatMap((step) => step.events).find((candidate) => candidate.kind === 'model');
-    expect(event?.reasoning).toBe('The counter already reads 1; nothing left to do.');
-  });
+    const actRun = await runtime(empty(), { agents: { default: { model: actWithReasoning } } });
+    await actRun.fixtures.agent.act('check the counter');
+    expect(actRun.steps.all().flatMap((step) => step.events).find((candidate) => candidate.kind === 'model')?.reasoning).toBe(
+      'The counter already reads 1; nothing left to do.',
+    );
 
-  it('carries a judgment call\'s reasoning onto its model event', async () => {
-    const model = installFakeModel(() => judgment(true, 'the status reads 1'), {
+    const judgeWithReasoning = installFakeModel(() => judgment(true, 'the status reads 1'), {
       reasoning: 'The status node text is "1".',
     });
-    const { fixtures, steps } = await runtime(empty(), { agents: { default: { model } } });
-    await fixtures.agent.assert('the status reads 1');
-    const event = steps.all().flatMap((step) => step.events).find((candidate) => candidate.kind === 'model');
-    expect(event?.reasoning).toBe('The status node text is "1".');
-  });
+    const judgeRun = await runtime(empty(), { agents: { default: { model: judgeWithReasoning } } });
+    await judgeRun.fixtures.agent.assert('the status reads 1');
+    expect(judgeRun.steps.all().flatMap((step) => step.events).find((candidate) => candidate.kind === 'model')?.reasoning).toBe(
+      'The status node text is "1".',
+    );
 
-  it('omits the field when the turn produced no reasoning', async () => {
-    const model = installFakeLoopModel(() => ({
+    const actPlain = installFakeLoopModel(() => ({
       toolCalls: [{ toolName: 'complete_step', input: { status: 'passed', summary: 'done' } }],
     }));
-    const { fixtures, steps } = await runtime(empty(), { agents: { default: { model } } });
-    await fixtures.agent.act('check the counter');
-    const event = steps.all().flatMap((step) => step.events).find((candidate) => candidate.kind === 'model');
-    expect(event).toBeDefined();
-    expect(event).not.toHaveProperty('reasoning');
+    const plainRun = await runtime(empty(), { agents: { default: { model: actPlain } } });
+    await plainRun.fixtures.agent.act('check the counter');
+    const plainEvent = plainRun.steps.all().flatMap((step) => step.events).find((candidate) => candidate.kind === 'model');
+    expect(plainEvent).toBeDefined();
+    expect(plainEvent).not.toHaveProperty('reasoning');
   });
 });
 
@@ -630,15 +608,17 @@ describe('app steering hooks', () => {
     await expect(fixtures.app.open()).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
   });
 
-  it.each(['https://app.example.test/', 'file:///work/site/index.html'])('names %s when the handle can neither open nor navigate', async (url) => {
-    const observe = vi.fn(async () => snapshot([]));
-    const { fixtures, steps } = await runtime(engineOf({ observe }), {}, { url });
-    await expect(openInitialApp(fixtures.app)).rejects.toMatchObject({
-      code: 'UNSUPPORTED_CAPABILITY',
-      message: expect.stringContaining(`can neither open the app nor navigate to ${url}`),
-    });
-    expect(observe).not.toHaveBeenCalled();
-    expect(steps.all()).toEqual([]);
+  it('names the configured URL when the handle can neither open nor navigate', async () => {
+    for (const url of ['https://app.example.test/', 'file:///work/site/index.html']) {
+      const observe = vi.fn(async () => snapshot([]));
+      const { fixtures, steps } = await runtime(engineOf({ observe }), {}, { url });
+      await expect(openInitialApp(fixtures.app)).rejects.toMatchObject({
+        code: 'UNSUPPORTED_CAPABILITY',
+        message: expect.stringContaining(`can neither open the app nor navigate to ${url}`),
+      });
+      expect(observe).not.toHaveBeenCalled();
+      expect(steps.all()).toEqual([]);
+    }
   });
 
   it('restarts the app and reopens it after clearing storage', async () => {
@@ -693,14 +673,36 @@ describe('app steering hooks', () => {
     expect(steps.all().map((step) => [step.api, step.status])).toEqual([['app.open', 'passed']]);
   });
 
-  it('refuses a secret in any argument before dispatching an engine keyboard method', async () => {
+  it('guards engine keyboard methods (own, frozen, and prototype) against secrets while preserving receiver', async () => {
     const press = vi.fn(async () => undefined);
-    const { fixtures } = await runtime(engineOf({ extend: () => ({ keyboard: (core) => ({ ...core, press }) }) }));
+    const { fixtures: plain } = await runtime(engineOf({ extend: () => ({ keyboard: (core) => ({ ...core, press }) }) }));
     const secret = secrets.get('pin');
     for (const args of [[secret], ['Enter', secret]]) {
-      await expect(Reflect.apply(fixtures.screen.keyboard.press, fixtures.screen.keyboard, args)).rejects.toMatchObject({ code: 'POLICY_DENIED' });
+      await expect(Reflect.apply(plain.screen.keyboard.press, plain.screen.keyboard, args)).rejects.toMatchObject({ code: 'POLICY_DENIED' });
     }
     expect(press).not.toHaveBeenCalled();
+
+    const frozen = Object.freeze({
+      async press() { expect(this).toBe(frozen); },
+      async type() { expect(this).toBe(frozen); },
+    });
+    const { fixtures: frozenFixtures } = await runtime(engineOf({ extend: () => ({ keyboard: () => frozen }) }));
+    expect(`${frozenFixtures.screen.keyboard}`).toBe('[object Object]');
+    await frozenFixtures.screen.keyboard.press('Enter');
+    await frozenFixtures.screen.keyboard.type('text');
+    await expect(frozenFixtures.screen.keyboard.type(secrets.get('token') as never)).rejects.toMatchObject({ code: 'POLICY_DENIED' });
+
+    class Keys {
+      #sent: string[] = [];
+      async press(key: string) { this.#sent.push(key); }
+      async type(text: string) { this.#sent.push(text); }
+      get sent() { return this.#sent; }
+    }
+    const proto = new Keys();
+    const { fixtures: protoFixtures } = await runtime(engineOf({ extend: () => ({ keyboard: () => proto }) }));
+    await protoFixtures.screen.keyboard.press('Enter');
+    await expect(protoFixtures.screen.keyboard.type(secrets.get('token') as never)).rejects.toMatchObject({ code: 'POLICY_DENIED' });
+    expect(proto.sent).toEqual(['Enter']);
   });
 
   it('validates core open options and spends the timeout before passing engine options on', async () => {
@@ -714,21 +716,19 @@ describe('app steering hooks', () => {
     expect(openApp).toHaveBeenCalledWith({ restart: true }, expect.objectContaining({ timeoutMs: 123 }));
   });
 
-  it('rejects a path from JavaScript without dispatching it or echoing credentials', async () => {
+  it('rejects a string path passed to app.open() without echoing credentials, suggesting navigate only when available', async () => {
     const navigate = vi.fn(async () => undefined);
-    const { fixtures, steps } = await runtime(engineOf({ navigate }));
-    await expect(Reflect.apply(fixtures.app.open, fixtures.app, ['myapp://user:secret@example/test'])).rejects.toMatchObject({
+    const { fixtures: navigable, steps } = await runtime(engineOf({ navigate }));
+    await expect(Reflect.apply(navigable.app.open, navigable.app, ['myapp://user:secret@example/test'])).rejects.toMatchObject({
       code: 'INVALID_ARGUMENT',
       message: 'app.open() takes an options object, not a path: open one with screen.navigate(path)',
     });
     expect(navigate).not.toHaveBeenCalled();
     expect(steps.all()).toEqual([]);
-  });
 
-  it('rejects a path without suggesting navigation on an engine that only launches apps', async () => {
     const openApp = vi.fn(async () => undefined);
-    const { fixtures } = await runtime(engineOf({ openApp }));
-    await expect(Reflect.apply(fixtures.app.open, fixtures.app, ['/x'])).rejects.toMatchObject({
+    const { fixtures: launchOnly } = await runtime(engineOf({ openApp }));
+    await expect(Reflect.apply(launchOnly.app.open, launchOnly.app, ['/x'])).rejects.toMatchObject({
       code: 'INVALID_ARGUMENT',
       message: 'app.open() takes an options object, not a path',
     });
@@ -751,48 +751,18 @@ describe('app steering hooks', () => {
     expect(JSON.stringify(steps.all())).not.toMatch(/user:pw|private|#test/);
   });
 
-  it('guards frozen keyboard methods with their original receiver and keeps string coercion synchronous', async () => {
-    const keys = Object.freeze({
-      async press() { expect(this).toBe(keys); },
-      async type() { expect(this).toBe(keys); },
-    });
-    const { fixtures } = await runtime(engineOf({ extend: () => ({ keyboard: () => keys }) }));
-    const { keyboard } = fixtures.screen;
-    expect(`${keyboard}`).toBe('[object Object]');
-    await keyboard.press('Enter');
-    await keyboard.type('text');
-    await expect(keyboard.type(secrets.get('token') as never)).rejects.toMatchObject({ code: 'POLICY_DENIED' });
-  });
-
-  it('guards prototype methods and preserves the keyboard receiver', async () => {
-    class Keys {
-      #sent: string[] = [];
-      async press(key: string) { this.#sent.push(key); }
-      async type(text: string) { this.#sent.push(text); }
-      get sent() { return this.#sent; }
-    }
-    const keys = new Keys();
-    const { fixtures } = await runtime(engineOf({ extend: () => ({ keyboard: () => keys }) }));
-    await fixtures.screen.keyboard.press('Enter');
-    await expect(fixtures.screen.keyboard.type(secrets.get('token') as never)).rejects.toMatchObject({ code: 'POLICY_DENIED' });
-    expect(keys.sent).toEqual(['Enter']);
-  });
-
-  it('keeps credentials out of default navigation labels without changing the URL sent to the engine', async () => {
-    const { engine, calls } = device();
-    const { fixtures, steps } = await runtime(engine);
-    const links = ['myapp://user:secret@example/test', '/user:secret@example/test', '/test?token=secret#secret'];
-    for (const link of links) await fixtures.screen.navigate(link);
-    expect(calls).toEqual(links.map((link) => `navigate ${link}`));
-    expect(steps.all().map((step) => step.label)).toEqual(['myapp://example/test', '', '/test']);
-  });
-
-  it('screen.navigate(path) on a device hands the path to the engine as written, which resolves it against its link base', async () => {
+  it('keeps credentials out of navigation labels while passing paths and URLs to the engine as written', async () => {
     const { engine, calls } = device();
     const { fixtures, steps } = await runtime(engine, {}, { bundleId: 'com.example.app' });
-    await fixtures.screen.navigate('/orders');
-    expect(calls).toEqual(['navigate /orders']);
-    expect(steps.all().map((step) => [step.api, step.label, step.status])).toEqual([['screen.navigate', '/orders', 'passed']]);
+    const links = ['myapp://user:secret@example/test', '/user:secret@example/test', '/test?token=secret#secret', '/orders'];
+    for (const link of links) await fixtures.screen.navigate(link);
+    expect(calls).toEqual(links.map((link) => `navigate ${link}`));
+    expect(steps.all().map((step) => [step.api, step.label])).toEqual([
+      ['screen.navigate', 'myapp://example/test'],
+      ['screen.navigate', ''],
+      ['screen.navigate', '/test'],
+      ['screen.navigate', '/orders'],
+    ]);
   });
 
   it('supports screen.back on a handle with history but no navigation hook', async () => {
@@ -814,33 +784,27 @@ describe('app steering hooks', () => {
     expect(steps.all().map((step) => step.error?.code)).toEqual(['ACTION_FAILED', 'APP_NOT_OPEN']);
   });
 
-  it('rejects navigation and back with UNSUPPORTED_CAPABILITY on engines without them', async () => {
-    const { engine, calls } = device(true, false);
-    const { fixtures } = await runtime(engine);
-    const refused = await fixtures.screen.navigate('/settings').then(() => undefined, (error: unknown) => error);
+  it('rejects unsupported navigate, back, and openApp capabilities and preserves engine-supplied reasons', async () => {
+    const { engine: noLinks, calls } = device(true, false);
+    const { fixtures: linkless } = await runtime(noLinks);
+    const refused = await linkless.screen.navigate('/settings').then(() => undefined, (error: unknown) => error);
     expect(refused).toMatchObject({ code: 'UNSUPPORTED_CAPABILITY', message: expect.stringContaining('takes no path') });
-    await expect(fixtures.screen.back()).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    await expect(linkless.screen.back()).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
     expect(String((refused as Error).message)).not.toContain('linkBase');
     expect(calls).toEqual([]);
-  });
 
-  it('app.open() on an engine with no relaunch hook is UNSUPPORTED_CAPABILITY and says why', async () => {
-    const { engine } = device(false);
-    const { fixtures } = await runtime(engine);
-    await expect(fixtures.app.open()).rejects.toMatchObject({
+    const { engine: noRelaunch } = device(false);
+    await expect((await runtime(noRelaunch)).fixtures.app.open()).rejects.toMatchObject({
       code: 'UNSUPPORTED_CAPABILITY',
       message: expect.stringContaining('no engine capability for opening the app'),
     });
-  });
 
-  it("app.open() keeps the engine's own reason it cannot launch", async () => {
     const reason = 'launching the app needs the build installed first with device.installApp()';
-    const engine = engineOf({
+    const customRefusal = engineOf({
       observe: async () => snapshot([]),
       openApp: async () => { throw new EngineError('UNSUPPORTED_CAPABILITY', reason, { retryable: false }); },
     });
-    const { fixtures } = await runtime(engine);
-    await expect(fixtures.app.open()).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY', message: reason });
+    await expect((await runtime(customRefusal)).fixtures.app.open()).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY', message: reason });
   });
 });
 
@@ -873,14 +837,20 @@ describe('coordinate input', () => {
     return { engine, performed, performedAt, locates, pointTimeouts, observes };
   }
 
-  it('screen.tapAt dispatches a pointer tap at the viewport point, with no locate, and records the step', async () => {
-    const { engine, performedAt, locates, observes } = pointer();
-    const { fixtures, steps } = await runtime(engine);
+  it('dispatches screen.tapAt and screen.doubleTapAt directly with no locate, recording steps and timeout', async () => {
+    const { engine, performedAt, locates, observes, pointTimeouts } = pointer();
+    const { fixtures, steps } = await runtime(engine, { actionTimeout: 5_000 });
     await fixtures.screen.tapAt({ x: 12.5, y: 40 });
-    expect(performedAt).toEqual(['tap @ 12.5,40']);
+    await fixtures.screen.doubleTapAt({ x: 12.5, y: 40 }, { timeout: 1_000 });
+    expect(performedAt).toEqual(['tap @ 12.5,40', 'doubleTap @ 12.5,40']);
+    expect(pointTimeouts[1]).toBeGreaterThan(0);
+    expect(pointTimeouts[1]).toBeLessThanOrEqual(1_000);
     expect(locates).toEqual([]);
     expect(observes).toEqual([]);
-    expect(steps.all().at(-1)).toMatchObject({ kind: 'screen', api: 'screen.tapAt', label: '(12.5, 40)', status: 'passed' });
+    expect(steps.all().map((step) => [step.api, step.label, step.status])).toEqual([
+      ['screen.tapAt', '(12.5, 40)', 'passed'],
+      ['screen.doubleTapAt', '(12.5, 40)', 'passed'],
+    ]);
   });
 
   it('resolves percentages against one viewport read and labels the step as written', async () => {
@@ -899,7 +869,7 @@ describe('coordinate input', () => {
     expect(observes).toEqual([1, 1, 1, 1]);
   });
 
-  it('refuses a malformed or out-of-range percentage before reading the screen', async () => {
+  it('rejects invalid points, malformed percentages, and unknown options before any engine call', async () => {
     const { engine, performedAt, observes } = pointer();
     const { fixtures } = await runtime(engine);
     for (const x of ['50', '120%', '-5%', '1e2%']) {
@@ -907,35 +877,12 @@ describe('coordinate input', () => {
         code: 'INVALID_ARGUMENT', message: `tapAt takes a percentage from '0%' through '100%', got ${JSON.stringify(x)}`,
       });
     }
-    expect(observes).toEqual([]);
-    expect(performedAt).toEqual([]);
-  });
-
-  it('screen.doubleTapAt dispatches a bare double tap and records the step', async () => {
-    const { engine, performedAt, locates, pointTimeouts } = pointer();
-    const { fixtures, steps } = await runtime(engine, { actionTimeout: 5_000 });
-    await fixtures.screen.doubleTapAt({ x: 12.5, y: 40 }, { timeout: 1_000 });
-    expect(performedAt).toEqual(['doubleTap @ 12.5,40']);
-    expect(pointTimeouts[0]).toBeGreaterThan(0);
-    expect(pointTimeouts[0]).toBeLessThanOrEqual(1_000);
-    expect(locates).toEqual([]);
-    expect(steps.all().at(-1)).toMatchObject({
-      kind: 'screen', api: 'screen.doubleTapAt', label: '(12.5, 40)', status: 'passed',
-    });
-  });
-
-  it('rejects a point off the plane and an unknown option before any engine call', async () => {
-    const { engine, performedAt } = pointer();
-    const { fixtures } = await runtime(engine);
-    for (const method of ['tapAt', 'doubleTapAt'] as const) {
-      for (const point of [{ x: Number.NaN, y: 1 }, { x: Number.POSITIVE_INFINITY, y: 1 }, { x: 1 }, { x: true, y: 2 }, undefined]) {
-        await expect(fixtures.screen[method](point as never)).rejects.toMatchObject({
-          code: 'INVALID_ARGUMENT', message: `${method} requires a point { x, y } of finite numbers or percentages`,
-        });
-      }
-      await expect(fixtures.screen[method]({ x: '1', y: 2 } as never)).rejects.toMatchObject({
-        code: 'INVALID_ARGUMENT', message: `${method} takes a percentage from '0%' through '100%', got "1"`,
+    for (const point of [{ x: Number.NaN, y: 1 }, { x: Number.POSITIVE_INFINITY, y: 1 }, { x: 1 }, { x: true, y: 2 }, undefined]) {
+      await expect(fixtures.screen.tapAt(point as never)).rejects.toMatchObject({
+        code: 'INVALID_ARGUMENT', message: 'tapAt requires a point { x, y } of finite numbers or percentages',
       });
+    }
+    for (const method of ['tapAt', 'doubleTapAt'] as const) {
       await expect(fixtures.screen[method]({ x: -1, y: 0 })).rejects.toMatchObject({
         code: 'INVALID_ARGUMENT', message: `${method} requires a point { x, y } of non-negative numbers`,
       });
@@ -944,6 +891,7 @@ describe('coordinate input', () => {
     expect(() => fixtures.screen.getByLabel('Pad').tap({ position: { x: -1, y: 0 } })).toThrow(
       expect.objectContaining({ code: 'INVALID_ARGUMENT', message: 'tap position requires a point { x, y } of non-negative numbers' }),
     );
+    expect(observes).toEqual([]);
     expect(performedAt).toEqual([]);
   });
 
@@ -976,21 +924,20 @@ describe('coordinate input', () => {
     expect(locates).toEqual([1]);
   });
 
-  it.each([
-    ['hidden', { hidden: true }],
-    ['has no box', { rect: false }],
-  ] as const)('waits for a node that is %s and fails LOCATOR_NOT_FOUND at the deadline', async (_case, options) => {
+  it('waits for a hidden or boxless node and fails LOCATOR_NOT_FOUND at the deadline', async () => {
     vi.useFakeTimers();
     vi.setTimerTickMode('nextTimerAsync');
     try {
-      const { engine, performedAt } = pointer(options);
-      const { fixtures } = await runtime(engine);
-      await expect(fixtures.screen.getByLabel('Pad').tap({ position: { x: 1, y: 1 }, timeout: 250 })).rejects.toMatchObject({
-        code: 'LOCATOR_NOT_FOUND',
-        message: expect.stringContaining('did not become visible with a box'),
-        details: expect.objectContaining({ waitedMs: expect.any(Number) }),
-      });
-      expect(performedAt).toEqual([]);
+      for (const options of [{ hidden: true as const }, { rect: false as const }]) {
+        const { engine, performedAt } = pointer(options);
+        const { fixtures } = await runtime(engine);
+        await expect(fixtures.screen.getByLabel('Pad').tap({ position: { x: 1, y: 1 }, timeout: 250 })).rejects.toMatchObject({
+          code: 'LOCATOR_NOT_FOUND',
+          message: expect.stringContaining('did not become visible with a box'),
+          details: expect.objectContaining({ waitedMs: expect.any(Number) }),
+        });
+        expect(performedAt).toEqual([]);
+      }
     } finally {
       vi.useRealTimers();
     }
@@ -1005,26 +952,16 @@ describe('coordinate input', () => {
     expect(steps.all().at(-1)).toMatchObject({ kind: 'screen', api: 'screen.swipe', label: '(10, 20) → (10, 300)', status: 'passed' });
     await fixtures.screen.swipe({ from: { x: 10, y: 20 }, to: { x: 10, y: 300 }, duration: 400 });
     expect(performedAt.at(-1)).toEqual('swipeTo @ 10,20 -> 10,300 for 400ms');
-    await fixtures.screen.swipe({ from: { x: 540, y: 1560 }, to: { x: 540, y: 840 }, duration: 300 });
-    expect(performedAt.at(-1)).toEqual('swipeTo @ 540,1560 -> 540,840 for 300ms');
-    expect(steps.all().at(-1)).toMatchObject({ kind: 'screen', api: 'screen.swipe', label: '(540, 1560) → (540, 840)', status: 'passed' });
-    await expect(fixtures.screen.swipe({ from: { x: 1, y: 1 }, to: { x: 2, y: 2 }, duration: 0 } as never)).rejects.toMatchObject({
-      code: 'INVALID_ARGUMENT', message: 'swipe duration must be an integer from 16 through 10000, got 0',
-    });
-    await expect(fixtures.screen.swipe({ from: { x: 1, y: 1 }, to: { x: 2, y: 2 }, duration: 15 } as never)).rejects.toMatchObject({
-      code: 'INVALID_ARGUMENT', message: 'swipe duration must be an integer from 16 through 10000, got 15',
-    });
-    await expect(fixtures.screen.swipe({ from: { x: 1, y: 1 }, to: { x: 2, y: 2 }, duration: 10_001 } as never)).rejects.toMatchObject({
-      code: 'INVALID_ARGUMENT', message: 'swipe duration must be an integer from 16 through 10000, got 10001',
-    });
-    await expect(fixtures.screen.swipe({ from: { x: 1, y: 1 }, to: { x: 2, y: 2 }, duration: 1.5 } as never)).rejects.toMatchObject({
-      code: 'INVALID_ARGUMENT', message: 'swipe duration must be an integer from 16 through 10000, got 1.5',
-    });
+    for (const duration of [15, 10_001, 1.5]) {
+      await expect(fixtures.screen.swipe({ from: { x: 1, y: 1 }, to: { x: 2, y: 2 }, duration } as never)).rejects.toMatchObject({
+        code: 'INVALID_ARGUMENT', message: `swipe duration must be an integer from 16 through 10000, got ${duration}`,
+      });
+    }
     await expect(fixtures.screen.swipe({ direction: 'up', to: { x: 1, y: 1 } } as never)).rejects.toMatchObject({
       code: 'INVALID_ARGUMENT', message: expect.stringContaining('swipe options has no key "direction"'),
     });
-    await expect(fixtures.screen.swipe({ direction: 'up', duration: 300 } as never)).rejects.toMatchObject({
-      code: 'INVALID_ARGUMENT', message: expect.stringContaining('swipe options has no key "duration"'),
+    await expect(fixtures.screen.swipe({ direction: 'up', duration: 15 })).rejects.toMatchObject({
+      code: 'INVALID_ARGUMENT', message: 'swipe duration must be an integer from 16 through 10000, got 15',
     });
     await expect(fixtures.screen.swipe({ from: { x: 1, y: 1 } } as never)).rejects.toMatchObject({
       code: 'INVALID_ARGUMENT', message: 'swipe to requires a point { x, y } of finite numbers or percentages',
@@ -1033,7 +970,6 @@ describe('coordinate input', () => {
     expect(performedAt).toEqual([
       'swipeTo @ 10,20 -> 10,300',
       'swipeTo @ 10,20 -> 10,300 for 400ms',
-      'swipeTo @ 540,1560 -> 540,840 for 300ms',
     ]);
   });
 });

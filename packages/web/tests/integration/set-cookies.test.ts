@@ -74,6 +74,16 @@ describe('context.setCookies', () => {
     ]);
   });
 
+  it('scopes a URL-form cookie to the RFC 6265 default path of its URL', async () => {
+    await browser.setCookies([
+      { name: 'nested', value: '1', url: `${origin}/api/login` },
+      { name: 'trailing', value: '1', url: `${origin}/api/` },
+      { name: 'top', value: '1', url: `${origin}/login` },
+    ]);
+    const paths = Object.fromEntries((await browser.cookies()).map((cookie) => [cookie.name, cookie.path]));
+    expect(paths).toEqual({ nested: '/api', trailing: '/api', top: '/' });
+  });
+
   it('takes a domain with a leading dot', async () => {
     await browser.setCookies([{ name: 'session', value: 'root', domain: '.127.0.0.1' }]);
     expect((await browser.cookies()).map(({ name, domain }) => ({ name, domain }))).toEqual([{ name: 'session', domain: '127.0.0.1' }]);

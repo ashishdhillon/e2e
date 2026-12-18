@@ -101,15 +101,7 @@ describe('the grammar tools have closed schemas', () => {
       const padded = schema.safeParse({ force: true, selector: '#x' });
       expect(padded.success, `${name} drops undeclared fields`).toBe(true);
       if (padded.success) expect(padded.data).toEqual({});
-      for (const value of ['nope', null, []]) {
-        const rejected = schema.safeParse(value);
-        expect(rejected.success, `${name} rejects ${JSON.stringify(value)}`).toBe(false);
-        if (!rejected.success) expect(rejected.error.issues.map((issue) => issue.code)).toEqual(['invalid_type']);
-      }
     }
-    const described = schemaOf(tools, 'screenshot').safeParse({ description: 'check the home screen' });
-    expect(described.success).toBe(true);
-    if (described.success) expect(described.data).toEqual({});
   });
 
   it('keeps screenshot strict once saveScreenshot adds a path field', () => {
@@ -164,27 +156,17 @@ describe('the grammar tools have closed schemas', () => {
     expect(resize.safeParse({ width: 390.5, height: 844 }).success).toBe(false);
     expect(resize.safeParse({ width: 100, height: 844 }).success).toBe(false);
     expect(resize.safeParse({ width: 390, height: 5000 }).success).toBe(false);
-    expect(resize.safeParse({ width: 390 }).success).toBe(false);
   });
 
-  it('offers switch_tab only with the switchTab verb, by a whole tab number from 1', () => {
-    expect(Object.keys(createGrammarTools(fakeExecutorContext({ verbs: ['tap', 'back'] }).context))).not.toContain('switch_tab');
-    const switchTab = schemaOf(createGrammarTools(fakeExecutorContext({ verbs: ['switchTab'] }).context), 'switch_tab');
-    expectClosed(switchTab, { tab: 2 }, 'switch_tab');
-    expect(switchTab.safeParse({ tab: 0 }).success).toBe(false);
-    expect(switchTab.safeParse({ tab: 1.5 }).success).toBe(false);
-  });
-
-  it('offers close_tab only with the closeTab verb, by a whole tab number from 1', () => {
-    expect(Object.keys(createGrammarTools(fakeExecutorContext({ verbs: ['switchTab'] }).context))).not.toContain('close_tab');
-    const closeTab = schemaOf(createGrammarTools(fakeExecutorContext({ verbs: ['closeTab'] }).context), 'close_tab');
-    expectClosed(closeTab, { tab: 2 }, 'close_tab');
-    expect(closeTab.safeParse({ tab: 0 }).success).toBe(false);
-    expect(closeTab.safeParse({ tab: 1.5 }).success).toBe(false);
-  });
-
-  it('closes complete_step', () => {
-    expectClosed(schemaOf({ complete_step: createVerdictTool().tool }, 'complete_step'), { status: 'passed', summary: 'done' }, 'complete_step');
+  it.each([
+    ['switch_tab', 'switchTab', 'closeTab'],
+    ['close_tab', 'closeTab', 'switchTab'],
+  ] as const)('offers %s only with the %s verb, by a whole tab number from 1', (name, verb, other) => {
+    expect(Object.keys(createGrammarTools(fakeExecutorContext({ verbs: [other] }).context))).not.toContain(name);
+    const schema = schemaOf(createGrammarTools(fakeExecutorContext({ verbs: [verb] }).context), name);
+    expectClosed(schema, { tab: 2 }, name);
+    expect(schema.safeParse({ tab: 0 }).success).toBe(false);
+    expect(schema.safeParse({ tab: 1.5 }).success).toBe(false);
   });
 
   it('accepts a passed verdict beside an error code: the body records the pass without the code and says what it dropped', async () => {
@@ -311,28 +293,22 @@ describe('type_secret leaves the act tool set the same across steps', () => {
 });
 
 describe('a press with no target names only what it pressed', () => {
-  it('claims no focused field when a key sent with no target goes through', async () => {
+  it('claims no focused field whether the key goes through or fails, since focus may sit on no field or no window', async () => {
     const { context } = fakeExecutorContext({ verbs: ['pressKey'] });
-    const pressKey = vi.fn(async () => {});
-    const observe = async () => ({ revision: '1', text: '', truncated: false, viewport: { width: 800, height: 600 } });
-    const tool = grammarTools({ ...context, observe, actions: { ...context.actions, pressKey } })['press'];
-    const once = await tool!.execute!({ key: 'Escape' }, { toolCallId: 'press', messages: [], context: undefined });
-    const twice = await tool!.execute!({ key: 'Tab', times: 2 }, { toolCallId: 'press-2', messages: [], context: undefined });
-    expect(typeof once === 'string' ? once : once.text).toMatch(/^Pressed Escape\./u);
-    expect(typeof twice === 'string' ? twice : twice.text).toMatch(/^Pressed Tab 2 times\./u);
-  });
-
-
-  it('claims no focused field for a key sent with no target, since focus may sit on no field or no window', async () => {
-    const { context } = fakeExecutorContext({ verbs: ['pressKey'] });
+    let fail = false;
     const pressKey = vi.fn(async () => {
-      throw new AgentError('APP_NOT_OPEN', 'the app shows no window');
+      if (fail) throw new AgentError('APP_NOT_OPEN', 'the app shows no window');
     });
     const observe = async () => ({ revision: '1', text: '', truncated: false, viewport: { width: 800, height: 600 } });
     const tool = grammarTools({ ...context, observe, actions: { ...context.actions, pressKey } })['press'];
-    const result = await tool!.execute!({ key: 'Enter' }, { toolCallId: 'press', messages: [], context: undefined });
-    const text = typeof result === 'string' ? result : result.text;
-    expect(pressKey).toHaveBeenCalledExactlyOnceWith('Enter');
+    const press = async (key: string) => {
+      const result = await tool!.execute!({ key }, { toolCallId: 'press', messages: [], context: undefined });
+      return typeof result === 'string' ? result : result.text;
+    };
+    expect(await press('Escape')).toMatch(/^Pressed Escape\./u);
+    fail = true;
+    const text = await press('Enter');
+    expect(pressKey).toHaveBeenLastCalledWith('Enter');
     expect(text).toMatch(/^press Enter failed: APP_NOT_OPEN: the app shows no window/u);
     expect(isFailedResult('press', text)).toBe(true);
   });

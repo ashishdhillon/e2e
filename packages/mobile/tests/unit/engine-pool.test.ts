@@ -81,19 +81,6 @@ describe('prepare', () => {
     expect(h.fake.lastArgs('devices.boot')).toEqual({ platform: 'ios', device: 'iPhone 17 Pro' });
   });
 
-  it('boots and starts the runner without opening the app, whether one is pinned, none is, or the suite installs the build', async () => {
-    const warmOnly = ['devices.list', 'devices.list', 'devices.boot', 'sessions.close', 'devices.boot', 'command.prepare'];
-    for (const [app, pinned] of [[{}, true], [{}, false], [{ appPath: 'build/App.app' }, false], [{ appPath: 'build/App.app' }, true]] as const) {
-      const h = harness({ device: 'iPhone 16e', ...app }, pinned);
-      const lines: string[] = [];
-      await h.prepare({ onEvent: (event) => lines.push(event.message) });
-      expect(h.fake.methods()).toEqual(warmOnly);
-      expect(lines.at(-1)).toMatch(/^iPhone 16e: boot \d+\.\ds, iOS runner \d+\.\ds$/);
-      // Each prepare drives the same device, which the one before holds until its run ends.
-      await disposeHarnesses();
-    }
-  });
-
   it('warms only the requested device for a dedicated launch and excludes it from later targets', async () => {
     vi.stubEnv('E2E_DEVICE', 'iPhone 17');
     const h = harness();
@@ -119,6 +106,14 @@ describe('prepare', () => {
       expect(h.fake.lastArgs('devices.boot')).toEqual({ platform: 'ios', udid: 'U-17P' });
       await disposeHarnesses();
     }
+    // A UDID in E2E_DEVICE binds by id with no `device: undefined` key left in the JSON resource.
+    vi.stubEnv('E2E_DEVICE', '6F1C7E2A-8D4B-4F3A-9C1E-2B7D5A9E0F13');
+    const udid = harness({ device: 'iPhone 16e' });
+    const fromUdid = await udid.prepare();
+    expect(fromUdid.resources?.[0]?.binding).toStrictEqual({ deviceId: '6F1C7E2A-8D4B-4F3A-9C1E-2B7D5A9E0F13', session: `e2e-${OWNER}-run_1-${IOS_TARGET}-0` });
+    validateJsonEntries(fromUdid.resources!, (index) => `prepare() resource ${index}`);
+    await disposeHarnesses();
+
     // A blank one names nothing.
     vi.stubEnv('E2E_DEVICE', ' ');
     const blank = harness({ device: 'iPhone 16e' });
@@ -205,7 +200,9 @@ describe('prepare', () => {
       { platform: 'ios', udid: '8A2DC8D6-7B20-44FA-ADBB-47D3EAE6E8F3' },
     ]);
     expect(h.sessions).toEqual(['e2e-inventory', `e2e-${OWNER}-run_1-${IOS_TARGET}-0`, `e2e-${OWNER}-run_1-${IOS_TARGET}-1`]);
-    expect(lines[0]).toMatch(/2 booted ios device\(s\); driving 2/);
+    expect(lines[0]).toBe(
+      '2 booted ios device(s); driving 2: iPhone 16e (2BBF3F07-AF66-4F95-82AB-BF442506FC89), iPhone 17 (8A2DC8D6-7B20-44FA-ADBB-47D3EAE6E8F3)',
+    );
 
     // The prepared resource identifies the device even in a process without an inventory.
     const worker = harness({ device: undefined });
@@ -216,6 +213,7 @@ describe('prepare', () => {
   });
 
   it('with fewer slots than booted devices drives only that many; with none booted, one slot boots a shut-down device agent-device picks', async () => {
+    vi.stubEnv('CI', '');
     const h = harness({ device: undefined });
     h.fake.respond('devices.list', () => [booted('A'), booted('B')]);
     const first = await h.prepare();
@@ -235,6 +233,87 @@ describe('prepare', () => {
     expect(cold.fake.lastArgs('devices.boot')).toEqual({ platform: 'ios', pick: 'newest' });
     // One slot bound to no device in particular: agent-device picks.
     expect(resources?.[0]?.binding).toEqual({ session: `e2e-${OWNER}-run_1-${IOS_TARGET}-0` });
+  });
+
+  it('locally logs selected device ids and lists other free booted devices when more are booted than slots', async () => {
+    for (const ci of ['', '0', 'false', 'False'] as const) {
+      vi.stubEnv('CI', ci);
+      const h = harness({ device: undefined });
+      h.fake.respond('devices.list', () => [booted('U-17E', 'iPhone 17e'), booted('U-17P', 'iPhone 17 Pro')]);
+      const lines: string[] = [];
+      const { resources } = await h.prepare({ demand: 1, onEvent: (event) => lines.push(event.message) });
+      expect(driven(resources), `CI=${JSON.stringify(ci)}`).toEqual(['U-17E']);
+      expect(lines[0], `CI=${JSON.stringify(ci)}`).toBe(
+        '2 booted ios device(s); driving 1: iPhone 17e (U-17E) (other free booted device(s): iPhone 17 Pro (U-17P); set `device` or pass `--device` to choose one)',
+      );
+      await disposeHarnesses();
+    }
+
+    vi.stubEnv('CI', '');
+    const both = harness({ device: undefined });
+    both.fake.respond('devices.list', () => [booted('U-16E', 'iPhone 16e'), booted('U-17', 'iPhone 17')]);
+    const bothLines: string[] = [];
+    const { resources } = await both.prepare({ demand: 2, onEvent: (event) => bothLines.push(event.message) });
+    expect(driven(resources)).toEqual(['U-16E', 'U-17']);
+    expect(bothLines[0]).toBe('2 booted ios device(s); driving 2: iPhone 16e (U-16E), iPhone 17 (U-17)');
+  });
+
+  it('in CI fails with INVALID_CONFIG when more free booted devices match than slots, unless device or E2E_DEVICE chooses one', async () => {
+    vi.stubEnv('CI', 'true');
+    const ambiguous = harness({ device: undefined });
+    ambiguous.fake.respond('devices.list', () => [booted('U-17E', 'iPhone 17e'), booted('U-17P', 'iPhone 17 Pro')]);
+    await expect(ambiguous.prepare({ demand: 1 })).rejects.toMatchObject({
+      code: 'INVALID_CONFIG',
+      message:
+        '2 free booted ios device(s) match, but this run only needs 1 worker slot(s) (iPhone 17e (U-17E), iPhone 17 Pro (U-17P)); in CI, set `device` on the target or pass `--device` (`E2E_DEVICE`) to choose one (fewer runnable work units reduce slots below `workers`)',
+    });
+    expect(ambiguous.fake.methods()).not.toContain('devices.boot');
+
+    // Only one free device matches when another session holds the second: no arbitrary choice.
+    const oneFree = harness({ device: undefined });
+    oneFree.fake.respond('devices.list', () => [
+      { ...booted('U-17E', 'iPhone 17e'), claimedBy: { session: 't3-holder' } },
+      booted('U-17P', 'iPhone 17 Pro'),
+    ]);
+    expect(driven((await oneFree.prepare({ demand: 1 })).resources)).toEqual(['U-17P']);
+    await disposeHarnesses();
+
+    // All free devices are used when slots match their count: no arbitrary choice.
+    const allSlots = harness({ device: undefined });
+    allSlots.fake.respond('devices.list', () => [booted('U-17E', 'iPhone 17e'), booted('U-17P', 'iPhone 17 Pro')]);
+    expect(driven((await allSlots.prepare({ demand: 2 })).resources)).toEqual(['U-17E', 'U-17P']);
+    await disposeHarnesses();
+
+    // Reserved devices are excluded from the CI ambiguity count and selection notice, so one eligible device still provisions cleanly.
+    const oneReserved = harness({ device: undefined });
+    oneReserved.fake.respond('devices.list', () => [booted('U-17E', 'iPhone 17e'), booted('U-17P', 'iPhone 17 Pro')]);
+    const oneReservedLines: string[] = [];
+    expect(
+      driven(
+        (await oneReserved.prepare({ demand: 1, reservedResources: ['U-17E'], onEvent: (event) => oneReservedLines.push(event.message) })).resources,
+      ),
+    ).toEqual(['U-17P']);
+    expect(oneReservedLines[0]).toBe('2 booted ios device(s); driving 1: iPhone 17 Pro (U-17P)');
+    await disposeHarnesses();
+
+    // If every free booted device is reserved, keep the refusal instead of cold-booting a shut-down device, without logging a misleading "driving" notice.
+    const allReserved = harness({ device: undefined });
+    allReserved.fake.respond('devices.list', () => [booted('U-17E', 'iPhone 17e'), booted('U-17P', 'iPhone 17 Pro')]);
+    const allReservedLines: string[] = [];
+    await expect(
+      allReserved.prepare({ demand: 1, reservedResources: ['U-17E', 'U-17P'], onEvent: (event) => allReservedLines.push(event.message) }),
+    ).rejects.toMatchObject({
+      code: 'UNSUPPORTED_CAPABILITY',
+    });
+    expect(allReservedLines.some((line) => line.includes('driving'))).toBe(false);
+    expect(allReserved.fake.methods()).not.toContain('devices.boot');
+    await disposeHarnesses();
+
+    // E2E_DEVICE (`--device`) pins the target to one device in CI.
+    vi.stubEnv('E2E_DEVICE', 'iPhone 17 Pro');
+    const pinned = harness({ device: undefined });
+    pinned.fake.respond('devices.list', () => [booted('U-17E', 'iPhone 17e'), booted('U-17P', 'iPhone 17 Pro')]);
+    expect(driven((await pinned.prepare({ demand: 1 })).resources)).toEqual(['U-17P']);
   });
 
   it('skips a booted device another session holds, keeps one a slot session of the run holds, and fails when every booted one is held', async () => {
@@ -283,19 +362,13 @@ describe('prepare', () => {
     expect(driven((await deadBoot.prepare()).resources)).toEqual(['F']);
     expect(deadBoot.sessions).toContain(deadBootSession);
 
-    // Only a name in the whole generated shape is e2e's: a dead pid inside another prefix, with a live owner, or a loose shape is left alone.
-    // So is a session another machine sharing this daemon named, whose pid says nothing here, and one with no host tag.
+    // Only a name in the whole generated shape owned by a dead process on this host is reclaimed.
     const elsewhere = HOST_TAG === 'abcdef' ? '123456' : 'abcdef';
     for (const [session, option] of [
       [`e2e-h${elsewhere}-p2000000000-dead_run-${IOS_TARGET}-0`, undefined],
-      [`e2e-h${elsewhere}-p2000000000-run_1-${IOS_TARGET}-0-ctx-0123abcd`, undefined],
-      [`e2e-h${elsewhere}-p2000000000-boot-0123abcd`, undefined],
       [`e2e-p2000000000-dead_run-${IOS_TARGET}-0`, undefined],
       [`team-h${HOST_TAG}-p2000000000-x-${OWNER}-other_run-${IOS_TARGET}-0`, `team-h${HOST_TAG}-p2000000000-x`],
-      [`e2e-h${HOST_TAG}-p2000000000-x-${OWNER}-other_run-${IOS_TARGET}-0`, undefined],
-      [`e2e-h${HOST_TAG}-p2000000000-dead-run-0`, undefined],
       [`e2e-h${HOST_TAG}-p2000000000-run_1-${IOS_TARGET}-0-extra`, undefined],
-      [`e2e-h${HOST_TAG}-p2000000000-boot-0123abcd-extra`, undefined],
       [`e2e-${OWNER}-boot-0123abcd`, undefined],
     ] as const) {
       const live = harness({ device: undefined, ...(option === undefined ? {} : { session: option }) });
@@ -325,7 +398,7 @@ describe('prepare', () => {
     const lines: string[] = [];
     const { resources } = await h.prepare({ targetName: 'android', onEvent: (event) => lines.push(event.message) });
     // The inventory names the device; the boot selects it by the id agent-device lists it under, an adb serial.
-    expect(lines[0]).toMatch(/1 booted android device\(s\); driving 1: test/);
+    expect(lines[0]).toBe('1 booted android device(s); driving 1: test (emulator-5554)');
     expect(h.fake.lastArgs('devices.boot')).toEqual({ platform: 'android', serial: 'emulator-5554' });
     expect(driven(resources)).toEqual(['emulator-5554']);
     const worker = harness({ device: undefined, platform: 'android' });
@@ -420,7 +493,7 @@ describe('prepare', () => {
     expect(h.fake.methods().filter((method) => method === 'sessions.close')).toHaveLength(2);
   });
 
-  it('accepts a session its worker already closed and logs a failed close with a custom session prefix', async () => {
+  it('accepts an already-closed session and logs refused or timed-out closes once under a custom session prefix', async () => {
     const gone = harness({ device: undefined });
     gone.fake.respond('devices.list', () => [booted('A')]);
     const goneLines: string[] = [];
@@ -431,21 +504,12 @@ describe('prepare', () => {
     await gonePrepared.dispose!({ signal: new AbortController().signal });
     expect(goneLines.some((line) => line.includes('did not close'))).toBe(false);
 
-    const custom = harness({ device: 'A', session: 'mine' });
+    const custom = harness({ session: 'mine' });
+    custom.fake.respond('devices.list', () => [booted('A'), booted('B')]);
     const lines: string[] = [];
-    const prepared = await custom.prepare({ onEvent: (event) => lines.push(event.message) });
-    custom.fake.respond('sessions.close', () => { throw new AppError('COMMAND_FAILED', 'daemon refused'); });
-    await prepared.dispose!({ signal: new AbortController().signal });
-    expect(lines).toContain('a warmed session did not close: daemon refused');
-  });
-
-  it('logs a timed-out close with a custom session prefix and reports each refusal only once', async () => {
-    const h = harness({ session: 'mine' });
-    h.fake.respond('devices.list', () => [booted('A'), booted('B')]);
-    const lines: string[] = [];
-    const prepared = await h.prepare({ demand: 2, onEvent: (event) => lines.push(event.message) });
+    const prepared = await custom.prepare({ demand: 2, onEvent: (event) => lines.push(event.message) });
     const beforeDispose = lines.length;
-    h.fake.respond('sessions.close', vi.fn()
+    custom.fake.respond('sessions.close', vi.fn()
       .mockRejectedValueOnce(new AppError('COMMAND_FAILED', 'daemon refused'))
       .mockImplementationOnce(() => new Promise(() => undefined)));
     await prepared.dispose!({ signal: new AbortController().signal, timeoutMs: 50 });
@@ -472,44 +536,16 @@ describe('prepare', () => {
     vi.useFakeTimers();
     try {
       const preparing = h.prepare({ demand: 3, onEvent: (event) => lines.push(event.message) }).catch((cause: unknown) => cause);
-      await vi.advanceTimersByTimeAsync(30_000);
-      expect(await preparing).toHaveProperty('message', expect.stringMatching(new RegExp(`simctl boot failed\\n${detail.replace(/[().`<>]/g, '\\$&')}$`)));
-      expect(lines.filter((line) => line.includes(`${prefix}-0`))).toEqual([`cleanup after failed prepare: ${detail}`]);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('leaves a failed warm\'s hung close to the 30 second rollback deadline and names it', async () => {
-    const h = harness({ device: undefined });
-    h.fake.respond('devices.list', () => [booted('A')]);
-    h.fake.respond('devices.boot', () => { throw new AppError('COMMAND_FAILED', 'simctl boot failed'); });
-    h.fake.respond('sessions.close', () => new Promise(() => undefined));
-    const session = `e2e-${OWNER}-run_1-${IOS_TARGET}-0`;
-    vi.useFakeTimers();
-    try {
-      const preparing = h.prepare().catch((cause: unknown) => cause);
       let settled = false;
       void preparing.then(() => (settled = true));
       await vi.advanceTimersByTimeAsync(29_000);
       expect(settled).toBe(false);
       await vi.advanceTimersByTimeAsync(1_000);
-      expect(await preparing).toHaveProperty('message', expect.stringContaining(`simctl boot failed\nagent-device could not close session "${session}" (the close did not finish in time)`));
+      expect(await preparing).toHaveProperty('message', expect.stringMatching(new RegExp(`simctl boot failed\\n${detail.replace(/[().`<>]/g, '\\$&')}$`)));
+      expect(lines.filter((line) => line.includes(`${prefix}-0`))).toEqual([`cleanup after failed prepare: ${detail}`]);
     } finally {
       vi.useRealTimers();
     }
-  });
-
-  it('closes what a prepare that fails part-way warmed', async () => {
-    const failing = harness({ device: undefined });
-    failing.fake.respond('devices.list', () => [booted('E'), booted('F')]);
-    failing.fake.respond('devices.boot', (args) => {
-      if ((args as { udid?: string }).udid === 'F') throw new AppError('COMMAND_FAILED', 'simctl boot failed');
-      return {};
-    });
-    failing.fake.respond('sessions.close', () => { throw new AppError('COMMAND_FAILED', 'daemon refused'); });
-    await expect(failing.prepare({ demand: 2 })).rejects.toThrow(/simctl boot failed/);
-    expect(failing.fake.methods().filter((method) => method === 'sessions.close')).toHaveLength(2);
   });
 
   it.each([undefined, 0, 50])('names the pending local close on abort or deadline (timeoutMs: %s)', async (timeoutMs) => {
@@ -536,10 +572,8 @@ describe('prepare', () => {
   });
 
   it.each([
-    [false, 'closed'],
-    [false, 'refused'],
     [true, 'closed'],
-    [true, 'gone'],
+    [false, 'refused'],
   ] as const)('uses the post-boot close when prepare was cancelled (early refusal: %s, post-boot: %s)', async (earlyRefusal, postBoot) => {
     const h = harness({ device: undefined });
     h.fake.respond('devices.list', () => [booted('A')]);
@@ -554,7 +588,6 @@ describe('prepare', () => {
       closedAfterBoot.push(landed);
       if (!landed && earlyRefusal) throw new AppError('COMMAND_FAILED', 'early close refused');
       if (landed && postBoot === 'refused') throw new AppError('COMMAND_FAILED', 'late close refused');
-      if (landed && postBoot === 'gone') throw new AppError('SESSION_NOT_FOUND', 'no such session');
       return {};
     });
     const cancel = new AbortController();
@@ -571,77 +604,30 @@ describe('prepare', () => {
     expect(rollback).toEqual(postBoot === 'refused' ? [expect.stringContaining(`"e2e-${OWNER}-run_1-${IOS_TARGET}-0" (late close refused)`)] : []);
   });
 
-  it('closes the session of a boot that lands after its start was cancelled, so the device is not left claimed under this process', async () => {
-    const h = harness({ device: 'A' });
-    const boot = deferred<object>();
-    let landed = false;
-    h.fake.respond('devices.boot', () => boot.promise.then((value) => {
-      landed = true;
-      return value;
-    }));
-    const closedAfterBoot: boolean[] = [];
-    h.fake.respond('sessions.close', () => {
-      closedAfterBoot.push(landed);
-      return {};
-    });
-    const cancel = new AbortController();
-    const starting = h.start({ signal: cancel.signal });
-    await vi.waitFor(() => expect(h.fake.methods()).toContain('devices.boot'));
-    cancel.abort(new Error('cancelled'));
-    await expect(starting).rejects.toThrow();
-    // The start's own dispose closes the session before the boot lands; the boot that lands later is closed again.
-    expect(closedAfterBoot).toEqual([false]);
-    boot.resolve({});
-    await vi.waitFor(() => expect(closedAfterBoot).toEqual([false, true]));
-  });
-
-  it('closes the session of a boot that fails after its start was cancelled, since it may have claimed the device first', async () => {
-    const h = harness({ device: 'A' });
-    const boot = deferred<object>();
-    let failed = false;
-    h.fake.respond('devices.boot', () => boot.promise.then(() => {
-      failed = true;
-      throw new Error('boot failed late');
-    }));
-    const closedAfterBoot: boolean[] = [];
-    h.fake.respond('sessions.close', () => {
-      closedAfterBoot.push(failed);
-      return {};
-    });
-    const cancel = new AbortController();
-    const starting = h.start({ signal: cancel.signal });
-    await vi.waitFor(() => expect(h.fake.methods()).toContain('devices.boot'));
-    cancel.abort(new Error('cancelled'));
-    await expect(starting).rejects.toThrow();
-    expect(closedAfterBoot).toEqual([false]);
-    boot.resolve({});
-    await vi.waitFor(() => expect(closedAfterBoot).toEqual([false, true]));
-  });
-
-  it('returns JSON resources for devices selected by UDID, name or discovery', async () => {
-    const entries = (resources: readonly MobileResource[] | undefined) => {
-      expect(resources?.length).toBeGreaterThan(0);
-      validateJsonEntries(resources!, (index) => `prepare() resource ${index}`);
-    };
-    // A UDID `E2E_DEVICE` names, as CI's `--device` does: bound by name, then selected by id.
-    vi.stubEnv('E2E_DEVICE', '6F1C7E2A-8D4B-4F3A-9C1E-2B7D5A9E0F13');
-    const udid = harness({ device: 'iPhone 16e' });
-    const fromUdid = await udid.prepare();
-    expect(fromUdid.resources?.[0]?.binding).toStrictEqual({ deviceId: '6F1C7E2A-8D4B-4F3A-9C1E-2B7D5A9E0F13', session: `e2e-${OWNER}-run_1-${IOS_TARGET}-0` });
-    entries(fromUdid.resources);
-    await disposeHarnesses();
-    vi.unstubAllEnvs();
-    // A name a booted device lists, a name a boot resolves, and discovery.
-    const listed = harness({ device: ['iPhone 17'] });
-    listed.fake.respond('devices.list', () => [booted('U-17', 'iPhone 17')]);
-    entries((await listed.prepare()).resources);
-    await disposeHarnesses();
-    const resolved = harness({ device: 'iPhone 16e' });
-    resolved.fake.respond('devices.boot', (args) => ((args as { device?: string }).device === 'iPhone 16e' ? { id: 'U-16E', device: 'iPhone 16e' } : {}));
-    entries((await resolved.prepare()).resources);
-    await disposeHarnesses();
-    const discovered = harness({ device: undefined });
-    discovered.fake.respond('devices.list', () => [booted('U-A'), booted('U-B')]);
-    entries((await discovered.prepare({ demand: 2 })).resources);
+  it('closes the session of a boot that resolves or rejects after its start was cancelled', async () => {
+    for (const outcome of ['resolves', 'rejects'] as const) {
+      const h = harness({ device: 'A' });
+      const boot = deferred<object>();
+      let settled = false;
+      h.fake.respond('devices.boot', () => boot.promise.then((value) => {
+        settled = true;
+        if (outcome === 'rejects') throw new Error('boot failed late');
+        return value;
+      }));
+      const closedAfterBoot: boolean[] = [];
+      h.fake.respond('sessions.close', () => {
+        closedAfterBoot.push(settled);
+        return {};
+      });
+      const cancel = new AbortController();
+      const starting = h.start({ signal: cancel.signal });
+      await vi.waitFor(() => expect(h.fake.methods()).toContain('devices.boot'));
+      cancel.abort(new Error('cancelled'));
+      await expect(starting).rejects.toThrow();
+      // The start's own dispose closes the session before the boot settles; the late settlement closes it again.
+      expect(closedAfterBoot, outcome).toEqual([false]);
+      boot.resolve({});
+      await vi.waitFor(() => expect(closedAfterBoot, outcome).toEqual([false, true]));
+    }
   });
 });

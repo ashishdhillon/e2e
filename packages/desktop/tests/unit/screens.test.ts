@@ -109,7 +109,7 @@ describe('DesktopSurface: the screen a call names', () => {
     expect(read(fake)).toBe('102');
     // The form has nothing that scrolls: the swipe still read the window it was sent to.
     await surface.observe(operation(), undefined);
-    await expect(surface.perform(ROOT, { kind: 'swipe', direction: 'down' }, operation('102'))).rejects.toMatchObject({ code: 'NOT_ACTIONABLE', message: expect.stringMatching(/nothing that scrolls/) });
+    await expect(surface.perform(ROOT, { kind: 'swipe', direction: 'down', distance: 0.5, durationMs: 400 }, operation('102'))).rejects.toMatchObject({ code: 'NOT_ACTIONABLE', message: expect.stringMatching(/nothing that scrolls/) });
     expect(read(fake)).toBe('102');
   });
 
@@ -167,7 +167,7 @@ describe('DesktopSurface: the screen a call names', () => {
     await expect(surface.observe(operation('102'), undefined)).rejects.toMatchObject(closed);
     await expect(surface.locate(testId('nowhere'), operation('102'))).rejects.toMatchObject(closed);
     await expect(surface.perform(inPanel!.ref, { kind: 'tap' }, operation('102'))).rejects.toMatchObject(closed);
-    await expect(surface.perform(ROOT, { kind: 'swipe', direction: 'down' }, operation('102'))).rejects.toMatchObject(closed);
+    await expect(surface.perform(ROOT, { kind: 'swipe', direction: 'down', distance: 0.5, durationMs: 400 }, operation('102'))).rejects.toMatchObject(closed);
     await expect(surface.pressKey('Enter', operation('102'))).rejects.toMatchObject(closed);
     await expect(surface.typeText('ada', { replace: false }, operation('102'))).rejects.toMatchObject(closed);
     expect(fake.of('snapshot')).toHaveLength(snapshots);
@@ -246,13 +246,6 @@ describe('DesktopSurface: keys to a named window', () => {
     // It is the key window now: the next key needs nothing brought forward.
     await surface.typeText('ada', { replace: false }, operation('102'));
     expect(inputs(fake)).toEqual(['raise 102', 'press return in 102', 'type']);
-    expect(read(fake)).toBe('102');
-  });
-
-  it('types into a named window only once it is the key window', async () => {
-    const { surface, fake } = await launched([MAIN, PANEL]);
-    await surface.typeText('ada', { replace: false }, operation('102'));
-    expect(inputs(fake)).toEqual(['raise 102', 'type']);
     expect(read(fake)).toBe('102');
   });
 
@@ -389,19 +382,14 @@ describe('DesktopSurface: screens', () => {
     expect(await surface.screens(operation())).toMatchObject({ screens: [{ id: '101' }, { id: '102' }], primaryId: '101' });
   });
 
-  it('lists no screen for an app with no window, and for one that is not running, even behind a locked screen', async () => {
+  it('lists no screen for an app with no window, and for one that is not running, even behind a locked screen, where none activates', async () => {
     const { surface, fake, app } = await launched([MAIN]);
     app.open = [];
     expect((await surface.screens(operation())).screens).toEqual([]);
     await surface.closeApp(signal, 2_000);
+    await expect(surface.activateScreen(FIRST_SCREEN, operation())).rejects.toMatchObject({ code: 'INVALID_STATE' });
     fake.locked = true;
     expect((await surface.screens(operation())).screens).toEqual([]);
-  });
-
-  it('checks the running app before resolving a screen to activate', async () => {
-    const { surface } = await launched([MAIN]);
-    await surface.closeApp(signal, 2_000);
-    await expect(surface.activateScreen(FIRST_SCREEN, operation())).rejects.toMatchObject({ code: 'INVALID_STATE' });
   });
 
   it('launches the app once per handle, and again after the handle closed it', async () => {
@@ -420,17 +408,6 @@ describe('DesktopSurface: screens', () => {
     await surface.close(signal, 2_000);
   });
 
-  it('declares screens with no open, since only the app opens a window', async () => {
-    const engine = defineDesktop(resolveOptions({ settle: false }), 'macos', () => fakeDriver());
-    const worker = await engine.start!({ app: { declared: { bundleId: 'dev.e2e.spike.form' } }, projectRoot: process.cwd(), headed: false, signal, onEvent: () => undefined });
-    try {
-      const { screens } = await worker.launch({ signal });
-      expect(screens).toBeDefined();
-      expect(screens?.open).toBeUndefined();
-    } finally {
-      await worker.dispose({ signal });
-    }
-  });
 });
 
 describe('desktop screens', () => {

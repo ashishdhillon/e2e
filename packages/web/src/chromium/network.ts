@@ -15,6 +15,7 @@ import { parseContinue, parseFulfill, requireNoArguments, type ContinueDecision,
 import { routeMethodMatches, routePatternsEqual, toRoutePattern, toWaitPattern, type NormalizedRoutePattern } from '../route-pattern.ts';
 import { message, type BackgroundHandlers } from '../support.ts';
 import { ProtocolError, type Session } from './cdp/connection.ts';
+import { isDisconnectedError } from './errors.ts';
 
 interface Settings {
   readonly resolveUrl: (url: string) => string;
@@ -579,7 +580,9 @@ export class CdpNetworkManager {
     );
     try {
       await Promise.all([
-        this.configure(session, state), this.emulate(session),
+        // A worker starts online with no rule. Its offline rule cannot hold it back (the page starts it either way),
+        // so a refusal must not drop it from request tracking too.
+        this.configure(session, state), ...(type !== 'worker' ? [this.emulate(session)] : this.offline ? [this.emulate(session).catch(() => undefined)] : []),
         ...(type === 'page' && this.headers !== undefined ? [this.blockRegistration(session, state)] : []),
       ]);
       state.off.push(session.onDetach(() => void this.detachSession(session).catch(() => undefined)));
@@ -741,8 +744,17 @@ export class CdpNetworkManager {
 
   /** Applies the network state to one page or frame. */
   private emulate(session: Session, offline = this.offline): Promise<void> {
-    if (this.sessions.get(session)?.worker) return Promise.resolve();
-    return session.send('Network.emulateNetworkConditions', { offline, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+    const conditions = { offline, latency: 0, downloadThroughput: -1, uploadThroughput: -1 };
+    if (this.sessions.get(session)?.worker) {
+      // Chromium 160 stopped carrying a page's offline state into its dedicated workers. Only a worker already gone,
+      // or a Chromium without the per-rule command (which still carries it), leaves nothing to apply.
+      // The top-level `offline` is deprecated, but a Chromium before the per-rule `offline` field requires it.
+      return session.send('Network.emulateNetworkConditionsByRule', { offline, matchedNetworkConditions: [{ urlPattern: '', ...conditions }] }).then(() => undefined, (cause: unknown) => {
+        if (isDisconnectedError(cause) || (cause instanceof ProtocolError && cause.code === -32601)) return;
+        throw cause;
+      });
+    }
+    return session.send('Network.emulateNetworkConditions', conditions);
   }
 
   /** Only an allowed server can receive credentials, once per request, never a proxy. */

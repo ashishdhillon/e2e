@@ -98,13 +98,24 @@ function isRateLimited(response: Response, detail: string): boolean {
   );
 }
 
-/** The error the runner prints for a response that is not a success. */
-async function failure(params: PostParams, response: Response, method: Method, route: string): Promise<Error> {
+/**
+ * The refusals every write shares: a rejected token, answered without reading
+ * the body, and a rate limit. Anything else resolves with the start of the
+ * body for the caller's own message.
+ */
+async function commonRefusal(response: Response, method: Method, route: string): Promise<Error | string> {
   if (response.status === 401) return new Error('GitHub rejected the token (GITHUB_TOKEN or GH_TOKEN)');
   const detail = await bodyStart(response);
   if (isRateLimited(response, detail)) {
     return new Error(`GitHub rate limited ${method} ${route}; wait for the rate-limit reset or Retry-After before rerunning the job`);
   }
+  return detail;
+}
+
+/** The error the runner prints for a response that is not a success. */
+async function failure(params: PostParams, response: Response, method: Method, route: string): Promise<Error> {
+  const detail = await commonRefusal(response, method, route);
+  if (detail instanceof Error) return detail;
   if (response.status === 403 || response.status === 404) {
     return new Error(
       `the token cannot comment on ${params.repository}#${params.pullRequest}: a pull request from a fork runs with a read-only token, and the job needs \`permissions: pull-requests: write\``,
@@ -199,43 +210,16 @@ function withDetail(message: string, detail: string): string {
 
 /** The error for a failed pull request artifact write. */
 async function artifactFailure(params: ArtifactParams, response: Response, route: string): Promise<Error> {
-  if (response.status === 401) return new Error('GitHub rejected the token (GITHUB_TOKEN or GH_TOKEN)');
-  const detail = await bodyStart(response);
-  if (isRateLimited(response, detail)) {
-    return new Error(`GitHub rate limited PUT ${route}; wait for the rate-limit reset or Retry-After before rerunning the job`);
-  }
-  if (response.status === 403) {
-    return new Error(
-      withDetail(
-        `the token cannot publish pull request artifacts on ${params.repository}#${params.pullRequest}: a pull request from a fork runs with a read-only token, and the job needs \`permissions: pull-requests: write\``,
-        detail,
-      ),
-    );
-  }
-  if (response.status === 404) {
-    return new Error(
-      withDetail(
-        `could not publish pull request artifact on ${params.repository}#${params.pullRequest}: pull request artifacts may not be available on this host, or the token lacks \`permissions: pull-requests: write\``,
-        detail,
-      ),
-    );
-  }
-  if (response.status === 409) {
-    return new Error(
-      withDetail(
-        `conflict publishing pull request artifact "${params.name}" on ${params.repository}#${params.pullRequest} (for example, an artifact with this name already exists with a different type)`,
-        detail,
-      ),
-    );
-  }
-  if (response.status === 413) {
-    return new Error(
-      withDetail(
-        `pull request artifact "${params.name}" is too large for ${params.repository}#${params.pullRequest}; try htmlReport({ media: 'none' }) or omit embedded videos`,
-        detail,
-      ),
-    );
-  }
+  const detail = await commonRefusal(response, 'PUT', route);
+  if (detail instanceof Error) return detail;
+  const messages: Record<number, string> = {
+    403: `the token cannot publish pull request artifacts on ${params.repository}#${params.pullRequest}: a pull request from a fork runs with a read-only token, and the job needs \`permissions: pull-requests: write\``,
+    404: `could not publish pull request artifact on ${params.repository}#${params.pullRequest}: pull request artifacts may not be available on this host, or the token lacks \`permissions: pull-requests: write\``,
+    409: `conflict publishing pull request artifact "${params.name}" on ${params.repository}#${params.pullRequest} (for example, an artifact with this name already exists with a different type)`,
+    413: `pull request artifact "${params.name}" is too large for ${params.repository}#${params.pullRequest}; try htmlReport({ media: 'none' }) or omit embedded videos`,
+  };
+  const message = messages[response.status];
+  if (message !== undefined) return new Error(withDetail(message, detail));
   return unexpected(response, 'PUT', route, detail);
 }
 
