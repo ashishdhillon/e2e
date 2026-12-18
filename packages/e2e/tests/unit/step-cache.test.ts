@@ -418,9 +418,9 @@ describe('StepTraceSession', () => {
     expect(other.cacheInfo).not.toHaveProperty('notRecorded');
   });
 
-  it('checks numbered mobile screens before tapping and before accepting the result', async () => {
-    const step = 'com.acme.app / Step #100';
-    const other = 'com.acme.app / Step #101';
+  it.each(['Step #', 'CheckoutStep', '#CheckoutStep'])('checks mobile stage %s before tapping and before accepting the result', async (prefix) => {
+    const step = `com.acme.app / ${prefix}100`;
+    const other = `com.acme.app / ${prefix}101`;
     const target = { role: 'button', name: 'Submit' };
     const tap = vi.fn(async () => undefined);
     const start = makeSession(entryContext({ actions: [{ name: 'tap', summary: 'tap Submit', target }], startPath: step }), {

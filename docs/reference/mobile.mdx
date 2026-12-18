@@ -1655,7 +1655,8 @@ The replay cache anchors on the [`location`](#capabilities) a device reports,
 again. The bundle ID must match exactly. The cache recognizes UUIDs and
 record numbers labeled as orders, receipts, invoices, or tickets. For example,
 `Order #4821` and `Order #4822` match in the same app. Numbered screens
-like `Step #100` and `Step #101` stay distinct.
+like `Step #100` and `Step #101` stay distinct, even when the number is
+part of a word like `CheckoutStep100`.
 
 ```ts
 await screen.getByText('General').tap();

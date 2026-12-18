@@ -163,7 +163,7 @@ function queryTerms(search: string): string[] {
   return terms.toSorted();
 }
 
-/** Even a number with a hash can identify a screen ("Step #100"). Require a record label. */
+/** Mobile titles can be stage codes like CheckoutStep100. Only mask UUIDs and labeled IDs. */
 function opaqueRoute(location: string): string {
   const [app, title] = splitOnce(location, ' / ');
   if (!app || !title || URL.canParse(location)) return location;
@@ -172,10 +172,7 @@ function opaqueRoute(location: string): string {
     .replace(TITLE_UUID, PARAM)
     .replace(/\b((?:order|receipt|invoice|ticket)(?: #?|#|-))\d+\b/gi, `$1${PARAM}`)
     .replace(/\b((?:INV|ORD|TKT|PROJ|REF)-)\d{2,}\b/g, `$1${PARAM}`)
-    .replace(/\b[\w-]+\b/g, (word) => {
-      if (word.includes('-') || /^\d+$/.test(word)) return word;
-      return MINTED_SEGMENT.some((pattern) => pattern.test(word)) ? PARAM : word;
-    });
+    .replace(/\b((?:key|token|id) [a-z]+_)(?=[a-z\d]*\d[a-z]+\d)[a-z\d]{12,}\b/gi, `$1${PARAM}`);
   return `${app} / ${normalized}`;
 }
 
