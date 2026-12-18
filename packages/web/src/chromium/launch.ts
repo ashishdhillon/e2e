@@ -92,7 +92,7 @@ function chromiumArgs(profile: string, options: LaunchOptions, fullBuild: boolea
   }
   if (!options.chromiumSandbox) args.push('--no-sandbox');
   if (!options.headed) {
-    args.push(fullBuild ? '--headless=new' : '--headless', '--hide-scrollbars', '--mute-audio',
+    args.push(fullBuild ? '--headless=new' : '--headless', '--hide-scrollbars', '--mute-audio', '--disable-frame-rate-limit',
       '--blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4');
   }
   args.push(`--enable-features=${[...enabled].join(',')}`, `--disable-features=${[...disabled].join(',')}`);
