@@ -275,7 +275,7 @@ export function runSessionList(version: string, flags: SessionListFlags, telemet
     let skipped: readonly SkippedDaemon[] = [];
 
     if (flags.all === true) {
-      const result = await listAllSessions(version, process.env, signal);
+      const result = await listAllSessions(version, process.env, signal, () => telemetry.applyConfig({ telemetry: false }));
       sessions = result.sessions;
       skipped = result.skipped;
     } else {
@@ -343,6 +343,7 @@ export function runSessionCall(
   return runSessionCommand(json, telemetry, async (signal) => {
     requireNonEmpty('tool name', tool);
     requireNonEmpty('--session', flags.session);
+    requireNonEmpty('--out', flags.out);
     if (flags.inlineImages === true && !json) {
       throw new ConfigurationError('INVALID_ARGUMENT', 'e2e session call: --inline-images requires --json');
     }
@@ -400,7 +401,11 @@ export function runSessionCall(
           });
         } catch (cause) {
           saveError ??= classifyError(cause);
-          textLines.push(redactError(codedMessage(cause)));
+          const errorText = redactError(codedMessage(cause));
+          textLines.push(errorText);
+          if (json && flags.inlineImages === true) {
+            jsonContent.push({ type: 'image', mimeType: part.mimeType, data: part.data, error: errorText });
+          }
           continue;
         }
         savedImages.push(saved);
@@ -483,7 +488,7 @@ export function runSessionClose(version: string, flags: SessionCloseFlags, telem
       );
     } catch (cause) {
       if (flags.all === true && isUnresponsiveDaemonError(cause) && (await killUnresponsiveDaemon(meta, process.env))) {
-        reply = { closed: true, text: `Stopped unresponsive session daemon (pid ${meta.pid}).` };
+        reply = { closed: true, text: `Stopped unresponsive session daemon (pid ${meta.pid}); stop any app process it started if its port is still in use.` };
       } else {
         throw cause;
       }

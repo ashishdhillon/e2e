@@ -252,11 +252,15 @@ describe('e2e session CLI gateway', { timeout: 60_000 }, () => {
     expect(shot.stdout).toContain(`Saved screenshot: ${shotPath}`);
     expect(fs.statSync(shotPath).size).toBeGreaterThan(100);
 
-    const unsaved = await runCli(['session', 'call', 'screenshot', '--out', project.dir, '--json'], { cwd: project.dir, env });
+    const unsaved = await runCli(['session', 'call', 'screenshot', '--out', project.dir, '--inline-images', '--json'], { cwd: project.dir, env });
     expect(unsaved.status).toBe(3);
     expect(JSON.parse(unsaved.stdout)).toMatchObject({
       ok: false, code: 'ARTIFACT_WRITE_FAILED', category: 'infrastructure', sessionId: openData.sessionId,
-      tool: 'screenshot', content: expect.arrayContaining([expect.objectContaining({ type: 'text' })]),
+      tool: 'screenshot',
+      content: expect.arrayContaining([
+        expect.objectContaining({ type: 'text' }),
+        expect.objectContaining({ type: 'image', mimeType: 'image/png', data: expect.any(String), error: expect.stringContaining('ARTIFACT_WRITE_FAILED') }),
+      ]),
     });
 
     const code = await runCli(['session', 'call', 'run_code', '--file', 'code=-'], {
@@ -643,16 +647,31 @@ describe('e2e session CLI gateway', { timeout: 60_000 }, () => {
     expect(inline.status).toBe(2);
     expect(inline.stderr).toContain('INVALID_ARGUMENT: e2e session call: --inline-images requires --json');
 
-    // Empty tool names and --session values fail locally with INVALID_ARGUMENT (exit 2), never SESSION_DAEMON_PROTOCOL.
+    // Empty tool names, --session, and --out values fail locally with INVALID_ARGUMENT (exit 2), never SESSION_DAEMON_PROTOCOL or ARTIFACT_WRITE_FAILED.
     for (const bad of [
       ['call', '', '--json'],
       ['tools', '', '--json'],
       ['call', 'observe', '--session', '', '--json'],
+      ['call', 'screenshot', '--out', '', '--json'],
       ['close', '--session', '', '--json'],
     ]) {
       const result = await runCli(['session', ...bad], { cwd: project.dir, env });
       expect(result.status, bad.join(' ')).toBe(2);
       expect(JSON.parse(result.stdout)).toMatchObject({ ok: false, code: 'INVALID_ARGUMENT', category: 'configuration' });
+    }
+
+    // An unwritable E2E_SESSION_DIR (mode 0500) fails as infrastructure SESSION_DAEMON_FAILED (exit 3), not test ERROR (exit 1).
+    if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+      const roDir = fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-cli-ro-'));
+      fs.chmodSync(roDir, 0o500);
+      try {
+        const ro = await runCli(['session', 'open', '--json'], { cwd: project.dir, env: { ...env, E2E_SESSION_DIR: roDir } });
+        expect(ro.status).toBe(3);
+        expect(JSON.parse(ro.stdout)).toMatchObject({ ok: false, code: 'SESSION_DAEMON_FAILED', category: 'infrastructure' });
+      } finally {
+        fs.chmodSync(roDir, 0o700);
+        fs.rmSync(roDir, { recursive: true, force: true });
+      }
     }
 
     // Commander usage errors redact known API keys from diagnostics.
@@ -892,25 +911,32 @@ describe('e2e session CLI gateway', { timeout: 60_000 }, () => {
     const crashSecret = 'sk-crash-late-secret-7777';
     fs.writeFileSync(
       crashConfig,
-      `import { createFakeEngine, FAKE_APP } from ${JSON.stringify(FAKE_ENGINE_URL)};
-let observes = 0;
-const { engine } = createFakeEngine({
-  observe() {
-    observes += 1;
-    if (observes === 2) {
-      setInterval(() => console.log('late ' + ${JSON.stringify(crashSecret)}), 50);
-      setTimeout(() => { throw new Error('uncaught boom ' + ${JSON.stringify(crashSecret)}); }, 20);
-    }
-  },
-});
-export default { targets: [{ name: 'fake', engine, app: FAKE_APP }], secrets: { crashKey: ${JSON.stringify(crashSecret)} } };
+      `import { defineTool } from 'e2e/agent';
+import { z } from 'zod';
+import { createFakeEngine, FAKE_APP } from ${JSON.stringify(FAKE_ENGINE_URL)};
+const { engine } = createFakeEngine();
+export default {
+  targets: [{ name: 'fake', engine, app: FAKE_APP }],
+  secrets: { crashKey: ${JSON.stringify(crashSecret)} },
+  agents: { default: { tools: {
+    trigger_crash: defineTool({
+      description: 'Crash the daemon with late secret writes.',
+      inputSchema: z.object({}),
+      execute: async () => {
+        setInterval(() => console.log('late ' + ${JSON.stringify(crashSecret)}), 30);
+        setTimeout(() => { throw new Error('uncaught boom ' + ${JSON.stringify(crashSecret)}); }, 20);
+        return 'scheduled';
+      },
+    }, { mutates: true }),
+  } } },
+};
 `,
     );
     try {
       const opened = await runCli(['session', 'open', '--config', 'crash.config.ts', '--json'], { cwd: project.dir, env });
       expect(opened.status, opened.stdout + opened.stderr).toBe(0);
       const { pid, log } = daemonMeta(sessionDir);
-      await runCli(['session', 'call', 'observe', '--config', 'crash.config.ts'], { cwd: project.dir, env });
+      await runCli(['session', 'call', 'trigger_crash', '--config', 'crash.config.ts'], { cwd: project.dir, env });
       for (let i = 0; i < 100 && isPidAlive(pid); i += 1) await sleep(50);
       expect(isPidAlive(pid)).toBe(false);
       expect(fs.existsSync(log)).toBe(true);

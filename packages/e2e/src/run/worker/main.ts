@@ -209,7 +209,7 @@ async function bootstrap(
       }
       setSecretRegistry(resolved);
       registerStaticSecrets(resolved.allSecrets);
-      return { config: resolved, target: named };
+      return { config: { ...resolved, telemetry: raw.telemetry !== false }, target: named };
     },
     (stream, chunk) => process[stream].write(chunk),
     (line) => process.stderr.write(`e2e: [warning] ${line}\n`),

@@ -177,6 +177,8 @@ export const DaemonReply = z.discriminatedUnion('type', [
     message: z.string(),
     /** Set when the daemon refused because it is shutting down, before it took the request, so asking another daemon is safe. */
     stopping: z.literal(true).optional(),
+    /** Set when the daemon's project config disabled telemetry, so foreground CLI commands opt out too. */
+    telemetryDisabled: z.literal(true).optional(),
   }),
 ]);
 

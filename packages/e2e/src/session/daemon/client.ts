@@ -168,16 +168,25 @@ async function ensureDaemon(options: EnsureDaemonOptions, address: SessionAddres
   ];
 
   // Append mode so the child's stdout/stderr descriptors and its redacted log sink share O_APPEND and never clobber offset 0.
-  const logFd = fs.openSync(address.log, 'a', 0o600);
+  let logFd: number;
+  try {
+    logFd = fs.openSync(address.log, 'a', 0o600);
+  } catch (cause) {
+    throw new InfrastructureError('SESSION_DAEMON_FAILED', `could not open session daemon log ${address.log}: ${errorMessage(cause)}`, { cause });
+  }
   const entry = options.cliEntry ?? process.argv[1]!;
-  const child = spawn(process.execPath, [...process.execArgv, entry, ...serveArgs], {
-    cwd: options.cwd,
-    env: options.env,
-    detached: true,
-    stdio: ['ignore', logFd, logFd],
-    windowsHide: true,
-  });
-  fs.closeSync(logFd);
+  let child: ReturnType<typeof spawn>;
+  try {
+    child = spawn(process.execPath, [...process.execArgv, entry, ...serveArgs], {
+      cwd: options.cwd,
+      env: options.env,
+      detached: true,
+      stdio: ['ignore', logFd, logFd],
+      windowsHide: true,
+    });
+  } finally {
+    fs.closeSync(logFd);
+  }
 
   let exitCode: number | undefined;
   let spawnError: Error | undefined;
@@ -201,6 +210,11 @@ async function ensureDaemon(options: EnsureDaemonOptions, address: SessionAddres
           child.kill('SIGTERM');
         } catch {
           // Process already exited.
+        }
+        // Remove the empty startup log once the unready child exits (or immediately if already gone).
+        await Promise.race([exited, sleep(200)]);
+        if (readDaemonMeta(address.meta) === undefined) {
+          fs.rmSync(address.log, { force: true });
         }
       }
       child.unref();
@@ -371,6 +385,7 @@ function authenticatedSocket(hello: Hello, meta: DaemonMeta, onTelemetryDisabled
       if (hello.telemetryDisabled) onTelemetryDisabled?.();
       return hello.socket;
     case 'refused':
+      if (hello.frame.telemetryDisabled === true) onTelemetryDisabled?.();
       throw refusal(hello.frame);
     case 'invalid':
       throw new InfrastructureError('SESSION_DAEMON_PROTOCOL', 'expected handshake reply from the session daemon');
@@ -441,6 +456,7 @@ function exchange<K extends RequestKind>(
         return false;
       }
       if (reply.type === 'error' && (reply.requestId === requestId || reply.requestId === undefined)) {
+        if (reply.telemetryDisabled === true) options.onTelemetryDisabled?.();
         finish({ err: refusal(reply) });
         return false;
       }
@@ -563,6 +579,7 @@ export async function listAllSessions(
   version: string,
   env: NodeJS.ProcessEnv,
   signal?: AbortSignal,
+  onTelemetryDisabled?: () => void,
 ): Promise<{ readonly sessions: readonly ListedSession[]; readonly skipped: readonly SkippedDaemon[] }> {
   const dir = ensureSessionDir(env);
   const entries = listDaemonMetas(dir);
@@ -576,7 +593,7 @@ export async function listAllSessions(
       continue;
     }
     try {
-      sessions.push(...(await listDaemonSessions(entry.meta, version, signal)));
+      sessions.push(...(await listDaemonSessions(entry.meta, version, signal, onTelemetryDisabled)));
     } catch (cause) {
       if (signal?.aborted) throw cancelledError();
       skipped.push({

@@ -134,14 +134,21 @@ function writeReply(socket: net.Socket, reply: DaemonReply): Promise<void> {
 }
 
 /** The error frame for `cause`, answering `requestId` when the failure belongs to one request. */
-function errorReply(cause: unknown, requestId?: string): Extract<DaemonReply, { type: 'error' }> {
+function errorReply(cause: unknown, requestId?: string, telemetryDisabled?: boolean): Extract<DaemonReply, { type: 'error' }> {
   const { category, code, message } = classifyError(cause);
-  return { type: 'error', ...(requestId === undefined ? {} : { requestId }), category, code, message };
+  return {
+    type: 'error',
+    ...(requestId === undefined ? {} : { requestId }),
+    category,
+    code,
+    message,
+    ...(telemetryDisabled === true ? { telemetryDisabled: true as const } : {}),
+  };
 }
 
 /** The refusal of a daemon that is shutting down, which the client may take to another daemon. */
-function stoppingReply(requestId?: string): Extract<DaemonReply, { type: 'error' }> {
-  return { ...errorReply(new ConfigurationError('SESSION_OPEN', DAEMON_STOPPING), requestId), stopping: true };
+function stoppingReply(requestId?: string, telemetryDisabled?: boolean): Extract<DaemonReply, { type: 'error' }> {
+  return { ...errorReply(new ConfigurationError('SESSION_OPEN', DAEMON_STOPPING), requestId, telemetryDisabled), stopping: true };
 }
 
 /** Extracts `requestId` and `type` from a raw JSON line when schema parsing fails. */
@@ -370,6 +377,8 @@ export async function serveSessionDaemon(options: ServeSessionOptions): Promise<
   const onAbortSignal = (): void => requestStop('signal received');
   options.signal?.addEventListener('abort', onAbortSignal, { once: true });
 
+  const telemetryDisabled = (): boolean => options.telemetry?.disabledBy === 'config';
+
   const versionMismatchError = (clientVersion: string, requestId?: string): Extract<DaemonReply, { type: 'error' }> =>
     errorReply(
       new ConfigurationError(
@@ -377,6 +386,7 @@ export async function serveSessionDaemon(options: ServeSessionOptions): Promise<
         `running session daemon is e2e ${options.version}, while this CLI is ${clientVersion}; run e2e session close --all${options.configPath === undefined ? '' : ` --config ${options.configPath}`} before opening or driving sessions`,
       ),
       requestId,
+      telemetryDisabled(),
     );
 
   const server = net.createServer((client) => {
@@ -418,7 +428,7 @@ export async function serveSessionDaemon(options: ServeSessionOptions): Promise<
       }
 
       if (stopping) {
-        await writeReply(client, stoppingReply(request.requestId));
+        await writeReply(client, stoppingReply(request.requestId, telemetryDisabled()));
         return;
       }
 
@@ -448,17 +458,17 @@ export async function serveSessionDaemon(options: ServeSessionOptions): Promise<
           if (cancel.signal.aborted || client.destroyed || client.writableEnded || client.readableEnded) {
             await state.host.close('cancelled by the user', reply.sessionId).catch(() => undefined);
             state.updateMeta();
-            await writeReply(client, errorReply(cancelledError(), request.requestId));
+            await writeReply(client, errorReply(cancelledError(), request.requestId, telemetryDisabled()));
             return;
           }
           if (!state.host.isLive(reply.sessionId)) {
-            await writeReply(client, errorReply(cancelledError(), request.requestId));
+            await writeReply(client, errorReply(cancelledError(), request.requestId, telemetryDisabled()));
             return;
           }
         }
         await writeReply(client, reply);
       } catch (cause) {
-        await writeReply(client, errorReply(cause, request.requestId));
+        await writeReply(client, errorReply(cause, request.requestId, telemetryDisabled()));
       } finally {
         activeCalls.delete(request.requestId);
         allActiveCalls.delete(cancel);
@@ -495,7 +505,7 @@ export async function serveSessionDaemon(options: ServeSessionOptions): Promise<
           }
           // Refused at the handshake, before any request, so `e2e session open` knows to wait for a replacement.
           if (stopping) {
-            void writeReply(client, stoppingReply()).then(() => client.destroy());
+            void writeReply(client, stoppingReply(undefined, telemetryDisabled())).then(() => client.destroy());
             return false;
           }
           clientVersion = hello.version;
@@ -503,7 +513,7 @@ export async function serveSessionDaemon(options: ServeSessionOptions): Promise<
             type: 'hello',
             protocol: SESSION_PROTOCOL,
             version: options.version,
-            ...(options.telemetry?.disabledBy === 'config' ? { telemetryDisabled: true as const } : {}),
+            ...(telemetryDisabled() ? { telemetryDisabled: true as const } : {}),
           });
           return true;
         }
@@ -514,7 +524,7 @@ export async function serveSessionDaemon(options: ServeSessionOptions): Promise<
           if (clientVersion !== options.version && raw.type !== 'list' && raw.type !== 'close') {
             void writeReply(client, versionMismatchError(clientVersion, raw.requestId));
           } else {
-            void writeReply(client, errorReply(new ConfigurationError('INVALID_ARGUMENT', 'malformed session request'), raw.requestId));
+            void writeReply(client, errorReply(new ConfigurationError('INVALID_ARGUMENT', 'malformed session request'), raw.requestId, telemetryDisabled()));
           }
           return true;
         }
