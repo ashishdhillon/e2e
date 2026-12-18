@@ -3,7 +3,7 @@
  * action the point to send it to.
  */
 
-import { pollCondition, type Deadline, type EngineCall, type ViewportPoint } from '@e2e-dev/core/engine';
+import { pollCondition, withTimeout, type Deadline, type EngineCall, type ViewportPoint } from '@e2e-dev/core/engine';
 import type { DevTools } from './devtools.ts';
 import { GONE, notActionable } from './errors.ts';
 import type { NodeOps, Readiness } from './in-page/node-ops.ts';
@@ -42,6 +42,26 @@ async function blocked(target: WaitTarget): Promise<boolean> {
   return nodes[0]?.ignoredReasons?.some((reason) => INERT_REASONS.has(reason.name)) === true;
 }
 
+/**
+ * Whether the node, or the label that draws a checkbox with no box, is the
+ * same in two frames in a row. The read waits for two of the window's frames,
+ * which a hidden window on Linux or Windows draws about once a second, so it
+ * can outlast the wait: one the wait's deadline cuts short learns nothing and
+ * answers with `last`, the reason of the wait's last poll, or, before any poll
+ * has finished, that the window drew too few frames to show the node holding
+ * still. Either way the wait gives up with its own reason before the operation's
+ * timeout ends the step.
+ */
+export async function checkStable(target: WaitTarget, last: string | undefined): Promise<Readiness> {
+  const cut = new Error('the stability read outlasted the wait');
+  try {
+    return await withTimeout(target.devtools.callOn(target.window.page, target.backendNodeId, 'checkStable'), Math.max(1, target.deadline.remaining()), () => cut);
+  } catch (cause) {
+    if (cause !== cut) throw cause;
+    return { ok: false, reason: last ?? 'it is not stable (its window drew no two frames in time to show it holding still)' };
+  }
+}
+
 /** Waits until a page-side check passes, for actions that need no point. Gives up with the check's last reason at the deadline. */
 export async function waitReady<K extends ReadinessCheck>(target: WaitTarget, check: K, ...args: Parameters<NodeOps[K]>): Promise<void> {
   let reason = '';
@@ -62,27 +82,47 @@ export async function waitReady<K extends ReadinessCheck>(target: WaitTarget, ch
 /**
  * Waits until the node can take a pointer action, then returns the point to
  * send it to: in the document, laid out with a box, enabled when `enabled`
- * asks, scrolled into view, and the topmost thing at its centre (or a label
- * for it). Gives up with the last reason at the deadline.
+ * asks, scrolled into view unless `scroll` is false, its box the same in two
+ * frames in a row and still enabled then when `stable` asks, and the topmost
+ * thing at its centre (or a label for it). Gives up with the last reason at
+ * the deadline.
  */
-export async function actionablePoint(target: WaitTarget, enabled: boolean): Promise<ViewportPoint> {
+export async function actionablePoint(
+  target: WaitTarget,
+  enabled: boolean,
+  { scroll = true, stable = false, control }: { readonly scroll?: boolean; readonly stable?: boolean; readonly control?: number } = {},
+): Promise<ViewportPoint> {
   const { devtools, window, backendNodeId } = target;
   const { session } = window.page;
-  let reason = 'it never became actionable';
+  let reason: string | undefined;
   let point: ViewportPoint | undefined;
   let covered = false;
   const probe = async (): Promise<ViewportPoint | string> => {
     const state = await devtools.callOn(window.page, backendNodeId, 'checkEnabled', enabled);
     if (!state.ok) return state.reason;
     // After a read where something covered the element, it is scrolled to the window's centre, clear of sticky chrome at an edge.
-    if (covered) await devtools.callOn(window.page, backendNodeId, 'scrollIntoView');
-    else await session.send('DOM.scrollIntoViewIfNeeded', { backendNodeId }).catch(() => devtools.callOn(window.page, backendNodeId, 'scrollIntoView'));
+    if (scroll && covered) await devtools.callOn(window.page, backendNodeId, 'scrollIntoView');
+    else if (scroll) await session.send('DOM.scrollIntoViewIfNeeded', { backendNodeId }).catch(() => devtools.callOn(window.page, backendNodeId, 'scrollIntoView'));
+    if (stable) {
+      const still = await checkStable(target, reason);
+      if (!still.ok) return still.reason;
+      // A control can turn disabled while it scrolls in or settles: it is touched only if it is still enabled at rest.
+      const rested = await devtools.callOn(window.page, backendNodeId, 'checkEnabled', enabled);
+      if (!rested.ok) return rested.reason;
+      if (control !== undefined) {
+        const controlRested = await devtools.callOn(window.page, control, 'checkControlEnabled');
+        if (!controlRested.ok) return controlRested.reason;
+      }
+    }
     // A checkbox or radio a label draws has no box of its own: the click goes to the label, as on the web.
-    const box = (await contentBox(target)) ?? pointBox(await devtools.callOn(window.page, backendNodeId, 'labelPoint'));
+    const own = await contentBox(target);
+    const box = own ?? pointBox(await devtools.callOn(window.page, backendNodeId, 'labelPoint', scroll));
     if (box === undefined) return 'it has no box on screen (hidden, or empty)';
-    // A node wider or taller than the window is clicked in the middle of the part the window shows.
+    // A node wider or taller than the window is clicked in the middle of the part the window shows. One that is not
+    // scrolled to, in the middle of the part its scrolling ancestors show too.
     const { cssVisualViewport: viewport } = await session.send('Page.getLayoutMetrics');
-    const shown = clip(box, viewport.clientWidth, viewport.clientHeight);
+    const area = scroll || own === undefined ? { x: 0, y: 0, width: viewport.clientWidth, height: viewport.clientHeight } : await devtools.callOn(window.page, backendNodeId, 'visibleBox');
+    const shown = area === null ? undefined : clip(box, area);
     if (shown === undefined) return 'it is outside the window';
     const centre = whole({ x: shown.x + shown.width / 2, y: shown.y + shown.height / 2 });
     const hit = await devtools.callOn(window.page, backendNodeId, 'hitTest', centre.x, centre.y);
@@ -102,9 +142,9 @@ export async function actionablePoint(target: WaitTarget, enabled: boolean): Pro
       point = found;
       return true;
     },
-    onTimeout: () => notActionable(`the element cannot take the action: ${reason}`),
+    onTimeout: () => notActionable(`the element cannot take the action: ${reason ?? 'it never became actionable'}`),
   });
-  if (point === undefined) throw notActionable(`the element cannot take the action: ${reason}`);
+  if (point === undefined) throw notActionable(`the element cannot take the action: ${reason ?? 'it never became actionable'}`);
   return point;
 }
 
@@ -136,11 +176,11 @@ function boxOf(quad: readonly number[]): Box {
   return { x, y, width: Math.max(...xs) - x, height: Math.max(...ys) - y };
 }
 
-/** The part of a box inside a viewport of the given size, or undefined when none of it is. */
-function clip(box: Box, width: number, height: number): Box | undefined {
-  const left = Math.max(0, box.x);
-  const top = Math.max(0, box.y);
-  const right = Math.min(width, box.x + box.width);
-  const bottom = Math.min(height, box.y + box.height);
+/** The part of a box inside `area`, or undefined when none of it is. */
+function clip(box: Box, area: Box): Box | undefined {
+  const left = Math.max(area.x, box.x);
+  const top = Math.max(area.y, box.y);
+  const right = Math.min(area.x + area.width, box.x + box.width);
+  const bottom = Math.min(area.y + area.height, box.y + box.height);
   return right > left && bottom > top ? { x: left, y: top, width: right - left, height: bottom - top } : undefined;
 }

@@ -42,10 +42,11 @@ export interface ElectronOptions {
    */
   readonly settle?: number | false | undefined;
   /**
-   * Emulates a touchscreen in every window. `tap()`, `doubleTap()`, and the
-   * taps at a point send touch events; `click()`, `dblclick()`, `hover()`,
-   * `secondaryTap()`, `screen.mouse`, and every other pointer action stay
-   * mouse input. Default `false`.
+   * Emulates a touchscreen in every window. `tap()`, `doubleTap()`,
+   * `check()`, `uncheck()`, `longPress()`, `dragTo()`, `swipe()`, and the
+   * taps and swipes at a point send touch events; `click()`, `dblclick()`,
+   * `hover()`, `secondaryTap()`, and `screen.mouse` stay mouse input.
+   * Default `false`.
    */
   readonly touchscreen?: boolean | undefined;
 }

@@ -183,22 +183,39 @@ app's first window or any other window it opens at startup. Once the engine
 attaches, those windows read `1`, and every window the app opens after that
 reads `1` from its first script. Older Electron releases read `0`.
 
-- `tap()`, `doubleTap()`, `tap({ count })`, `tap({ position })`,
-  `screen.tapAt()`, `screen.doubleTapAt()`, and agent taps send touch input.
-- `click()`, `dblclick()`, `hover()`, `secondaryTap()`,
-  [`screen.mouse`](#mouse), and the other pointer actions, such as `check()`,
-  `longPress()`, `dragTo()`, and `swipe()`, stay mouse input, so one test can
-  use both.
+- `tap()`, `doubleTap()`, `tap({ count })`, `tap({ position })`, `check()`,
+  `uncheck()`, `longPress()`, `dragTo()`, `swipe()`, `screen.tapAt()`,
+  `screen.doubleTapAt()`, `screen.swipe()`, file-chooser button taps in
+  `setInputFiles()`, and agent taps, long presses, drags, and swipes send
+  touch input.
+- `click()`, `dblclick()`, `hover()`, `secondaryTap()`, and
+  [`screen.mouse`](#mouse) stay mouse input, so one test can use both.
 - Pages match `(pointer: coarse)` and `(hover: none)`. A menu shown only under
   `@media (hover: hover)` stays hidden, even though `hover()` still moves the
   mouse.
 - Touch events include any modifier keys held with `screen.keyboard.down()`,
   plus a tap's own `modifiers`. Keys you hold with `screen.keyboard.down()`
   stay down after the tap.
+- Touch input on an element waits until the element stops moving, such as an
+  animated drawer or carousel settling, and checks that it's uncovered, and
+  enabled for taps, checks, long presses, and a drag's source.
+  `tap({ position })`, `screen.tapAt()`, `screen.doubleTapAt()`,
+  `screen.swipe()`, and mouse input don't wait for movement to stop.
+- For a touch `swipe()` or `screen.swipe({ direction })`, each drag covers at
+  most `0.65` of the element (or of the scroll container under the screen's
+  center, or the window if none is there), so larger `distance` values split
+  into equal drags. Each drag takes `duration`, content can coast past
+  `distance`, and a shorter `duration` scrolls further. If the remaining timeout
+  can't fit every drag, the swipe fails before touching the screen.
+- A touch `dragTo()` sends touch events and doesn't start HTML drag and drop
+  on `draggable="true"` elements.
 
 | Throws | When |
 | --- | --- |
-| `ACTION_FAILED` | A touch tap cut short by the action's `timeout`, which cancels the active touch before failing, or a touch interrupted by the app quitting or a dropped connection, which isn't repeated. |
+| `ACTION_FAILED` | A touch swipe is shorter than 16 pixels at the page's zoom, has no room on screen, or starts under another element even after scrolling the element to the center. |
+| `ACTION_FAILED` | An element never stops moving before a touch, or turns disabled while waiting for a tap, check, long press, or drag source. |
+| `ACTION_FAILED` | A touch `dragTo()` whose target is off screen or covered once the source is in view, since `dragTo()` never scrolls to the target, or whose source moves or turns disabled before the drag starts. |
+| `ACTION_FAILED` | A tap, long press, drag, or swipe cut short by the action's `timeout`, which cancels the active touch before failing, or a touch interrupted by the app quitting or a dropped connection, which isn't repeated. |
 
 #### The app under test
 
