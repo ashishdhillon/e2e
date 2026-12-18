@@ -187,7 +187,6 @@ const SENSITIVE_FILL_GUARD_INIT = `(() => {
   };
   const onWindowBeforeInputBubble = (event) => {
     if (mode !== 'target' || activeEvent !== event) return;
-    activeEvent = null;
     if (initial === null || host === null || !initial.isConnected || !stillSecure() || !holdsFocus(host)) {
       block(event, failReason());
       return;
@@ -195,7 +194,7 @@ const SENSITIVE_FILL_GUARD_INIT = `(() => {
     revalidated = true;
   };
   const onWindowInputCapture = (event) => {
-    if (mode !== 'target') return;
+    if (mode !== 'target' || !event.isTrusted) return;
     activeEvent = null;
     if (initial === null || host === null || !initial.isConnected || !stillSecure() || !holdsFocus(host)) {
       restoreValue();

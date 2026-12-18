@@ -792,6 +792,30 @@ describe('CdpPage regressions on real Chromium', () => {
       ).toEqual(['', '', '', '', '']);
       expect(await own.evaluateMainWorld<string[]>(own.mainFrame, `window.__leakedInput`)).toEqual([]);
 
+      // 1b. Late window bubble beforeinput redirect must still be canceled, while a synthetic untrusted input after legitimate focus advance must not roll back the fill.
+      await own.evaluateMainWorld(own.mainFrame, `(() => {
+        document.body.innerHTML = '<input id="pw-win-bub" type="password"><input id="decoy-bub" type="text"><input id="pw-synth-in" type="password"><input id="next-synth" type="text">';
+        window.__winBubHandler = (e) => {
+          if (e.target && e.target.id === 'pw-win-bub') document.getElementById('decoy-bub').focus();
+        };
+        window.addEventListener('beforeinput', window.__winBubHandler);
+        document.getElementById('pw-synth-in').addEventListener('input', () => {
+          const next = document.getElementById('next-synth');
+          next.focus();
+          next.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+      })()`);
+      const [pwWinBub] = await nodesOn(own, { kind: 'custom', type: 'selector', value: '#pw-win-bub' });
+      await expect(
+        performOnNode(own, registry, pwWinBub!.ref, { kind: 'fill', value: 'win-bub-secret', sensitive: true }, call()),
+      ).rejects.toMatchObject({ code: 'NOT_ACTIONABLE' });
+      expect(await own.evaluateMainWorld<string>(own.mainFrame, `document.getElementById('decoy-bub').value`)).toBe('');
+      await own.evaluateMainWorld(own.mainFrame, `window.removeEventListener('beforeinput', window.__winBubHandler)`);
+
+      const [pwSynthIn] = await nodesOn(own, { kind: 'custom', type: 'selector', value: '#pw-synth-in' });
+      await performOnNode(own, registry, pwSynthIn!.ref, { kind: 'fill', value: 'synth-ok', sensitive: true }, call());
+      expect(await own.evaluateMainWorld<string>(own.mainFrame, `document.getElementById('pw-synth-in').value`)).toBe('synth-ok');
+
       // 2. Password input (direct and via <label>) flipped to text or date (setValue path) after locate/authorization, plus a <textarea> nested inside a password <label> and a focus microtask removing the field.
       await own.evaluateMainWorld(own.mainFrame, `(() => {
         document.body.innerHTML = [
