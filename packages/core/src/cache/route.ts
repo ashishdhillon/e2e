@@ -162,17 +162,18 @@ function queryTerms(search: string): string[] {
   return terms.toSorted();
 }
 
-/** Keep the app and literal title words, including short step numbers like "Step 2". */
+/** A bare number can identify a screen ("Step 100"). Require a record label or ID marker. */
 function opaqueRoute(location: string): string {
   const [app, title] = splitOnce(location, ' / ');
   if (!app || !title || URL.canParse(location)) return location;
-  const normalized = title.replace(/#\d+\b|\b[\w-]+\b/g, (word) => {
-    if (word.startsWith('#')) return `#${PARAM}`;
-    // A dashed title can include a screen name on either side of an id.
-    if (word.includes('-') && !UUID.test(word)) return word.replace(/\b\d{2,}\b/g, PARAM);
-    if (/^\d{1,2}$/.test(word)) return word;
-    return MINTED_SEGMENT.some((pattern) => pattern.test(word)) ? PARAM : word;
-  });
+  const normalized = title
+    .replace(/(#|\b(?:order|receipt|invoice|ticket)[ -])\d+\b/gi, `$1${PARAM}`)
+    .replace(/\b([A-Z]{2,}-)\d{2,}\b/g, `$1${PARAM}`)
+    .replace(/\b[\w-]+\b/g, (word) => {
+      if (UUID.test(word)) return PARAM;
+      if (word.includes('-') || /^\d+$/.test(word)) return word;
+      return MINTED_SEGMENT.some((pattern) => pattern.test(word)) ? PARAM : word;
+    });
   return `${app} / ${normalized}`;
 }
 

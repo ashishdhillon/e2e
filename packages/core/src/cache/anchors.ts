@@ -125,12 +125,12 @@ export function describeDelta(
 /**
  * After a confirmation without repair, keep the effects both runs saw.
  * Intersect before the cap so new list rows cannot displace a known anchor.
- * Announcements and control changes still describe the outcome. Without a
- * shared anchor or a route change, keep the fresh check in full.
+ * On the same screen only a recurring announcement can vouch for the
+ * result. A heading or the value we just typed can recur when Save fails.
  */
 function recurringAnchors(fresh: readonly AnchorNode[], previous: readonly TraceTargetDescriptor[], routeMoved: boolean): readonly AnchorNode[] {
   const keys = new Set(previous.map(anchorKey));
-  if (!routeMoved && !fresh.some((anchor) => keys.has(anchor.key))) return fresh;
+  if (!routeMoved && !fresh.some(({ key, descriptor }) => keys.has(key) && ANNOUNCEMENT_ROLES.has(descriptor.role ?? ''))) return fresh;
   return fresh.filter(({ key, descriptor }) => keys.has(key) || isOutcome(descriptor, routeMoved));
 }
 
@@ -215,8 +215,13 @@ function deltaSide(
     else (anchor.leaf ? leaves : containers).push(anchor);
   }
   const all = [...announcements, ...structural, ...leaves, ...containers];
-  const withCounts = all.filter(({ descriptor }) => isAlert(descriptor) || !isTextVolatile(descriptor, routeMoved));
+  const withCounts = all.filter(({ descriptor }) => isAlert(descriptor) || !isTextVolatile(descriptor));
   const stable = withCounts.filter(({ descriptor }) => isAlert(descriptor) || !hasCount(descriptor) || !countIsData(descriptor));
+  // A price can be the only result of a save. A field echo cannot replace it.
+  if (routeMoved || stable.some(({ descriptor }) => ANNOUNCEMENT_ROLES.has(descriptor.role ?? ''))) {
+    const keep = ({ descriptor }: AnchorNode) => !anchorTexts(descriptor).some((value) => DISPLAY_DATA.test(value)) || isOutcome(descriptor, routeMoved);
+    return { all, stable: stable.filter(keep), withCounts: withCounts.filter(keep) };
+  }
   return { all, stable, withCounts };
 }
 
@@ -288,6 +293,8 @@ function isOutcome(anchor: TraceTargetDescriptor, routeMoved: boolean): boolean 
   const role = anchor.role ?? '';
   return (
     ANNOUNCEMENT_ROLES.has(role) ||
+    role === 'progressbar' ||
+    anchorTexts(anchor).some((text) => /\d\s*%\s*\p{L}|\b100\s*%/u.test(text)) ||
     anchor.states !== undefined ||
     (INTERACTIVE_ROLES.has(role) && (!routeMoved || anchor.value !== undefined)) ||
     (!routeMoved && hasCount(anchor))
@@ -295,12 +302,11 @@ function isOutcome(anchor: TraceTargetDescriptor, routeMoved: boolean): boolean 
 }
 
 /** Whether an anchor says only transient text or identifies itself only by a minted test id. */
-function isTextVolatile(anchor: TraceTargetDescriptor, routeMoved: boolean): boolean {
-  if (isBareNumber(anchor) || descriptorTiers(anchor).some((tier) => tier.kind === 'shape')) return true;
-  const texts = anchorTexts(anchor);
+function isTextVolatile(anchor: TraceTargetDescriptor): boolean {
   return (
-    texts.some((value) => VOLATILE_TEXT.some((pattern) => pattern.test(value))) ||
-    (texts.some((value) => DISPLAY_DATA.test(value)) && !isOutcome(anchor, routeMoved))
+    isBareNumber(anchor) ||
+    descriptorTiers(anchor).some((tier) => tier.kind === 'shape') ||
+    anchorTexts(anchor).some((value) => VOLATILE_TEXT.some((pattern) => pattern.test(value)))
   );
 }
 
@@ -483,9 +489,7 @@ function projectAnchors(nodes: ReadonlyMap<string, RedactedNode>): readonly Anch
   for (const node of nodes.values()) {
     const descriptor = anchorDescriptor(node);
     if (descriptor === undefined) continue;
-    // An alert keyed by its shape: one whose countdown ticked while the step
-    // ran stayed on screen, and is on neither side of the delta.
-    const key = anchorKey(isAlert(descriptor) ? alertShape(descriptor) : descriptor);
+    const key = anchorKey(descriptor);
     anchors.push({ descriptor, key, leaf: node.children === undefined || node.children.length === 0 });
   }
   projections.set(nodes, anchors);
@@ -522,7 +526,7 @@ function statesKey(states: readonly TraceAnchorState[] | undefined): string {
  * typed into.
  */
 function anchorKey(descriptor: TraceTargetDescriptor): string {
-  const tiers = descriptorTiers(descriptor);
+  const tiers = descriptorTiers(isAlert(descriptor) ? alertShape(descriptor) : descriptor);
   const loosest = tiers[tiers.length - 1]?.descriptor ?? descriptor;
   return JSON.stringify([...ANCHOR_FIELDS.map((field) => loosest[field]), descriptor.value, statesKey(descriptor.states)]);
 }

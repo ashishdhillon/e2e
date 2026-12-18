@@ -185,9 +185,9 @@ across preview URLs that share an `app.identity` and `app.environment`.
 - Replay can ignore dates, durations, generated IDs, prices, and percentages
   when another UI change confirms the result. A labeled count that appeared
   on the same screen (like `3 records imported`) must still match on replay.
-- If the agent confirms the result without taking another action, the cache
-  can use what both runs had in common. For example, a list heading can
-  stay the same even when the first customer changes.
+- If the agent confirms the result without acting, replay can check the
+  destination and its recurring heading even when the first customer changes.
+  On the same screen, a typed value alone can't replace a save confirmation.
 - Unnamed controls are matched by their position inside their named row,
   list item, or group. If a test ID changes, e2e falls back to role and name
   when that match is unambiguous.

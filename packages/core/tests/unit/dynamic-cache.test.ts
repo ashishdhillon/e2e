@@ -34,6 +34,9 @@ describe('mobile cache routes', () => {
     ['com.acme.app / Order-1024-Edit', 'com.acme.app / Order-1024-View'],
     ['com.acme.app / Order #1 / Edit', 'com.acme.app / Order #2 / View'],
     ['com.acme.app / Step 1', 'com.acme.app / Step 2'],
+    ['com.acme.app / Step 100', 'com.acme.app / Step 101'],
+    ['com.acme.app / Page-100', 'com.acme.app / Page-101'],
+    ['com.acme.app / 404', 'com.acme.app / 500'],
     ['com.acme.app / Settings', 'com.acme.app / General'],
     ['Order #4821', 'Order #4822'],
     ['about:page4821', 'about:page4822'],
@@ -92,9 +95,40 @@ describe('dynamic screens', () => {
     const toggle = { role: 'switch', name: 'Send copy' };
     const end = screen(receipt, alert, { ...toggle, states: { checked: true } }, { text: 'Bob' });
     const { appeared } = describeDelta(screen(), end, false, [receipt, { text: 'Alice' }]);
-    expect(appeared).toEqual([alert, receipt, { ...toggle, states: ['checked'] }]);
-    const changed = screen(receipt, { ...alert, text: 'Refund $100' }, toggle);
+    expect(appeared).toEqual([alert, receipt, { ...toggle, states: ['checked'] }, { text: 'Bob' }]);
+    const changed = screen(receipt, { ...alert, text: 'Refund $100' }, toggle, { text: 'Bob' });
     expect(deltaMismatch({ endAnchors: appeared }, changed, screen())?.missing).toEqual([alert, { ...toggle, states: ['checked'] }]);
+  });
+
+  it('matches a recurring alert by its shape before dropping changing names', () => {
+    const alert = { role: 'alert', text: 'Saved 3 seconds ago' };
+    const live = { ...alert, text: 'Saved 5 seconds ago' };
+    const end = screen(live, { text: 'Bob' }, { text: '$14.99' });
+    expect(describeDelta(screen(), end, false).appeared).toEqual([live, { text: 'Bob' }]);
+    const { appeared } = describeDelta(screen(), end, false, [alert, { text: 'Alice' }]);
+    expect(appeared).toEqual([live]);
+    expect(deltaMismatch({ endAnchors: appeared }, screen(alert, { text: 'Carol' }), screen())).toBeUndefined();
+    expect(deltaMismatch({ endAnchors: appeared }, screen({ ...alert, text: 'Save failed' }), screen())?.missing).toEqual([live]);
+  });
+
+  it.each(['Saved $10', '$10', 'Saved for Bob'])('requires the save result %s even when typing succeeds', (text) => {
+    const amount = { role: 'textbox', name: 'Amount' };
+    const filled = { ...amount, value: '$10' };
+    const start = screen(amount);
+    const end = screen(filled, { text });
+    for (const previous of [undefined, [filled, { text: 'Saved for Alice' }]]) {
+      const { appeared, gone } = describeDelta(start, end, false, previous);
+      expect(deltaMismatch({ endAnchors: appeared, goneAnchors: gone }, screen(filled), start)?.missing).toEqual([{ text }]);
+    }
+  });
+
+  it.each([false, true])('requires the completion message alongside an import heading (navigation %s)', (moved) => {
+    const heading = { role: 'heading', name: 'Import' };
+    const complete = { text: '100% complete' };
+    for (const previous of [undefined, [heading, { text: 'Import complete' }]]) {
+      const { appeared } = describeDelta(screen(), screen(heading, complete), moved, previous);
+      expect(deltaMismatch({ endAnchors: appeared }, screen(heading, { text: '20% complete' }), screen())?.missing).toEqual([complete]);
+    }
   });
 
   it('checks both sides of a changed control even with prices in its name and value', () => {
