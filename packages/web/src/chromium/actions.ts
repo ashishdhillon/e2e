@@ -326,7 +326,7 @@ async function fill(step: Step, value: string): Promise<void> {
   const { budget, page } = step;
   await waitReady(step, 'checkEditable');
   const inSubframe = step.frameId !== page.mainFrame;
-  const outcome = await sendOp(budget, step, 'fillValue', value, inSubframe);
+  const outcome = await sendOp(budget, step, 'fillValue', value);
   if (outcome.kind === 'set') {
     if (!outcome.result.ok) throw notActionable(outcome.result.reason);
     return;

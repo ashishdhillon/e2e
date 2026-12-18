@@ -128,9 +128,9 @@ export interface NodeOps {
   swipeBox(align?: ScrollAlign): ActionableProbe;
   /** Checks that an owning iframe element is visible, not inert, and has a non-empty content viewport. */
   checkFrameOwner(): Readiness;
-  /** Runs direct-value focus/validation or `selectContents` + microtask focus confirmation, optionally deferring direct writes until ancestor frames are rechecked. */
-  fillValue(value: string, deferSet?: boolean): Promise<FillOutcome>;
-  /** Writes a validated direct-value input value and dispatches `input`/`change` after post-focus checks pass. */
+  /** Runs direct-value focus/validation or `selectContents` + microtask focus confirmation, returning `{ kind: 'applySet' }` so direct writes always go through a budgeted commit step. */
+  fillValue(value: string): Promise<FillOutcome>;
+  /** Re-validates and writes a direct-value input value, dispatching `input`/`change` after post-focus checks pass. */
   commitSetValue(value: string): Readiness;
   /** Reads checked state and native-radio refusal for `check`/`uncheck` in one call. */
   checkState(want: boolean): CheckState;
@@ -1116,14 +1116,28 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       if (!(element instanceof HTMLInputElement)) return { ok: false, reason: 'Element is not an <input>, <textarea> or [contenteditable] element', final: true };
       const ready = ops.checkEditable();
       if (!ready.ok) return ready;
+      const type = typeOf(element);
+      if (!SET_VALUE_TYPES.has(type)) return { ok: false, reason: `Input of type ${JSON.stringify(type)} cannot be filled`, final: true };
+      const refused: Readiness = { ok: false, reason: `Malformed value for input[type=${type}]` };
+      const set = type === 'color' ? value.trim().toLowerCase() : value.trim();
+      if (set !== '') {
+        if (type === 'range') {
+          if (!/^-?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(set) || !Number.isFinite(Number(set))) return refused;
+        } else {
+          const probe = element.ownerDocument.createElement('input');
+          probe.type = type;
+          probe.value = set;
+          if (type === 'color' ? probe.value !== set : probe.value === '') return refused;
+        }
+      }
       // Use the native prototype setter so React's instance-level value tracker still detects the change on `input`/`change`.
       const nativeSet = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
-      if (nativeSet !== undefined) nativeSet.call(element, value);
-      else element.value = value;
+      if (nativeSet !== undefined) nativeSet.call(element, set);
+      else element.value = set;
       fire(element);
       return { ok: true };
     },
-    async fillValue(value, deferSet = false) {
+    async fillValue(value) {
       const ready = ops.checkEditable();
       if (!ready.ok) return { kind: 'set', result: ready };
       // Drain the full microtask checkpoint via a macrotask so chained focus-handler microtasks
@@ -1163,14 +1177,15 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
           initial.focus();
           await drainMicrotasks();
           live(false);
+          modalState = undefined;
           const stillEditable = ops.checkEditable();
           if (!stillEditable.ok) return { kind: 'set', result: stillEditable };
-          if (deferSet) return { kind: 'applySet', value: set };
-          return { kind: 'set', result: ops.commitSetValue(set) };
+          return { kind: 'applySet', value: set };
         }
       }
       if (!ops.selectContents()) return { kind: 'lostFocus' };
       await drainMicrotasks();
+      modalState = undefined;
       const target = live(false);
       const host = editingHost(target);
       if (!holdsFocus(host)) return { kind: 'lostFocus' };
