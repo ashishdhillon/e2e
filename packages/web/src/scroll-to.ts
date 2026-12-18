@@ -158,10 +158,8 @@ function scrollContainer(start: Element, args: FindArgs): Element | null {
     return overflow === 'auto' || overflow === 'scroll' || overflow === 'overlay';
   };
   // A closed shadow root hides its slots from `assignedSlot`; the registry of closed roots finds them.
-  const rawAssignedSlot = Object.getOwnPropertyDescriptor(Element.prototype, 'assignedSlot')?.get;
   const slotOf = (element: Element): Element | null => {
-    const assigned = rawAssignedSlot !== undefined ? rawAssignedSlot.call(element) : element.assignedSlot;
-    if (assigned !== null) return assigned;
+    if (element.assignedSlot !== null) return element.assignedSlot;
     const root = element.parentElement === null ? undefined : closedRoots?.get(element.parentElement);
     return root === undefined ? null : [...root.querySelectorAll('slot')].find((slot) => slot.assignedNodes().includes(element)) ?? null;
   };

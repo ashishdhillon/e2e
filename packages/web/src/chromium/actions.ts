@@ -316,12 +316,11 @@ async function scrollIntoView(step: Step): Promise<void> {
 
 /**
  * Date, time, color, and range inputs take their value directly; a text
- * field is focused and selected in the page, then filled through CDP
- * `Input.insertText` (which dispatches a trusted, cancellable `beforeinput`
- * event without sending keystrokes to page key listeners). Clearing with `""`
- * drains focus in `fillValue`, then runs `clearSelected` under a fresh budget
- * check via a cancellable `deleteContentBackward` `beforeinput` on the editing
- * host followed by `document.execCommand('delete')`.
+ * field is focused and selected in the page (draining async focus redirects
+ * and re-checking ancestor iframes before input), then filled through CDP
+ * `Input.insertText` (or `Delete` when clearing), which dispatches a trusted,
+ * cancellable `beforeinput` event without sending keystrokes to page key
+ * listeners.
  */
 async function fill(step: Step, value: string): Promise<void> {
   const { budget, page } = step;
@@ -333,16 +332,12 @@ async function fill(step: Step, value: string): Promise<void> {
   }
   if (outcome.kind === 'lostFocus') throw lostFocus();
   if (outcome.kind === 'inserted') return;
-  if (outcome.kind === 'clear') {
-    const cleared = await sendOp(budget, step, 'clearSelected');
-    if (cleared.kind === 'set') {
-      if (!cleared.result.ok) throw notActionable(cleared.result.reason);
-      return;
-    }
-    if (cleared.kind === 'lostFocus') throw lostFocus();
-    return;
+  if (step.frameId !== page.mainFrame) {
+    const ancestor = await page.checkFrameAncestors(step.frameId);
+    if (!ancestor.ok) throw notActionable(`the element cannot take the action: ${ancestor.reason}`);
   }
-  await budget.send(() => page.keyboard.insertText(value));
+  if (value === '') await budget.send(() => page.keyboard.press('Delete', gesture(budget)));
+  else await budget.send(() => page.keyboard.insertText(value));
 }
 
 /**
@@ -647,17 +642,29 @@ async function dragTo(step: Step, action: ActionOf<'dragTo'>): Promise<void> {
     async () => {
       // If the drop target is clipped by a scroll container or offscreen, resolving it will scroll
       // the source away before any pointer move runs, preventing Chromium from starting an HTML5 drag.
-      // Move past Chromium's drag threshold along the target's dominant axis while the source is still under the pointer.
-      const preview = await op(other, 'dragTargetPreview').catch(() => undefined);
-      const view = preview?.view;
-      const destBox = preview?.box ?? null;
+      // Check that the destination is still live before nudging so a missing target fails without firing dragstart.
+      let preview: Awaited<ReturnType<NodeOps['dragTargetPreview']>>;
+      try {
+        await verifyUnique(page, registry, otherHome, step.deadline, step.call.signal);
+        preview = await op(other, 'dragTargetPreview');
+      } catch (cause) {
+        if (budget.sent && cause instanceof EngineError && (cause.code === 'NOT_ACTIONABLE' || cause.code === 'NODE_STALE')) {
+          throw new EngineError('ACTION_MAY_HAVE_COMMITTED', `the drop target ${cause.message.replace(/^the element /, '')}, and the source was already pressed`, { retryable: false, cause });
+        }
+        throw cause;
+      }
+      const view = preview.view;
+      const destBox = preview.box;
       const localCenter = destBox === null ? undefined : { x: destBox.x + destBox.width / 2, y: destBox.y + destBox.height / 2 };
       const offset = localCenter === undefined
         ? undefined
         : other.frameId === page.mainFrame
           ? { x: 0, y: 0, hit: true }
-          : await page.frameOffset(other.frameId, localCenter).catch(() => undefined);
-      const visibleWithoutScroll = view !== undefined && view.ratio >= 1 && (other.frameId === page.mainFrame || offset?.hit === true);
+          : await page.frameOffset(other.frameId, localCenter);
+      if (other.frameId !== page.mainFrame && localCenter !== undefined && offset === undefined) {
+        throw new EngineError('ACTION_MAY_HAVE_COMMITTED', 'the frame the drop target is in went away, and the source was already pressed', { retryable: false });
+      }
+      const visibleWithoutScroll = view.ratio >= 1 && (other.frameId === page.mainFrame || offset?.hit === true);
       if (!visibleWithoutScroll) {
         const viewport = await page.viewportSize();
         const stepToward = (origin: number, delta: number, limit: number): number => {

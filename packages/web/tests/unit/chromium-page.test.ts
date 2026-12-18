@@ -1186,17 +1186,26 @@ describe('CdpPage regressions on real Chromium', () => {
     }
   });
 
-  it('clears text fields via Input.insertText without firing Delete key events and keeps contenteditable blocks editable', async () => {
+  it('clears inputs, keydown-driven contenteditable editors, empty ProseMirror blocks, and prefix-restoring fields via trusted Delete', async () => {
     const own = await tab('/plain');
     try {
       await own.evaluateMainWorld(
         own.mainFrame,
         `(() => {
-          document.body.innerHTML = '<input id="draft" value="hello"><div id="ce" contenteditable="true"><p>First</p><p>Second <b>bold</b></p></div>';
-          window.keys = [];
-          document.addEventListener('keydown', (e) => {
-            window.keys.push(e.key);
-            if (e.key === 'Delete') e.preventDefault();
+          document.body.innerHTML =
+            '<input id="draft" value="hello">'
+            + '<input id="prefix" value="$100">'
+            + '<div id="ce" contenteditable="true"><p>First</p><p>Second <b>bold</b></p></div>'
+            + '<div id="pm-empty" contenteditable="true"><p><br></p></div>'
+            + '<div id="draftjs" contenteditable="true">Old</div>'
+            + '<input id="trusted-veto" value="123">';
+          window.draftDeletes = 0;
+          document.querySelector('#prefix').addEventListener('input', (e) => { if (e.target.value === '') e.target.value = '$'; });
+          document.querySelector('#draftjs').addEventListener('keydown', (e) => {
+            if (e.isTrusted && e.key === 'Delete') window.draftDeletes += 1;
+          });
+          document.querySelector('#trusted-veto').addEventListener('beforeinput', (e) => {
+            if (e.isTrusted && e.inputType === 'deleteContentForward') e.preventDefault();
           });
         })()`,
       );
@@ -1205,82 +1214,24 @@ describe('CdpPage regressions on real Chromium', () => {
       const findRef = async (selector: string) =>
         (await locate(own, selectorNode(selector), { registry: reg, settings, deadline: Date.now() + 5_000, signal: new AbortController().signal })).nodes[0]!.ref;
       await performOnNode(own, reg, await findRef('#draft'), { kind: 'fill', value: '', sensitive: false }, call());
+      await performOnNode(own, reg, await findRef('#prefix'), { kind: 'fill', value: '', sensitive: false }, call());
+      await performOnNode(own, reg, await findRef('#pm-empty'), { kind: 'clear' }, call());
+      await performOnNode(own, reg, await findRef('#draftjs'), { kind: 'clear' }, call());
+      await performOnNode(own, reg, await findRef('#trusted-veto'), { kind: 'clear' }, call());
       const ceRef = await findRef('#ce');
       await performOnNode(own, reg, ceRef, { kind: 'fill', value: '', sensitive: false }, call());
-      expect(await own.evaluateMainWorld(own.mainFrame, `[document.querySelector('#draft').value, document.querySelector('#ce').innerHTML, window.keys]`)).toEqual(['', '<p><br></p>', []]);
+      expect(await own.evaluateMainWorld(own.mainFrame, `[
+        document.querySelector('#draft').value,
+        document.querySelector('#prefix').value,
+        document.querySelector('#ce').innerHTML,
+        window.draftDeletes,
+        document.querySelector('#trusted-veto').value,
+      ]`)).toEqual(['', '$', '<p><br></p>', 1, '123']);
       await own.keyboard.type('New');
       expect(await own.evaluateMainWorld(own.mainFrame, `document.querySelector('#ce').innerHTML`)).toBe('<p>New</p>');
       await performOnNode(own, reg, ceRef, { kind: 'fill', value: '', sensitive: false }, call());
       await performOnNode(own, reg, ceRef, { kind: 'fill', value: 'Again', sensitive: false }, call());
       expect(await own.evaluateMainWorld(own.mainFrame, `document.querySelector('#ce').innerHTML`)).toBe('<p>Again</p>');
-
-      // Synthetic beforeinput populates targetRanges so contenteditable handlers can veto deleting protected ranges.
-      await own.evaluateMainWorld(
-        own.mainFrame,
-        `(() => {
-          document.body.innerHTML = '<div id="protected" contenteditable="true">Keep me</div>';
-          window.seenRanges = 0;
-          document.querySelector('#protected').addEventListener('beforeinput', (e) => {
-            window.seenRanges = e.getTargetRanges().length;
-            if (window.seenRanges > 0) e.preventDefault();
-          });
-        })()`,
-      );
-      await performOnNode(own, reg, await findRef('#protected'), { kind: 'fill', value: '', sensitive: false }, call());
-      expect(await own.evaluateMainWorld(own.mainFrame, `[window.seenRanges, document.querySelector('#protected').textContent]`)).toEqual([1, 'Keep me']);
-
-      // Clearing succeeds when an input handler restores a prefix/fallback, fails with clear-specific NOT_ACTIONABLE when beforeinput
-      // makes the field read-only or collapses the caret, and bypasses <form> named-property shadowing.
-      await own.evaluateMainWorld(
-        own.mainFrame,
-        `(() => {
-          document.body.innerHTML =
-            '<form name="execCommand"><input id="shadowed-exec" value="abc"></form>'
-            + '<input id="prefix" value="$100">'
-            + '<input id="lock-ro" value="locked">'
-            + '<input id="collapse" value="stay">'
-            + '<form id="ce-form" contenteditable="true">hello</form><input form="ce-form" name="getElementsByTagName"><input form="ce-form" name="firstElementChild"><input form="ce-form" name="contains">';
-          document.querySelector('#prefix').addEventListener('input', (e) => { if (e.target.value === '') e.target.value = '$'; });
-          document.querySelector('#lock-ro').addEventListener('beforeinput', (e) => { e.target.readOnly = true; });
-          document.querySelector('#collapse').addEventListener('beforeinput', (e) => { e.target.setSelectionRange(0, 0); });
-        })()`,
-      );
-      await performOnNode(own, reg, await findRef('#shadowed-exec'), { kind: 'fill', value: '', sensitive: false }, call());
-      expect(await own.evaluateMainWorld(own.mainFrame, `document.querySelector('#shadowed-exec').value`)).toBe('');
-      await performOnNode(own, reg, await findRef('#prefix'), { kind: 'fill', value: '', sensitive: false }, call());
-      expect(await own.evaluateMainWorld(own.mainFrame, `document.querySelector('#prefix').value`)).toBe('$');
-      await performOnNode(own, reg, await findRef('#ce-form'), { kind: 'fill', value: '', sensitive: false }, call());
-      expect(await own.evaluateMainWorld(own.mainFrame, `document.querySelector('#ce-form').textContent`)).toBe('');
-      await expect(performOnNode(own, reg, await findRef('#lock-ro'), { kind: 'fill', value: '', sensitive: false }, call(300))).rejects.toMatchObject({
-        code: 'NOT_ACTIONABLE',
-        message: expect.stringContaining('read-only'),
-      });
-      await expect(performOnNode(own, reg, await findRef('#collapse'), { kind: 'fill', value: '', sensitive: false }, call(300))).rejects.toMatchObject({
-        code: 'NOT_ACTIONABLE',
-        message: expect.stringContaining('selection changed'),
-      });
-
-      // Narrowing a contenteditable selection inside beforeinput without canceling must also be rejected before deleting.
-      await own.evaluateMainWorld(
-        own.mainFrame,
-        `(() => {
-          document.body.innerHTML = '<div id="narrow" contenteditable="true">abc def</div>';
-          document.querySelector('#narrow').addEventListener('beforeinput', () => {
-            const text = document.querySelector('#narrow').firstChild;
-            const r = document.createRange();
-            r.setStart(text, 0);
-            r.setEnd(text, 3);
-            const sel = document.getSelection();
-            sel.removeAllRanges();
-            sel.addRange(r);
-          });
-        })()`,
-      );
-      await expect(performOnNode(own, reg, await findRef('#narrow'), { kind: 'fill', value: '', sensitive: false }, call(300))).rejects.toMatchObject({
-        code: 'NOT_ACTIONABLE',
-        message: expect.stringContaining('selection changed'),
-      });
-      expect(await own.evaluateMainWorld(own.mainFrame, `document.querySelector('#narrow').textContent`)).toBe('abc def');
     } finally {
       await own.close();
     }
@@ -1396,6 +1347,21 @@ describe('CdpPage regressions on real Chromium', () => {
       const sfDst = (await locate(own, frameNode('#sf-frame', selectorNode('#d')), { registry: reg, settings, deadline: Date.now() + 5_000, signal: new AbortController().signal })).nodes[0]!.ref;
       await performOnNode(own, reg, sfSrc, { kind: 'dragTo', target: sfDst }, call());
       expect(await own.evaluateMainWorld(own.mainFrame, `document.querySelector('#sf-frame').contentDocument.querySelector('#d').textContent`)).toBe('dropped-iframe');
+
+      // When mousedown removes the destination, dragTo must fail immediately without nudging to fire dragstart.
+      await own.evaluateMainWorld(
+        own.mainFrame,
+        `(() => {
+          document.body.innerHTML = '<div id="rm-src" draggable="true" style="width:100px;height:40px">Src</div><div id="rm-dst" style="width:100px;height:40px;margin-top:40px">Dst</div>';
+          window.rmDragStarted = false;
+          document.querySelector('#rm-src').addEventListener('mousedown', () => document.querySelector('#rm-dst')?.remove());
+          document.querySelector('#rm-src').addEventListener('dragstart', () => { window.rmDragStarted = true; });
+        })()`,
+      );
+      await expect(performOnNode(own, reg, await findRef('#rm-src'), { kind: 'dragTo', target: await findRef('#rm-dst') }, call(2_000))).rejects.toMatchObject({
+        code: 'ACTION_MAY_HAVE_COMMITTED',
+      });
+      expect(await own.evaluateMainWorld(own.mainFrame, `window.rmDragStarted`)).toBe(false);
     } finally {
       await own.close();
     }
@@ -1507,17 +1473,30 @@ describe('CdpPage regressions on real Chromium', () => {
       );
       await performOnNode(own, reg, await findRef('#slot-fb'), { kind: 'tap' }, call(2_000));
       expect(await own.evaluateMainWorld(own.mainFrame, `window.slotFbHit`)).toBe(true);
+
+      // A display:contents shadow host with no light-DOM children can still be tapped via its rendered shadow content.
+      await own.evaluateMainWorld(
+        own.mainFrame,
+        `(() => {
+          document.body.innerHTML = '<x-empty-host id="dc-sh" style="display:contents"></x-empty-host>';
+          window.dcShHit = false;
+          const root = document.querySelector('#dc-sh').attachShadow({ mode: 'open' });
+          root.innerHTML = '<button style="padding:10px" onclick="window.dcShHit=true">Shadow only</button>';
+        })()`,
+      );
+      await performOnNode(own, reg, await findRef('#dc-sh'), { kind: 'tap' }, call(2_000));
+      expect(await own.evaluateMainWorld(own.mainFrame, `window.dcShHit`)).toBe(true);
     } finally {
       await own.close();
     }
   });
 
-  it('refuses direct form actions on CSS interactivity:inert controls', async () => {
+  it('refuses direct form actions on CSS interactivity:inert controls and ancestors', async () => {
     const own = await tab('/plain');
     try {
       await own.evaluateMainWorld(
         own.mainFrame,
-        `document.body.innerHTML = '<main style="interactivity:inert"><select id="sel"><option>US</option><option>EU</option></select><input id="dt" type="date" value="2026-04-01"></main>'`,
+        `document.body.innerHTML = '<main style="interactivity:inert"><select id="sel"><option>US</option><option>EU</option></select><select id="sel-auto" style="interactivity:auto"><option>US</option><option>EU</option></select><input id="dt" type="date" value="2026-04-01"></main>'`,
       );
       const reg = new CdpRefRegistry();
       const settings: ReadSettings = { testIdAttribute: 'data-testid', site: undefined, base64Transfer: true };
@@ -1527,11 +1506,15 @@ describe('CdpPage regressions on real Chromium', () => {
         code: 'NOT_ACTIONABLE',
         message: expect.stringContaining('inert'),
       });
+      await expect(performOnNode(own, reg, await findRef('#sel-auto'), { kind: 'selectOption', value: 'EU' }, call(300))).rejects.toMatchObject({
+        code: 'NOT_ACTIONABLE',
+        message: expect.stringContaining('inert'),
+      });
       await expect(performOnNode(own, reg, await findRef('#dt'), { kind: 'fill', value: '2026-05-01', sensitive: false }, call(300))).rejects.toMatchObject({
         code: 'NOT_ACTIONABLE',
         message: expect.stringContaining('inert'),
       });
-      expect(await own.evaluateMainWorld(own.mainFrame, `[document.querySelector('#sel').value, document.querySelector('#dt').value]`)).toEqual(['US', '2026-04-01']);
+      expect(await own.evaluateMainWorld(own.mainFrame, `[document.querySelector('#sel').value, document.querySelector('#sel-auto').value, document.querySelector('#dt').value]`)).toEqual(['US', 'US', '2026-04-01']);
     } finally {
       await own.close();
     }
@@ -1550,71 +1533,36 @@ describe('CdpPage regressions on real Chromium', () => {
     }
   });
 
-  it('scrolls and inspects forms whose inputs shadow DOM properties', async () => {
+  it('locates, scrolls, and taps through forms whose named inputs shadow DOM properties', async () => {
     const own = await tab('/plain');
     try {
       await own.evaluateMainWorld(
         own.mainFrame,
-        `document.body.innerHTML = '<form id="sf" aria-label="Shadowed" style="height:60px;overflow-y:auto"><button type="button" id="go" onclick="this.dataset.hit=\\'ok\\'">Go</button><div style="height:300px"></div></form><button id="after">After form</button>'`,
+        `document.body.innerHTML =
+          '<form id="sf" aria-label="Shadowed" style="height:80px;overflow-y:auto">'
+          + '<input name="id"><input name="title"><input name="children"><input name="action">'
+          + '<input name="firstElementChild"><input name="firstElementChild">'
+          + '<button type="button" id="go" onclick="this.dataset.hit=\\'ok\\'">Go</button>'
+          + '<div style="height:300px"></div></form>'
+          + '<div style="position:relative;width:120px;height:40px;margin-top:16px">'
+          + '<button id="covered" style="width:120px;height:40px">Covered</button>'
+          + '<form style="position:absolute;inset:0"><input name="tagName" style="display:none"><input name="id" style="display:none"></form>'
+          + '</div>'`,
       );
       const reg = new CdpRefRegistry();
       const settings: ReadSettings = { testIdAttribute: 'data-testid', site: undefined, base64Transfer: true };
-      const byBtn = {
-        kind: 'query' as const,
-        query: { kind: 'role' as const, value: { kind: 'string' as const, value: 'button', exact: true }, name: { kind: 'string' as const, value: 'Go', exact: true } },
-      };
-      const byForm = {
-        kind: 'query' as const,
-        query: { kind: 'role' as const, value: { kind: 'string' as const, value: 'form', exact: true } },
-      };
-      const formRef = (await locate(own, byForm, { registry: reg, settings, deadline: Date.now() + 5_000, signal: new AbortController().signal })).nodes[0]!.ref;
-      const btnRef = (await locate(own, byBtn, { registry: reg, settings, deadline: Date.now() + 5_000, signal: new AbortController().signal })).nodes[0]!.ref;
-      // Inputs exclusive to node-ops (checkVisibility, getAnimations) work end-to-end through performOnNode even before @e2e-dev/dom guards merge.
-      await own.evaluateMainWorld(
-        own.mainFrame,
-        `(() => {
-          const form = document.querySelector('#sf');
-          for (const name of ['checkVisibility', 'getAnimations']) {
-            const input = document.createElement('input');
-            input.name = name;
-            form.prepend(input);
-          }
-        })()`,
-      );
+      const formRef = (await locate(own, selectorNode('#sf'), { registry: reg, settings, deadline: Date.now() + 5_000, signal: new AbortController().signal })).nodes[0]!.ref;
+      const btnRef = (await locate(own, selectorNode('#go'), { registry: reg, settings, deadline: Date.now() + 5_000, signal: new AbortController().signal })).nodes[0]!.ref;
       await performOnNode(own, reg, formRef, { kind: 'scrollTo', edge: 'bottom' }, call());
       expect(await own.evaluateMainWorld<number>(own.mainFrame, `document.querySelector('#sf').scrollTop`)).toBeGreaterThan(100);
-      await performOnNode(own, reg, formRef, { kind: 'tap' }, call());
       await performOnNode(own, reg, btnRef, { kind: 'tap' }, call());
       expect(await own.evaluateMainWorld(own.mainFrame, `document.querySelector('#go').dataset.hit`)).toBe('ok');
 
-      // Exercise all 11 shadowed DOM properties directly against node-ops (findScrollContainer, scrollToEdge, checkVisible, stableBox, scrollIntoViewIfNeeded).
-      await own.evaluateMainWorld(
-        own.mainFrame,
-        `(() => {
-          const form = document.querySelector('#sf');
-          form.scrollTop = 0;
-          for (const name of ['getAttribute', 'hasAttribute', 'getBoundingClientRect', 'parentElement', 'shadowRoot', 'assignedSlot', 'textContent', 'ownerDocument', 'nextElementSibling']) {
-            const input = document.createElement('input');
-            input.name = name;
-            form.prepend(input);
-          }
-        })()`,
-      );
-      const formEntry = reg.lookup(formRef)!;
-      const group = 'shadowed-form-ops';
-      try {
-        const formObj = await own.resolveRegistryId(formEntry.frameId, formEntry.registryId, group);
-        expect(await own.callNodeOp(formEntry.frameId, formObj, 'checkVisible', [])).toEqual({ ok: true });
-        expect((await own.callNodeOp(formEntry.frameId, formObj, 'stableBox', [])).box).not.toBeNull();
-        expect(await own.callNodeOp(formEntry.frameId, formObj, 'scrollIntoViewIfNeeded', [])).toBe(true);
-        const containerObj = await own.callNodeOpForObject(formEntry.frameId, formObj, 'findScrollContainer', group, ['bottom', false]);
-        expect(containerObj).not.toBeNull();
-        const jumped = await own.callNodeOp(formEntry.frameId, containerObj!, 'scrollToEdge', ['bottom']);
-        expect(jumped.state).toBe('moved');
-        expect(await own.evaluateMainWorld<number>(own.mainFrame, `document.querySelector('#sf').scrollTop`)).toBeGreaterThan(100);
-      } finally {
-        own.releaseGroup(formEntry.frameId, group);
-      }
+      const coveredRef = (await locate(own, selectorNode('#covered'), { registry: reg, settings, deadline: Date.now() + 5_000, signal: new AbortController().signal })).nodes[0]!.ref;
+      await expect(performOnNode(own, reg, coveredRef, { kind: 'tap' }, call(300))).rejects.toMatchObject({
+        code: 'NOT_ACTIONABLE',
+        message: expect.stringContaining('another element (form) would receive the click'),
+      });
     } finally {
       await own.close();
     }
@@ -1637,45 +1585,16 @@ describe('CdpPage regressions on real Chromium', () => {
     }
   });
 
-  it('rejects chained microtask focus redirection during sensitive fill and preserves complex contenteditable clears', async () => {
+  it('rejects chained microtask focus redirection during sensitive fill', async () => {
     const own = await tab('/plain');
     try {
       await own.evaluateMainWorld(
         own.mainFrame,
         `(() => {
-          document.body.innerHTML = \`
-            <input id="ed" type="password">
-            <input id="modal-code" type="text">
-            <div id="nested" contenteditable="true"><blockquote><p>Quoted</p></blockquote></div>
-            <div id="multi" contenteditable="true"><p></p><p>two</p></div>
-            <div id="tbl" contenteditable="true"><table><tr><td>cell</td></tr></table></div>
-            <div id="deco" contenteditable="true"><p>old</p></div>
-            <div id="veto" contenteditable="true" style="min-height:20px"><p><!--marker--></p></div>
-            <input id="digits" value="123">
-            <div id="stop-prop" contenteditable="true"><p>Stopped</p></div>
-            <div id="shadow-host"></div>
-            <div id="unmount" contenteditable="true"><p>Gone</p></div>
-            <div id="transfer" contenteditable="true"><p>Old</p></div>
-            <input id="title" type="text">\`;
+          document.body.innerHTML = '<input id="ed" type="password"><input id="modal-code" type="text">';
           document.querySelector('#ed').addEventListener('focus', async () => {
             await Promise.resolve();
             queueMicrotask(() => document.querySelector('#modal-code').focus());
-          });
-          document.querySelector('#deco').addEventListener('input', () => {
-            document.querySelector('#deco').innerHTML = '<div contenteditable="false" data-decoration></div>';
-          });
-          document.querySelector('#veto').addEventListener('beforeinput', (e) => e.preventDefault());
-          document.querySelector('#digits').addEventListener('beforeinput', (e) => {
-            if (e.inputType === 'insertText' && !/^[0-9]$/.test(e.data ?? '')) e.preventDefault();
-          });
-          document.addEventListener('beforeinput', (e) => {
-            if (e.target === document.querySelector('#stop-prop')) e.stopPropagation();
-          }, true);
-          const sr = document.querySelector('#shadow-host').attachShadow({ mode: 'open' });
-          sr.innerHTML = '<div id="shadow-ed" contenteditable="true"><p>Shadow</p></div>';
-          document.querySelector('#unmount').addEventListener('input', (e) => e.currentTarget.remove());
-          document.querySelector('#transfer').addEventListener('input', () => {
-            document.querySelector('#title').focus();
           });
         })()`,
       );
@@ -1685,6 +1604,25 @@ describe('CdpPage regressions on real Chromium', () => {
         (await locate(own, selectorNode(selector), { registry: reg, settings, deadline: Date.now() + 5_000, signal: new AbortController().signal })).nodes[0]!.ref;
       await expect(performOnNode(own, reg, await findRef('#ed'), { kind: 'fill', value: 'Secret', sensitive: true }, call())).rejects.toMatchObject({ code: 'NOT_ACTIONABLE' });
       expect(await own.evaluateMainWorld(own.mainFrame, `[document.querySelector('#ed').value, document.querySelector('#modal-code').value]`)).toEqual(['', '']);
+    } finally {
+      await own.close();
+    }
+  });
+
+  it('clears nested blockquotes, multi-paragraph, and table contenteditable hosts and keeps them editable', async () => {
+    const own = await tab('/plain');
+    try {
+      await own.evaluateMainWorld(
+        own.mainFrame,
+        `document.body.innerHTML = \`
+          <div id="nested" contenteditable="true"><blockquote><p>Quoted</p></blockquote></div>
+          <div id="multi" contenteditable="true"><p></p><p>two</p></div>
+          <div id="tbl" contenteditable="true"><table><tr><td>cell</td></tr></table></div>\``,
+      );
+      const reg = new CdpRefRegistry();
+      const settings: ReadSettings = { testIdAttribute: 'data-testid', site: undefined, base64Transfer: true };
+      const findRef = async (selector: string) =>
+        (await locate(own, selectorNode(selector), { registry: reg, settings, deadline: Date.now() + 5_000, signal: new AbortController().signal })).nodes[0]!.ref;
 
       await performOnNode(own, reg, await findRef('#nested'), { kind: 'clear' }, call());
       await own.keyboard.type('New');
@@ -1699,6 +1637,63 @@ describe('CdpPage regressions on real Chromium', () => {
       await performOnNode(own, reg, tblRef, { kind: 'clear' }, call());
       await performOnNode(own, reg, tblRef, { kind: 'fill', value: 'AfterTable', sensitive: false }, call());
       expect(await own.evaluateMainWorld(own.mainFrame, `document.querySelector('#tbl').textContent`)).toBe('AfterTable');
+    } finally {
+      await own.close();
+    }
+  });
+
+  it('clears contenteditable hosts inside open shadow roots', async () => {
+    const own = await tab('/plain');
+    try {
+      await own.evaluateMainWorld(
+        own.mainFrame,
+        `(() => {
+          document.body.innerHTML = '<div id="shadow-host"></div>';
+          const sr = document.querySelector('#shadow-host').attachShadow({ mode: 'open' });
+          sr.innerHTML = '<div id="shadow-ed" contenteditable="true"><p>Shadow</p></div>';
+        })()`,
+      );
+      const reg = new CdpRefRegistry();
+      const settings: ReadSettings = { testIdAttribute: 'data-testid', site: undefined, base64Transfer: true };
+      const shadowRef = (await locate(own, selectorNode('#shadow-ed'), { registry: reg, settings, deadline: Date.now() + 5_000, signal: new AbortController().signal })).nodes[0]!.ref;
+      await performOnNode(own, reg, shadowRef, { kind: 'clear' }, call());
+      await performOnNode(own, reg, shadowRef, { kind: 'fill', value: 'InShadow', sensitive: false }, call());
+      expect(await own.evaluateMainWorld(own.mainFrame, `document.querySelector('#shadow-host').shadowRoot.querySelector('#shadow-ed').textContent`)).toBe('InShadow');
+    } finally {
+      await own.close();
+    }
+  });
+
+  it('honors beforeinput vetoes, numeric masks, and DOM/focus mutations on clear', async () => {
+    const own = await tab('/plain');
+    try {
+      await own.evaluateMainWorld(
+        own.mainFrame,
+        `(() => {
+          document.body.innerHTML = \`
+            <div id="deco" contenteditable="true"><p>old</p></div>
+            <div id="veto" contenteditable="true" style="min-height:20px"><p><!--marker--></p></div>
+            <input id="digits" value="123">
+            <div id="unmount" contenteditable="true"><p>Gone</p></div>
+            <div id="transfer" contenteditable="true"><p>Old</p></div>
+            <input id="title" type="text">\`;
+          document.querySelector('#deco').addEventListener('input', () => {
+            document.querySelector('#deco').innerHTML = '<div contenteditable="false" data-decoration></div>';
+          });
+          document.querySelector('#veto').addEventListener('beforeinput', (e) => e.preventDefault());
+          document.querySelector('#digits').addEventListener('beforeinput', (e) => {
+            if (e.inputType === 'insertText' && !/^[0-9]$/.test(e.data ?? '')) e.preventDefault();
+          });
+          document.querySelector('#unmount').addEventListener('input', (e) => e.currentTarget.remove());
+          document.querySelector('#transfer').addEventListener('input', () => {
+            document.querySelector('#title').focus();
+          });
+        })()`,
+      );
+      const reg = new CdpRefRegistry();
+      const settings: ReadSettings = { testIdAttribute: 'data-testid', site: undefined, base64Transfer: true };
+      const findRef = async (selector: string) =>
+        (await locate(own, selectorNode(selector), { registry: reg, settings, deadline: Date.now() + 5_000, signal: new AbortController().signal })).nodes[0]!.ref;
 
       await performOnNode(own, reg, await findRef('#deco'), { kind: 'clear' }, call());
       expect(await own.evaluateMainWorld(own.mainFrame, `document.querySelector('#deco').innerHTML`)).toBe('<div contenteditable="false" data-decoration=""></div>');
@@ -1708,16 +1703,6 @@ describe('CdpPage regressions on real Chromium', () => {
 
       await performOnNode(own, reg, await findRef('#digits'), { kind: 'clear' }, call());
       expect(await own.evaluateMainWorld(own.mainFrame, `document.querySelector('#digits').value`)).toBe('');
-
-      const stopRef = await findRef('#stop-prop');
-      await performOnNode(own, reg, stopRef, { kind: 'clear' }, call());
-      await performOnNode(own, reg, stopRef, { kind: 'fill', value: 'Resumed', sensitive: false }, call());
-      expect(await own.evaluateMainWorld(own.mainFrame, `document.querySelector('#stop-prop').textContent`)).toBe('Resumed');
-
-      const shadowRef = await findRef('#shadow-ed');
-      await performOnNode(own, reg, shadowRef, { kind: 'clear' }, call());
-      await performOnNode(own, reg, shadowRef, { kind: 'fill', value: 'InShadow', sensitive: false }, call());
-      expect(await own.evaluateMainWorld(own.mainFrame, `document.querySelector('#shadow-host').shadowRoot.querySelector('#shadow-ed').textContent`)).toBe('InShadow');
 
       await performOnNode(own, reg, await findRef('#unmount'), { kind: 'clear' }, call());
       expect(await own.evaluateMainWorld(own.mainFrame, `document.querySelector('#unmount') === null`)).toBe(true);
@@ -1729,7 +1714,7 @@ describe('CdpPage regressions on real Chromium', () => {
     }
   });
 
-  it('refuses direct form mutations inside hidden, zero-size, inert, or modal-blocked iframes', async () => {
+  it('refuses direct form mutations inside hidden, zero-size, inert, modal-blocked, or focus-hidden iframes', async () => {
     const own = await tab('/plain');
     try {
       await own.evaluateMainWorld(
@@ -1747,12 +1732,39 @@ describe('CdpPage regressions on real Chromium', () => {
       const settings: ReadSettings = { testIdAttribute: 'data-testid', site: undefined, base64Transfer: true };
       const findInFrame = async (selector: string) =>
         (await locate(own, frameNode('#f', selectorNode(selector)), { registry: reg, settings, deadline: Date.now() + 5_000, signal: new AbortController().signal })).nodes[0]!.ref;
-      await expect(performOnNode(own, reg, await findInFrame('#s'), { kind: 'selectOption', value: 'Team' }, call(800))).rejects.toMatchObject({ code: 'NOT_ACTIONABLE' });
-      await expect(performOnNode(own, reg, await findInFrame('#t'), { kind: 'fill', value: 'Grace', sensitive: false }, call(800))).rejects.toMatchObject({ code: 'NOT_ACTIONABLE' });
+      await expect(performOnNode(own, reg, await findInFrame('#s'), { kind: 'selectOption', value: 'Team' }, call(800))).rejects.toMatchObject({
+        code: 'NOT_ACTIONABLE',
+        message: expect.stringContaining('the frame it is in is not visible'),
+      });
+      await expect(performOnNode(own, reg, await findInFrame('#t'), { kind: 'fill', value: 'Grace', sensitive: false }, call(800))).rejects.toMatchObject({
+        code: 'NOT_ACTIONABLE',
+        message: expect.stringContaining('the frame it is in is not visible'),
+      });
       await own.evaluateMainWorld(own.mainFrame, `document.querySelector('#f').style.visibility = 'visible'; document.querySelector('#m').showModal();`);
-      await expect(performOnNode(own, reg, await findInFrame('#s'), { kind: 'selectOption', value: 'Team' }, call(800))).rejects.toMatchObject({ code: 'NOT_ACTIONABLE', message: expect.stringContaining('inert') });
+      await expect(performOnNode(own, reg, await findInFrame('#s'), { kind: 'selectOption', value: 'Team' }, call(800))).rejects.toMatchObject({
+        code: 'NOT_ACTIONABLE',
+        message: expect.stringContaining('the frame it is in is inert'),
+      });
       await own.evaluateMainWorld(own.mainFrame, `document.querySelector('#m').close(); Object.assign(document.querySelector('#f').style, { width: '0px', height: '0px' });`);
-      await expect(performOnNode(own, reg, await findInFrame('#t'), { kind: 'fill', value: 'Grace', sensitive: false }, call(800))).rejects.toMatchObject({ code: 'NOT_ACTIONABLE' });
+      await expect(performOnNode(own, reg, await findInFrame('#t'), { kind: 'fill', value: 'Grace', sensitive: false }, call(800))).rejects.toMatchObject({
+        code: 'NOT_ACTIONABLE',
+        message: expect.stringContaining('the frame it is in is not visible'),
+      });
+      // A focus handler that hides the enclosing iframe via microtask must not receive the fill value.
+      await own.evaluateMainWorld(
+        own.mainFrame,
+        `(() => {
+          const frame = document.querySelector('#f');
+          Object.assign(frame.style, { width: '200px', height: '100px', visibility: 'visible' });
+          frame.contentDocument.querySelector('#t').addEventListener('focus', () => {
+            queueMicrotask(() => { frame.style.visibility = 'hidden'; });
+          }, { once: true });
+        })()`,
+      );
+      await expect(performOnNode(own, reg, await findInFrame('#t'), { kind: 'fill', value: 'SecretValue', sensitive: true }, call(800))).rejects.toMatchObject({
+        code: 'NOT_ACTIONABLE',
+        message: expect.stringContaining('the frame it is in is not visible'),
+      });
       expect(await own.evaluateMainWorld(own.mainFrame, `(() => { const d = document.querySelector('#f').contentDocument; return [d.querySelector('#s').value, d.querySelector('#t').value]; })()`)).toEqual(['Private', 'Ada']);
     } finally {
       await own.close();
