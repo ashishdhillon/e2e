@@ -20,10 +20,11 @@ import type { DeviceProvider } from '../../src/provider.ts';
 import { cleanup, contextOn, disposeHarnesses, harness, HOST_TAG, IOS_TARGET, openHandle, operation, OWNER, type Harness, type HarnessOptions } from '../helpers/harness.ts';
 
 beforeEach(() => {
-  // The claim key reads these; a developer's shell must not change it.
+  // The claim key and device pin read these; a developer's shell must not change them.
   vi.stubEnv('AGENT_DEVICE_DAEMON_BASE_URL', '');
   vi.stubEnv('AGENT_DEVICE_STATE_DIR', '');
   vi.stubEnv('AGENT_DEVICE_SESSION', '');
+  vi.stubEnv('E2E_DEVICE', '');
 });
 
 afterEach(() => {
@@ -165,16 +166,23 @@ describe('resolving the session', () => {
   });
 
   it('refuses a name two open sessions share, listing each by address, through either way of naming it', async () => {
-    const sessions = [open('mine', { name: 'iPhone 17' }, 'cwd:a:mine'), open('mine', { name: 'Pixel 9', platform: 'android' }, 'cwd:b:mine')];
-    const message = '2 open agent-device sessions are named "mine" ("cwd:a:mine" (iPhone 17), "cwd:b:mine" (Pixel 9)); pass one by its address';
-    const viaEnv = attached(sessions);
+    const mixed = [open('mine', { name: 'iPhone 17' }, 'cwd:a:mine'), open('mine', { name: 'Pixel 9', platform: 'android' }, 'cwd:b:mine')];
+    const viaEnv = attached(mixed);
     const starts = daemonStarts(viaEnv);
-    await expect(viaEnv.prepare()).rejects.toMatchObject({ code: 'ENGINE_FAILURE', retryable: false, message });
+    await expect(viaEnv.prepare()).rejects.toMatchObject({
+      code: 'ENGINE_FAILURE',
+      retryable: false,
+      message: '2 open agent-device sessions are named "mine" ("cwd:a:mine" (iPhone 17), "cwd:b:mine" (Pixel 9)); pass one by its address',
+    });
     untouched(viaEnv, starts);
     vi.stubEnv('AGENT_DEVICE_SESSION', '');
-    const viaOption = named(sessions);
+    const samePlatform = [open('mine', { name: 'iPhone 17' }, 'cwd:a:mine'), open('mine', { name: 'iPhone 16e' }, 'cwd:b:mine')];
+    const viaOption = named(samePlatform);
     const optionStarts = daemonStarts(viaOption);
-    await expect(viaOption.prepare()).rejects.toMatchObject({ code: 'ENGINE_FAILURE', message });
+    await expect(viaOption.prepare()).rejects.toMatchObject({
+      code: 'ENGINE_FAILURE',
+      message: '2 open agent-device sessions are named "mine" ("cwd:a:mine" (iPhone 17), "cwd:b:mine" (iPhone 16e)); pass one by its address',
+    });
     untouched(viaOption, optionStarts);
   });
 
@@ -299,7 +307,7 @@ describe('the `session` option', () => {
     expect(resources?.[0]?.binding.attached).toBeUndefined();
   });
 
-  it('stays the prefix when no daemon is running, starts one, and rethrows other listing errors like daemon-incompatible', async () => {
+  it('stays the prefix when no daemon is running or the daemon is incompatible, and rethrows other listing errors', async () => {
     const h = named([], { device: 'iPhone 17' });
     h.fake.respond('sessions.list', () => {
       throw daemonNotRunning();
@@ -346,13 +354,22 @@ describe('the `session` option', () => {
     expect(deniedStarts).not.toHaveBeenCalled();
   });
 
-  it('stays the prefix when the matching open session is on the other platform', async () => {
+  it('stays the prefix when matching open sessions are only on the other platform, even if several share that name', async () => {
     const android = named([open('mine', { platform: 'ios', name: 'iPhone 17' })], { platform: 'android', device: 'emulator-5554' });
     const starts = daemonStarts(android);
     const { resources } = await android.prepare();
     expect(starts).toHaveBeenCalledOnce();
     expect(resources?.[0]?.session.startsWith(`mine-${OWNER}-`)).toBe(true);
     expect(resources?.[0]?.binding.attached).toBeUndefined();
+
+    // Two Android sessions named "mine" do not make an iOS target with session: "mine" fail with ambiguity.
+    const ios = named([
+      open('mine', { platform: 'android', id: 'emulator-5554', name: 'Pixel 8' }, 'cwd:a:mine'),
+      open('mine', { platform: 'android', id: 'emulator-5556', name: 'Pixel 9' }, 'cwd:b:mine'),
+    ], { platform: 'ios', device: 'iPhone 17' });
+    const iosStarts = daemonStarts(ios);
+    expect((await ios.prepare()).resources?.[0]?.session.startsWith(`mine-${OWNER}-`)).toBe(true);
+    expect(iosStarts).toHaveBeenCalledOnce();
   });
 
   it('stops on a cancelled listing instead of falling back', async () => {
@@ -418,7 +435,7 @@ describe('provision on an attached session', () => {
 
 describe('one driver per attached session in a process', () => {
   const busy = 'agent-device session "mine" is already driven by another active mobile target or session in this process';
-  const claims = (): ReadonlySet<string> => (globalThis as { [CLAIMS]?: Set<string> })[CLAIMS] ?? new Set();
+  const claims = (): ReadonlyMap<string, unknown> => (globalThis as { [CLAIMS]?: Map<string, unknown> })[CLAIMS] ?? new Map();
   const defaultScope = (): string => {
     const dir = path.join(process.env['HOME'] || homedir(), '.agent-device');
     try {
@@ -498,6 +515,33 @@ describe('one driver per attached session in a process', () => {
 
     finishOpen!();
     await vi.waitFor(() => expect(claims().has(defaultKey('mine'))).toBe(false));
+    // Same-process provision + worker: provision dispose releases its hold, but the claim stays held until the worker's
+    // timed-out command settles, blocking both another run and a replacement worker.
+    let finishProvisionedOpen: (() => void) | undefined;
+    const hosted = attached([open('mine')]);
+    hosted.fake.respond('apps.open', () => new Promise((resolve) => {
+      finishProvisionedOpen = () => resolve({ session: 'mine', appName: 'Settings', appBundleId: 'com.apple.Preferences' });
+    }));
+    const prepared = await hosted.prepare();
+    await hosted.start({ resource: prepared.resources![0]! });
+    await hosted.open();
+    const hostedCancel = new AbortController();
+    const hostedOpen = hosted.handle.openApp!({}, operation(hostedCancel.signal));
+    await vi.waitFor(() => expect(finishProvisionedOpen).toBeDefined());
+    hostedCancel.abort();
+    await expect(hostedOpen).rejects.toMatchObject({ code: 'CANCELLED' });
+
+    const hostedExpired = new AbortController();
+    hostedExpired.abort();
+    await hosted.worker.dispose({ signal: hostedExpired.signal });
+    // Even if a replacement worker tries to start on the same resource before the stuck command settles, it is refused.
+    await expect(hosted.start({ resource: prepared.resources![0]! })).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY', message: busy });
+    // And even after provision.dispose() runs, the claim stays held until the stuck command finishes.
+    await prepared.dispose!({ signal: new AbortController().signal });
+    expect(claims().has(defaultKey('mine'))).toBe(true);
+    await expect(attached([open('mine')]).prepare()).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY', message: busy });
+    finishProvisionedOpen!();
+    await vi.waitFor(() => expect(claims().has(defaultKey('mine'))).toBe(false));
   });
 
   it('maps unset AGENT_DEVICE_STATE_DIR and explicit ~/.agent-device to the same claim key, and separates other daemons', async () => {
@@ -512,7 +556,7 @@ describe('one driver per attached session in a process', () => {
     await attached([open('mine')]).prepare();
     vi.stubEnv('AGENT_DEVICE_DAEMON_BASE_URL', 'http://b.example');
     expect((await attached([open('mine')]).prepare()).resources).toHaveLength(1);
-    expect([...claims()].toSorted()).toEqual(['http://a.example\0mine', 'http://b.example\0mine']);
+    expect([...claims().keys()].toSorted()).toEqual(['http://a.example\0mine', 'http://b.example\0mine']);
   });
 });
 
@@ -704,6 +748,54 @@ describe('a worker on an attached session', () => {
     await vi.waitFor(() => expect(h3.fake.calls.filter((call) => call.method === 'recording.record' && (call.args as { action: string }).action === 'stop')).toHaveLength(1));
     expect(h3.fake.lastArgs('recording.record')).toEqual({ action: 'stop' });
     expect(count(h3, 'sessions.close')).toBe(0);
+    await disposeHarnesses();
+
+    // When a confirmed recording exists and a slow in-flight command exhausts the drain half-budget,
+    // dispose still stops the recording using the remaining outer cleanup budget.
+    const h4 = await worker();
+    let finishRead: (() => void) | undefined;
+    h4.fake.respond('recording.record', (args) => ((args as { action: string }).action === 'start' ? { recording: 'started' } : { recording: 'stopped' }));
+    h4.fake.respond('apps.open', () => new Promise((resolve) => {
+      finishRead = () => resolve({ session: 'mine', appName: 'Settings', appBundleId: 'com.apple.Preferences' });
+    }));
+    await h4.handle.artifacts!.startVideo!(operation());
+    const readCancel = new AbortController();
+    const pendingOpen = h4.handle.openApp!({}, operation(readCancel.signal));
+    await vi.waitFor(() => expect(finishRead).toBeDefined());
+    readCancel.abort();
+    await expect(pendingOpen).rejects.toMatchObject({ code: 'CANCELLED' });
+    await h4.worker.dispose({ signal: new AbortController().signal, timeoutMs: 20 });
+    expect(h4.fake.calls.filter((call) => call.method === 'recording.record' && (call.args as { action: string }).action === 'stop')).toHaveLength(1);
+    finishRead!();
+    await disposeHarnesses();
+    await vi.waitFor(() => expect((globalThis as { [CLAIMS]?: Map<string, unknown> })[CLAIMS]?.size ?? 0).toBe(0));
+
+    // If a late post-dispose stop rejects, a warning naming the session is written to stderr.
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    try {
+      const h5 = await worker();
+      let resolveLate: ((value: unknown) => void) | undefined;
+      h5.fake.respond('recording.record', (args) => {
+        if ((args as { action: string }).action === 'start') {
+          return new Promise((resolve) => {
+            resolveLate = resolve;
+          });
+        }
+        throw new AppError('COMMAND_FAILED', 'late stop wedged');
+      });
+      const c5 = new AbortController();
+      const p5 = h5.handle.artifacts!.startVideo!(operation(c5.signal));
+      await vi.waitFor(() => expect(resolveLate).toBeDefined());
+      c5.abort();
+      await expect(p5).rejects.toMatchObject({ code: 'CANCELLED' });
+      const exp5 = new AbortController();
+      exp5.abort();
+      await h5.worker.dispose({ signal: exp5.signal });
+      resolveLate!({ recording: 'started' });
+      await vi.waitFor(() => expect(stderr).toHaveBeenCalledWith(expect.stringContaining('late video recording stop failed on attached session "mine"')));
+    } finally {
+      stderr.mockRestore();
+    }
   });
 
   it('omits the app.close() hint when app.open() rejects new launchArguments on a running pinned app', async () => {

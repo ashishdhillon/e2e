@@ -53,6 +53,7 @@ function info(h: Harness, projectRoot = PROJECT_ROOT): EngineDoctorOptions {
 let dir: string | undefined;
 beforeEach(() => {
   vi.stubEnv('AGENT_DEVICE_SESSION', '');
+  vi.stubEnv('E2E_DEVICE', '');
 });
 afterEach(() => {
   if (dir !== undefined) rmSync(dir, { recursive: true, force: true });

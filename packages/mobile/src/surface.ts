@@ -1189,12 +1189,12 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     const recording = this.recording;
     let stopFailure: { readonly cause: unknown } | undefined;
     if (attached && this.client !== undefined) {
-      const drainSignal = halfBudget();
-      await this.settleInflight(drainSignal).catch(() => undefined);
+      await this.settleInflight(halfBudget()).catch(() => undefined);
       if (recording?.kind === 'screen' && this.recording === recording) {
+        const session = this.driving?.session ?? this.device?.session ?? '';
         if (recording.confirmed === true) {
-          await this.stopScreenRecording(recording, drainSignal).catch((cause: unknown) => {
-            const session = this.driving?.session ?? this.device?.session ?? '';
+          // Use the outer cleanup signal rather than the drain's half-budget so a slow drain does not skip stopping.
+          await this.stopScreenRecording(recording, signal).catch((cause: unknown) => {
             stopFailure = {
               cause: new EngineError(
                 'ENGINE_FAILURE',
@@ -1209,9 +1209,15 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
           const lateClient = this.client;
           const lateStop = recording.starting.then(() => {
             if (recording.confirmed !== true) return;
-            return lateClient.recording.record({ action: 'stop' }).then(() => {
-              if (this.recording === recording) this.recording = undefined;
-            }, () => undefined);
+            return lateClient.recording.record({ action: 'stop' }).then(
+              () => {
+                if (this.recording === recording) this.recording = undefined;
+              },
+              (cause: unknown) => {
+                const detail = cause instanceof Error ? cause.message : String(cause);
+                process.stderr.write(`warning: late video recording stop failed on attached session "${session}": ${detail}; stop it with \`npx agent-device record stop --session ${session}\`\n`);
+              },
+            );
           });
           this.track(lateStop);
         }

@@ -26,10 +26,17 @@ const SESSION_VARIABLE = 'AGENT_DEVICE_SESSION';
 /** Where the claims on attached sessions live: one set per process, whichever copy of this package reads it. */
 const ATTACHED_CLAIMS = Symbol.for('e2e.mobile.attachedSessions');
 
+/** An active claim on one attached session: owner (`runId\0targetName`), total holds (provision + worker), and whether a worker is driving or draining it. */
+interface ClaimEntry {
+  readonly owner: string;
+  refs: number;
+  busy: boolean;
+}
+
 /** The attached sessions targets and workers in this process drive, by daemon scope and address. */
-function attachedClaims(): Set<string> {
-  const store = globalThis as { [ATTACHED_CLAIMS]?: Set<string> };
-  return (store[ATTACHED_CLAIMS] ??= new Set());
+function attachedClaims(): Map<string, ClaimEntry> {
+  const store = globalThis as { [ATTACHED_CLAIMS]?: Map<string, ClaimEntry> };
+  return (store[ATTACHED_CLAIMS] ??= new Map());
 }
 
 /** A value from the environment or options, trimmed; `undefined` when unset or blank. */
@@ -146,7 +153,9 @@ export async function attachTarget(runtime: MobileRuntime, signal: AbortSignal, 
     throw cause;
   }
   const { platform } = runtime.options;
-  const matched = matchSession(requested, open);
+  // Under the `session` option, sessions on the other platform are not ours: ignore them before checking ambiguity.
+  const eligible = explicit === undefined ? open.filter((entry) => entry.platform === platform) : open;
+  const matched = matchSession(requested, eligible);
   if (matched === undefined) {
     if (explicit === undefined) return undefined;
     const candidates = open.filter((entry) => entry.platform === platform && !isOwnedShape(entry.address));
@@ -157,8 +166,6 @@ export async function attachTarget(runtime: MobileRuntime, signal: AbortSignal, 
       { retryable: false },
     );
   }
-  // Under the `session` option, a same-named session on the other platform is not ours: keep using `session` as a prefix.
-  if (explicit === undefined && matched.platform !== platform) return undefined;
   if ([matched.address, matched.name].some(isOwnedShape)) {
     throw new ConfigurationError('INVALID_CONFIG', `cannot attach to "${matched.address}" because it is a session an e2e run opened for itself; name a session you opened`);
   }
@@ -187,31 +194,44 @@ export async function attachTarget(runtime: MobileRuntime, signal: AbortSignal, 
 }
 
 /** Whether an attached session at `address` is already claimed in this process. */
-export function isClaimed(address: string): boolean {
-  return attachedClaims().has(`${daemonScope()}\0${address}`);
-}
-
 /**
  * Claims an attached session for one target or worker in this process;
- * `UNSUPPORTED_CAPABILITY` when another already drives it. The claim lives
- * on `globalThis`, so every copy of this package loaded in the process
- * shares it. The returned release only drops the claim: the session stays
- * open.
+ * `UNSUPPORTED_CAPABILITY` when another owner or an active/draining worker
+ * already drives it. A worker starting on `provision`'s resource shares the
+ * same owner and holds its own reference until all in-flight commands settle,
+ * so neither `provision`'s dispose nor a replacement worker can collide with
+ * pending device work. The returned release only drops this caller's hold.
  */
-export function claimAttached(address: string, label = address): () => void {
+export function claimAttached(
+  address: string,
+  owner: string,
+  kind: 'provision' | 'worker',
+  label = address,
+): () => void {
   const claims = attachedClaims();
   const key = `${daemonScope()}\0${address}`;
-  if (claims.has(key)) {
+  const existing = claims.get(key);
+  let entry: ClaimEntry;
+  if (existing === undefined) {
+    entry = { owner, refs: 1, busy: kind === 'worker' };
+    claims.set(key, entry);
+  } else if (kind === 'worker' && existing.owner === owner && !existing.busy) {
+    existing.refs += 1;
+    existing.busy = true;
+    entry = existing;
+  } else {
     throw new ConfigurationError(
       'UNSUPPORTED_CAPABILITY',
       `agent-device session "${label}" is already driven by another active mobile target or session in this process`,
     );
   }
-  claims.add(key);
   let held = true;
   return () => {
-    if (held) claims.delete(key);
+    if (!held) return;
     held = false;
+    if (kind === 'worker') entry.busy = false;
+    entry.refs -= 1;
+    if (entry.refs <= 0 && claims.get(key) === entry) claims.delete(key);
   };
 }
 
@@ -233,7 +253,7 @@ export function attachedResource(found: AttachedSession, info: { readonly runId:
  */
 export function prepareAttached(runtime: MobileRuntime, found: AttachedSession, info: PoolPrepareInfo): EngineProvisionResult<MobileResource> {
   info.log(`running inside agent-device session "${found.requested}" on ${found.deviceName}: one worker${info.slots > 1 ? ` (${info.slots} asked)` : ''}, and the session stays open when the run ends`);
-  const release = claimAttached(found.address, found.requested);
+  const release = claimAttached(found.address, `${info.runId}\0${info.targetName}`, 'provision', found.requested);
   return {
     resources: [attachedResource(found, info)],
     reservedResources: [...runtime.pool.reservations([found.deviceId])],
