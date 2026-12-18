@@ -83,10 +83,9 @@ const SCREEN_ROLES: ReadonlySet<string> = new Set(['heading', 'navigation', 'but
  * Derives one step's delta between its starting observation and its passing
  * one. Announcements come first. After navigation, progress messages rank
  * ahead of controls and headings, followed by leaves and containers.
- * A container's accessible name is
- * usually the concatenation of its children's, so it repeats what the
- * leaves already say, and on a list-heavy screen those repeats would crowd
- * the one status line that names the effect out of the cap. `routeMoved`
+ * A container's accessible name usually repeats its children's names.
+ * On a list-heavy screen those repeats could crowd the one status line
+ * that names the effect out of the cap. `routeMoved`
  * says the step ended on another route than it began on, whose counts are
  * that screen's data rather than the step's result (`COUNT_TEXT`).
  *
@@ -117,10 +116,20 @@ export function describeDelta(
   const gone = deltaSide(start, end, ({ key, descriptor }) => endKeys.has(key) || anchorIn(descriptor, candidates(descriptor)), routeMoved);
   const pick = (side: DeltaSide, other: DeltaSide) =>
     side.stable.length > 0 ? side.stable : other.stable.length > 0 ? side.withCounts : side.all;
-  const capped = (nodes: readonly AnchorNode[]) => nodes.slice(0, MAX_TRACE_ANCHORS).map((anchor) => anchor.descriptor);
   const fresh = pick(appeared, gone);
   const kept = previousEndAnchors === undefined ? fresh : recurringAnchors(fresh, previousEndAnchors, routeMoved);
-  return { appeared: capped(kept), gone: capped(pick(gone, appeared)) };
+  return { appeared: capped(kept, routeMoved), gone: capped(pick(gone, appeared), false) };
+}
+
+/** Leave room for plain result text even when the destination has a full toolbar. */
+function capped(nodes: readonly AnchorNode[], destination: boolean): TraceTargetDescriptor[] {
+  const selected = nodes.slice(0, MAX_TRACE_ANCHORS).map(({ descriptor }) => descriptor);
+  const last = selected.at(-1);
+  if (destination && nodes.length > MAX_TRACE_ANCHORS && last !== undefined && isStructural(last) && !isOutcome(last, true)) {
+    const message = nodes.find(({ leaf, descriptor }) => leaf && !isStructural(descriptor) && !isOutcome(descriptor, true));
+    if (message) selected[selected.length - 1] = message.descriptor;
+  }
+  return selected;
 }
 
 /**
@@ -132,6 +141,8 @@ export function describeDelta(
 function recurringAnchors(fresh: readonly AnchorNode[], previous: readonly TraceTargetDescriptor[], routeMoved: boolean): readonly AnchorNode[] {
   const keys = new Set(previous.map(anchorKey));
   if (!routeMoved && !fresh.some(({ key, descriptor }) => keys.has(key) && ANNOUNCEMENT_ROLES.has(descriptor.role ?? ''))) return fresh;
+  // A reworded result may have no progress marker. Keep the fresh evidence in that case.
+  if (previous.some(isProgress) && !fresh.some(({ descriptor }) => isProgress(descriptor))) return fresh;
   return fresh.filter(({ key, descriptor }) => keys.has(key) || isOutcome(descriptor, routeMoved));
 }
 
@@ -189,6 +200,11 @@ interface AnchorNode {
   readonly leaf: boolean;
 }
 
+/** Whether this anchor identifies a destination by its controls or layout. */
+function isStructural(anchor: TraceTargetDescriptor): boolean {
+  return anchor.testId !== undefined || SCREEN_ROLES.has(anchor.role ?? '');
+}
+
 /** The side of the delta `nodes` holds and `other` does not (`inOther`), ordered and not yet capped. */
 function deltaSide(
   nodes: readonly AnchorNode[],
@@ -214,7 +230,7 @@ function deltaSide(
     const role = anchor.descriptor.role ?? '';
     if (ANNOUNCEMENT_ROLES.has(role)) announcements.push(anchor);
     else if (routeMoved && isProgress(anchor.descriptor)) progress.push(anchor);
-    else if (routeMoved && (anchor.descriptor.testId !== undefined || SCREEN_ROLES.has(role))) structural.push(anchor);
+    else if (routeMoved && isStructural(anchor.descriptor)) structural.push(anchor);
     else (anchor.leaf ? leaves : containers).push(anchor);
   }
   const all = [...announcements, ...progress, ...structural, ...leaves, ...containers];
@@ -249,7 +265,7 @@ const VOLATILE_TEXT: readonly RegExp[] = [
 
 /** Dynamic display data. Keep amounts and record numbers exact in alerts. */
 const DISPLAY_DATA = /\p{Sc}\s*\d|\d\s*(?:\p{Sc}|%)|#\d+\b|\b[A-Za-z]+-\d{2,}\b/u;
-const PROGRESS_TEXT = /\b(?:completed?|finished|done|succeeded|failed)\b|\d\s*%\s*(?:progress|processed|imported|uploaded|downloaded|synced|migrated)\b/i;
+const PROGRESS_TEXT = /\b(?:completed?|finished|done|ready|succeeded|failed)\b|\d\s*%\s*(?:progress|processed|imported|uploaded|downloaded|synced|migrated)\b/i;
 const DISCOUNT_TEXT = /\b(?:off|discount|save|savings)\b/i;
 
 /** A destination can show its controls while an operation is still running. */

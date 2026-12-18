@@ -144,14 +144,22 @@ describe('dynamic screens', () => {
     }
   });
 
-  it('keeps the completion result ahead of destination controls before and after confirmation', () => {
+  it.each(['100% complete', 'All records are ready', 'Your files are in the library'])('keeps "%s" alongside a full screen of controls', (text) => {
     const controls = Array.from({ length: MAX_TRACE_ANCHORS }, (_, i) => ({ role: 'button', name: `Action ${i}` }));
-    const result = { text: '100% complete' };
+    const result = { text };
     const end = screen(result, ...controls);
     for (const previous of [undefined, [...controls.slice(1), { text: 'Import finished' }]]) {
       const { appeared } = describeDelta(screen(), end, true, previous);
       expect(deltaMismatch({ endAnchors: appeared }, screen({ text: '20% complete' }, ...controls), screen())?.missing).toEqual([result]);
     }
+  });
+
+  it('keeps a replacement message when only the import heading recurs', () => {
+    const heading = { role: 'heading', name: 'Import' };
+    const result = { text: 'All records are ready' };
+    const previous = [heading, { text: 'All records are available' }];
+    const { appeared } = describeDelta(screen(), screen(heading, result), true, previous);
+    expect(deltaMismatch({ endAnchors: appeared }, screen(heading), screen())?.missing).toEqual([result]);
   });
 
   it('checks both sides of a changed control even with prices in its name and value', () => {
