@@ -2199,7 +2199,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       const focuses = action.kind === 'press' && typesIntoNode(target) && target.node.states?.focused !== true;
       if (action.kind === 'tap' || action.kind === 'doubleTap' || action.kind === 'multiTap' || action.kind === 'longPress' || action.kind === 'focus' || toggle || focuses) {
         if (target.keyboardSettling) {
-          await this.tapSnapshot(operation, input);
+          await this.tapSnapshot(operation, input, 'settle');
           // Only Core knows which row the user selected among identical controls.
           throw new EngineError('NODE_STALE', `keyboard settled after locating node ${target.id}; re-resolve`, { retryable: true });
         }
@@ -2469,11 +2469,14 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     return input.send(() => sendSoftKey(client, sent));
   }
 
-  /** Never dispatch a press on a rejected keyboard tree while its keys are still moving off screen. */
-  private async tapSnapshot(operation: EngineCall, input: InputBudget): Promise<RawSnapshot> {
-    const { raw, shown } = await this.keyboardReading(operation.signal, input);
-    if (typeof shown !== 'boolean' && shown.settling) {
-      throw notActionable('The soft keyboard is still moving. Wait for it to settle or call screen.keyboard.dismiss() before tapping.');
+  /** Only a node can be resolved again after waiting for the keyboard to settle. */
+  private async tapSnapshot(operation: EngineCall, input: InputBudget, mode: 'once' | 'settle'): Promise<RawSnapshot> {
+    // A positioned tap may have read its box mid-slide even if the next capture is stable.
+    const latest = this.unchangedCapture;
+    const movingAtRead = mode === 'once' && latest?.projected.keyboardSettling && Date.now() - latest.at <= CAPTURE_REUSE_MS;
+    const { raw, shown } = await this.keyboardReading(operation.signal, input, mode);
+    if (movingAtRead || (typeof shown !== 'boolean' && shown.settling)) {
+      throw notActionable('The soft keyboard was moving. Wait for it to settle or call screen.keyboard.dismiss() before tapping.');
     }
     return raw;
   }
@@ -2489,7 +2492,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     const before = this.latestScreen;
     const label = `${action.kind} at point`;
     if (this.options.platform === 'ios' && (action.kind === 'tap' || action.kind === 'doubleTap' || action.kind === 'longPress')) {
-      const raw = await this.tapSnapshot(operation, input);
+      const raw = await this.tapSnapshot(operation, input, 'once');
       const band = keyboardBand(raw.nodes ?? [], raw.keyboard, raw.viewport);
       if (band !== undefined && contains(band, point)) throw notActionable(KEYBOARD_COVER);
       if (band === undefined && keyboardShowing(raw)) {
@@ -2548,10 +2551,10 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
 
   /**
    * A capture and what {@link keyboardShownIn} reads in it, captured again
-   * while the keyboard reads as moving, as long as the budget allows. The
+   * in settle mode while the keyboard reads as moving and the budget allows. The
    * last reading is answered, settled or not.
    */
-  private async keyboardReading(signal: AbortSignal, input: InputBudget): Promise<{ readonly raw: RawSnapshot; readonly shown: boolean | KeyboardUnknown }> {
+  private async keyboardReading(signal: AbortSignal, input: InputBudget, mode: 'once' | 'settle' = 'settle'): Promise<{ readonly raw: RawSnapshot; readonly shown: boolean | KeyboardUnknown }> {
     let reading: { readonly raw: RawSnapshot; readonly shown: boolean | KeyboardUnknown } | undefined;
     let captureMs = 0;
     for (const backoffMs of KEYBOARD_SETTLE_BACKOFF_MS) {
@@ -2566,7 +2569,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       this.unchangedCapture = undefined;
       captureMs = Date.now() - startedAt;
       reading = { raw, shown: keyboardShownIn(raw, isTruncated(raw)) };
-      if (typeof reading.shown === 'boolean' || reading.shown.settling !== true) return reading;
+      if (mode === 'once' || typeof reading.shown === 'boolean' || reading.shown.settling !== true) return reading;
     }
     return reading!;
   }

@@ -102,6 +102,25 @@ describe('keyboard tap safety', () => {
     expect(h.fake.methods()).not.toContain('interactions.press');
   });
 
+  it.each(['locate', 'dispatch'])('refuses a fixed point when the keyboard moves at %s', async phase => {
+    const h = harness();
+    await openHandle(h);
+    if (phase === 'locate') h.fake.respond('capture.snapshot', () => moving);
+    const [about] = await h.handle.locate!(testIdQuery('ABOUT'), testCall());
+    const nodes = SETTINGS_NODES.map(node => node.label === 'About'
+      ? { ...node, rect: { x: 0, y: 300, width: 390, height: 44 } } : node);
+    let reads = 0;
+    h.fake.respond('capture.snapshot', () => phase === 'dispatch' && ++reads === 1 ? moving : {
+      ...SETTINGS_SNAPSHOT, nodes, keyboard: { kind: 'absent' },
+    });
+    const at = { x: 10, y: about!.rect!.y + 5 };
+    await expect(h.handle.performAt!(at, { kind: 'tap' }, testCall())).rejects.toMatchObject(blocked);
+    expect(h.fake.methods()).not.toContain('interactions.press');
+    const moved = await observed(h, 'About');
+    await h.handle.performAt!({ x: 10, y: moved.rect!.y + 5 }, { kind: 'tap' }, testCall());
+    expect(h.fake.lastArgs('interactions.press')).toEqual({ x: 10, y: 305 });
+  });
+
   it('leaves resolution to Core when only a lookalike remains after the keyboard settles', async () => {
     const h = harness();
     await openHandle(h);

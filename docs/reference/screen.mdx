@@ -627,7 +627,7 @@ await screen.tapAt({ x: '50%', y: '50%' });
 | --- | --- |
 | `INVALID_ARGUMENT` | A negative or non-finite coordinate, or a string that is not a percentage from `'0%'` through `'100%'`. |
 | `UNSUPPORTED_CAPABILITY` | The engine does not list `tap` in its pointer actions. |
-| `ACTION_FAILED` | The iOS keyboard covers the point. |
+| `ACTION_FAILED` | The iOS keyboard covers the point, is moving, or has unknown bounds. |
 
 <Note>
 Only `screen` has `tapAt` and `doubleTapAt`. A locator and a frame don't:
@@ -656,7 +656,7 @@ await screen.doubleTapAt({ x: 120, y: 240 }, { timeout: 1_000 });
 | --- | --- |
 | `INVALID_ARGUMENT` | A negative or non-finite coordinate, a string that is not a percentage from `'0%'` through `'100%'`, or an unknown option. |
 | `UNSUPPORTED_CAPABILITY` | The engine does not list `doubleTap` in its pointer actions. |
-| `ACTION_FAILED` | The iOS keyboard covers the point. |
+| `ACTION_FAILED` | The iOS keyboard covers the point, is moving, or has unknown bounds. |
 
 <Note>
 `doubleTapAt` is not scoped: on a locator it still double-taps a viewport point.
@@ -1098,7 +1098,7 @@ await screen.getByText('Shipping address').tap({ count: 3 });
 | `UNSUPPORTED_CAPABILITY` | `modifiers` on an engine whose `actions` do not declare `modifiers`, the mobile engine among them; thrown before it acts. |
 | `UNSUPPORTED_CAPABILITY` | A `count` of 3 or more on an engine without the `multiTap` action, or above the engine's limit (200 on the mobile engine); thrown before it acts. |
 | `UNSUPPORTED_CAPABILITY` | `position` on an engine without the `tap` pointer action. |
-| `ACTION_FAILED` | The iOS keyboard covers the tap point, or the browser engine cannot bring the node into view for `position`. |
+| `ACTION_FAILED` | The iOS keyboard covers the tap point. With `position`, the keyboard is moving or has unknown bounds, or the browser engine cannot bring the node into view. |
 | `LOCATOR_NOT_FOUND` | `position` on a node that resolves but never shows a visible box within the timeout. |
 
 #### `doubleTap`
