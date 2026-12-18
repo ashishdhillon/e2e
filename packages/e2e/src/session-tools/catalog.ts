@@ -98,6 +98,7 @@ export interface CatalogOptions {
 /** Builds the session's catalog from the step context and the target. */
 export function createSessionCatalog(options: CatalogOptions): SessionCatalog {
   const { screen, locator, attemptDir } = options;
+  const gateway = options.gateway ?? 'mcp';
   const lines = new SessionTestLines({
     query: locateQuery,
     resolve: (expression) => locator.readAllNow(expression),
@@ -112,6 +113,7 @@ export function createSessionCatalog(options: CatalogOptions): SessionCatalog {
     testRan: options.testRan,
     attached: options.attached,
     hasAgent: options.hasAgent,
+    gateway,
   });
   const context = lines.watch(options.context);
   // The grammar's own observe reports a diff for the model loop; the
@@ -121,7 +123,6 @@ export function createSessionCatalog(options: CatalogOptions): SessionCatalog {
     onActionFailed: options.onActionFailed,
     ...(attemptDir === undefined ? {} : { saveScreenshot: (file: string) => saveScreenshot(options, attemptDir, file) }),
   });
-  const gateway = options.gateway ?? 'mcp';
   const recording = options.recorder === undefined ? {} : recordingTools(options.recorder);
   const builtIn: ToolSet = {
     observe: fullObserveTool(context, screen),

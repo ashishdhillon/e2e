@@ -28,6 +28,7 @@ import { describeTarget } from '@e2e-dev/core/lib/agent/actions';
 import type { ExecutorNode, ExecutorObservation, ExecutorObserveOptions, PointHit, ActionContext } from '@e2e-dev/core/lib/agent/executor';
 import { isFailedResult } from '@e2e-dev/core/lib/agent/loop-guards';
 import { typedThroughKeyboard } from '@e2e-dev/core/lib/agent/primitives';
+import type { SessionGateway } from './surface.ts';
 import { SAMPLE_PREFIX } from '@e2e-dev/core/lib/agent/sample-files';
 import type { ScreenOutput } from '@e2e-dev/core/lib/agent/screen-update';
 import type { LocatorExpression, SemanticNode, ViewportPoint } from '@e2e-dev/core/lib/engine/surface';
@@ -108,6 +109,8 @@ export interface TestLineOptions {
   readonly attached?: boolean | undefined;
   /** Whether the session's agent has a model or custom executor, so tests can call `agent.act`. */
   readonly hasAgent?: boolean | undefined;
+  /** Which gateway serves the session, for where the guide pointer directs the reader. */
+  readonly gateway?: SessionGateway | undefined;
 }
 
 /** The names a test fills values from, as the config declares them. */
@@ -247,11 +250,12 @@ export class SessionTestLines {
         : this.options.attached === true
           ? "Use these lines at the pause point of the held test. Keep the test's outcome checks together at the end."
           : 'Split the draft into tests, one behavior each. Arrange the starting state, act, then check the outcome at the end. A check of a screen the flow later leaves belongs to its own test. Name a locator a test repeats.';
+    const guide = this.options.gateway === 'cli' ? '.agents/skills/e2e/SKILL.md' : 'e2e://guide';
     return {
       description:
         "The test lines this session's actions printed so far, in order, as a draft test body. They are the screen.* and app.* calls that repeat each action, with a comment where an action has none, and the lines run_code passed. " +
         guidance +
-        ' See e2e://guide.',
+        ` See ${guide}.`,
       inputSchema: z.object({}).strict(),
       execute: async () => this.draft(),
     };
@@ -268,7 +272,8 @@ export class SessionTestLines {
       ? ' For screen.frameLocator(), import test from your web engine package.'
       : '';
     const count = `in order (${String(this.entries.filter((entry) => 'line' in entry).length)} lines)`;
-    const { testRan, attached, hasAgent } = this.options;
+    const { testRan, attached, hasAgent, gateway } = this.options;
+    const guide = gateway === 'cli' ? '.agents/skills/e2e/SKILL.md' : 'e2e://guide';
     const agentGuidance =
       hasAgent === true
         ? ' Prefer agent.act for user flows, with agent among the test fixtures (keep screen lines for low-level mechanics under test or a sign-in setup). Give the agent the steps for one test goal, and split into calls when a later step needs a known screen state, risks maxSteps or maxModelCalls budgets, or needs a middle step boundary. Wait for the intermediate screen state before continuing.'
@@ -278,16 +283,16 @@ export class SessionTestLines {
       testRan !== undefined
         ? [
             `Test lines from this session's actions after test ${testRan} stopped, ${count}:`,
-            "Put them in that test where it stopped, in place of the line that failed or after its last step. Keep the test's checks together at its end, with one that checks its outcome. See e2e://guide.",
+            `Put them in that test where it stopped, in place of the line that failed or after its last step. Keep the test's checks together at its end, with one that checks its outcome. See ${guide}.`,
           ]
         : attached === true
           ? [
               `Test lines from this session's actions while the test was held, ${count}:`,
-              "Put them in the held test at the pause point. Keep the test's checks together at its end, with one that checks its outcome. See e2e://guide.",
+              `Put them in the held test at the pause point. Keep the test's checks together at its end, with one that checks its outcome. See ${guide}.`,
             ]
           : [
               `Draft test body from this session's actions, ${count}:`,
-              `Split these lines into tests, one behavior each: its arrange lines, the act under test, then its checks together at the end. Each test body is async ({ ${fixturesIn(body).join(', ')} }) => { ... }. Every test needs a check of its outcome; add one where none is here. A check of a screen the flow later leaves belongs to its own test. Name a locator a test uses twice.${agentGuidance} See e2e://guide.`,
+              `Split these lines into tests, one behavior each: its arrange lines, the act under test, then its checks together at the end. Each test body is async ({ ${fixturesIn(body).join(', ')} }) => { ... }. Every test needs a check of its outcome; add one where none is here. A check of a screen the flow later leaves belongs to its own test. Name a locator a test uses twice.${agentGuidance} See ${guide}.`,
             ];
     return [
       lead,
