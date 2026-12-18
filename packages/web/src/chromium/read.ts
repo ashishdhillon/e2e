@@ -525,8 +525,8 @@ const PAGE_READ = `function (options, selectors, base64, enterFrames, textPatter
   for (const id of read.ids) {
     const element = registry?.get(id)?.deref();
     if (!(element instanceof Element)) continue;
-    if (element.matches(FOLLOW_LABEL_STOPS) || (element instanceof HTMLElement && element.isContentEditable)) continue;
-    const label = element.closest('label');
+    if (Element.prototype.matches.call(element, FOLLOW_LABEL_STOPS) || (element instanceof HTMLElement && element.isContentEditable)) continue;
+    const label = Element.prototype.closest.call(element, 'label');
     if (label instanceof HTMLLabelElement && label.control instanceof HTMLInputElement && label.control.type.toLowerCase() === 'password') {
       secureLabels.push(id);
     }
