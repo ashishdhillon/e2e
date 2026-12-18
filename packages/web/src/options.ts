@@ -41,7 +41,7 @@ export interface WebConnectOptions {
    * same browser after a transport drop. Called once before the next
    * operation, within its budget. The original browser and page must survive.
    * Dispatched operations are never retried. The host owns browser cleanup.
-   * Context replacement, saved sessions, headers, the app's basicAuth, userAgent, locale, timezoneId, and deviceScaleFactor are unavailable in this mode.
+   * Context replacement, saved sessions, headers, the app's basicAuth, touchscreen (when `true`), userAgent, locale, timezoneId, and deviceScaleFactor are unavailable in this mode.
    */
   readonly reconnectEndpoint?: CdpEndpointResolver;
 }
@@ -132,6 +132,20 @@ export interface WebOptions {
    */
   readonly testIdAttribute?: string;
   /**
+   * Emulates a touchscreen in every attempt's context. Defaults to `false`.
+   *
+   * Taps (`tap()`, `doubleTap()`, `screen.tapAt()`, and
+   * `screen.doubleTapAt()`) dispatch touch input. `click()`, `dblclick()`,
+   * `hover()`, `secondaryTap()`, the other gestures, and `screen.mouse` stay
+   * mouse input.
+   *
+   * Chromium only: on Firefox or WebKit the config fails to load with
+   * `UNSUPPORTED_CAPABILITY`. `touchscreen: true` throws `INVALID_CONFIG` on a
+   * persistent context (`connect.reconnectEndpoint`, or a `scope: 'attempt'`
+   * provider).
+   */
+  readonly touchscreen?: boolean | undefined;
+  /**
    * The `User-Agent` every attempt's context sends and `navigator.userAgent`
    * reports, as Playwright's own `userAgent` context option sets it: for an
    * app that switches into a test mode on a marker in the agent string.
@@ -220,7 +234,7 @@ export function persistentContextLimit(settings: PersistentSettings): Configurat
 }
 
 /** The options applied when the engine creates a browser context, which a persistent context never is. */
-const CREATION_OPTION_KEYS = ['headers', 'userAgent', 'locale', 'timezoneId', 'deviceScaleFactor'] as const satisfies readonly (keyof WebOptions)[];
+const CREATION_OPTION_KEYS = ['headers', 'touchscreen', 'userAgent', 'locale', 'timezoneId', 'deviceScaleFactor'] as const satisfies readonly (keyof WebOptions)[];
 
 /** Validate the final context settings before provisioning a remote browser. */
 export function validateContextOptions(options: WebSettings, launch = false): void {
@@ -252,7 +266,7 @@ export function validateContextOptions(options: WebSettings, launch = false): vo
     throw invalid('deviceScaleFactor', 'needs a viewport size; viewport: null leaves the window at its own scale');
   }
   const mode = persistentMode(options);
-  const creationOptions = CREATION_OPTION_KEYS.filter((key) => options[key] !== undefined);
+  const creationOptions = CREATION_OPTION_KEYS.filter((key) => (key === 'touchscreen' ? options.touchscreen : options[key] !== undefined));
   if (mode !== undefined && creationOptions.length > 0) {
     const message = `${mode} uses a persistent context; ${creationOptions.join(', ')} ${creationOptions.length === 1 ? 'requires' : 'require'} a newly created context`;
     if (launch) throw new TestError('INVALID_ARGUMENT', `web launch overrides: ${message}`);

@@ -119,10 +119,19 @@ function resolveWebSettings(options: WebOptions): WebSettings {
       `web({ connect }) requires the chromium browser; CDP attach is chromium-only, got "${options.browser}"`,
     );
   }
+  if (options.touchscreen === true && typeof options.browser === 'string' && options.browser !== 'chromium') {
+    throw new ConfigurationError(
+      'UNSUPPORTED_CAPABILITY',
+      `web({ touchscreen: true }) needs Chromium, which sends touch input over the DevTools protocol: ${options.browser} has no way to send a long press, a drag, or a swipe by touch. Use browser: 'chromium'`,
+    );
+  }
   if (options.headers !== undefined) validateHeaders(options.headers);
   if (options.credentialOrigins !== undefined) validateCredentialOrigins(options.credentialOrigins);
   if (options.testIdAttribute !== undefined) validateTestIdAttribute(options.testIdAttribute);
   if (options.chromiumSandbox !== undefined) validateChromiumSandbox(options.chromiumSandbox);
+  if (options.touchscreen !== undefined && typeof options.touchscreen !== 'boolean') {
+    throw new ConfigurationError('INVALID_CONFIG', `web({ touchscreen }) must be a boolean, got ${kindOf(options.touchscreen)}`);
+  }
   if (options.userAgent !== undefined) validateUserAgent(options.userAgent, options.headers);
   validateMedia(options);
   if (options.initScripts !== undefined) validateInitScripts(options.initScripts);
@@ -146,6 +155,7 @@ const WEB_OPTION_KEYS: readonly string[] = Object.keys({
   headers: true,
   credentialOrigins: true,
   testIdAttribute: true,
+  touchscreen: true,
   userAgent: true,
   locale: true,
   timezoneId: true,

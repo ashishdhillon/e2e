@@ -1,5 +1,5 @@
 /**
- * The `headers`, `credentialOrigins`, `testIdAttribute`, `userAgent`, `locale`, `timezoneId`, `colorScheme`, `reducedMotion`, `initScripts`, and `screencast` options are checked at
+ * The `headers`, `credentialOrigins`, `testIdAttribute`, `touchscreen`, `userAgent`, `locale`, `timezoneId`, `colorScheme`, `reducedMotion`, `initScripts`, and `screencast` options are checked at
  * config load, so a header the browser could never send or an attribute no
  * element could carry fails the run before a browser launches. What the
  * browser does with valid ones is in tests/integration. `app.basicAuth` is
@@ -103,6 +103,35 @@ describe('web({ testIdAttribute })', () => {
         /testIdAttribute.*must be an attribute name/,
       );
     }
+  });
+});
+
+describe('web({ touchscreen })', () => {
+  it('rejects a value that is not a boolean as INVALID_CONFIG', () => {
+    // @ts-expect-error: a config written in JavaScript can pass a string, which the engine refuses at load.
+    expect(() => web({ touchscreen: 'yes' })).toThrow(
+      expect.objectContaining({ code: 'INVALID_CONFIG', message: 'web({ touchscreen }) must be a boolean, got a string' }),
+    );
+  });
+
+  it.each<'firefox' | 'webkit'>(['firefox', 'webkit'])('refuses touchscreen: true on %s, which cannot send a long press, a drag, or a swipe by touch', (browser) => {
+    expect(() => web({ browser, touchscreen: true })).toThrow(expect.objectContaining({ code: 'UNSUPPORTED_CAPABILITY', message: expect.stringContaining("Use browser: 'chromium'") }));
+  });
+
+  it('accepts touchscreen: true on chromium, and any browser without it', () => {
+    expect(() => web({ touchscreen: true })).not.toThrow();
+    expect(() => web({ browser: 'chromium', touchscreen: true })).not.toThrow();
+    expect(() => web({ browser: 'firefox', touchscreen: false })).not.toThrow();
+    expect(() => web({ browser: 'webkit' })).not.toThrow();
+  });
+
+  it('includes touchscreen in replayProfile only when enabled', () => {
+    expect(web().replayProfile?.(undefined)).toBeUndefined();
+    expect(web({ touchscreen: false }).replayProfile?.(undefined)).toBeUndefined();
+    expect(web({ touchscreen: true }).replayProfile?.(undefined)).toMatchObject({
+      browser: 'chromium',
+      touchscreen: true,
+    });
   });
 });
 

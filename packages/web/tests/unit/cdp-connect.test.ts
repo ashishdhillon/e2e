@@ -48,6 +48,8 @@ describe('web({ connect })', () => {
     expect(() => web({ connect, locale: 'de-DE' })).toThrow(/persistent context; locale requires/);
     expect(() => web({ connect, timezoneId: 'Europe/Berlin' })).toThrow(/persistent context; timezoneId requires/);
     expect(() => web({ connect, deviceScaleFactor: 2 })).toThrow(/persistent context; deviceScaleFactor requires/);
+    expect(() => web({ connect, touchscreen: true })).toThrow(/persistent context; touchscreen requires/);
+    expect(() => web({ connect, touchscreen: false })).not.toThrow();
   });
 
   it('rejects connect with a non-chromium browser as INVALID_CONFIG', () => {

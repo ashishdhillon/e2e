@@ -59,6 +59,7 @@ web({ viewport: { width: 390, height: 844 }, locale: 'de-DE' });
 | [`headers`](#headers) | `Record<string, string>` | - |
 | [`credentialOrigins`](#credentialorigins) | `string[]` | - |
 | [`testIdAttribute`](#testidattribute) | `string` | `'data-testid'` |
+| [`touchscreen`](#touchscreen) | `boolean` | `false` |
 | [`userAgent`](#useragent) | `string` | the browser's own |
 | [`locale`](#locale) | `string` | the browser's own |
 | [`timezoneId`](#timezoneid) | `string` | the machine's |
@@ -77,7 +78,7 @@ web({ viewport: { width: 390, height: 844 }, locale: 'de-DE' });
 | --- | --- |
 | `INVALID_CONFIG` | An option `web()` does not take (`url`, `basicAuth`, or any other app key included), or an unknown key inside `connect`. The message names the nearest known key for a likely typo (`viewprt` is `viewport`), or lists every key. |
 | `INVALID_CONFIG` | A browser provider, `connect`, `headers`, or `app.basicAuth` on a target whose [`app.url` is a file](/reference/config#a-file-as-the-app). |
-| `INVALID_CONFIG` | `headers`, `app.basicAuth`, `userAgent`, `locale`, `timezoneId`, or `deviceScaleFactor` on a [persistent context](#recovering-a-cdp-transport) (`connect.reconnectEndpoint`, or a provider with `scope: 'attempt'`). |
+| `INVALID_CONFIG` | `headers`, `app.basicAuth`, `touchscreen: true`, `userAgent`, `locale`, `timezoneId`, or `deviceScaleFactor` on a [persistent context](#recovering-a-cdp-transport) (`connect.reconnectEndpoint`, or a provider with `scope: 'attempt'`). |
 
 #### Per-context options
 
@@ -330,10 +331,10 @@ To reuse one sign-in across files, keep isolated contexts (no
 [sign in once in a setup test](/authentication#reuse-authenticated-sessions).
 
 <Note>
-A persistent context does not support `headers`, `basicAuth`, `userAgent`,
-`locale`, `timezoneId`, `deviceScaleFactor` (see [Options](#options)),
-`context.storage`, or session state capture and restore.
-`context.storage.clear()` fails with `UNSUPPORTED_CAPABILITY`. With
+A persistent context does not support `headers`, `basicAuth`,
+`touchscreen: true`, `userAgent`, `locale`, `timezoneId`, `deviceScaleFactor`
+(see [Options](#options)), `context.storage`, or session state capture and
+restore. `context.storage.clear()` fails with `UNSUPPORTED_CAPABILITY`. With
 `reconnectEndpoint`, [`launch({ name })`](/reference/context#launch) does
 too; a provider with `scope: 'attempt'` leases a fresh browser for each
 context instead. `app.open({ restart: true })` remains available.
@@ -435,6 +436,46 @@ The attribute that carries an element's test id: what the `testId` query
 ```ts
 web({ testIdAttribute: 'data-test' }); // default: 'data-testid'
 ```
+
+#### `touchscreen`
+
+Emulates a touchscreen in every attempt's context so pages see a touch device,
+with `navigator.maxTouchPoints > 0`, `'ontouchstart' in window`, and media
+queries matching `(pointer: coarse)` and `(hover: none)`. This turns on touch
+only; it doesn't emulate a phone's viewport, user agent, or scale factor.
+
+```ts
+web({ touchscreen: true }); // default: false
+```
+
+- Chromium only (including Chromium-based CDP providers). Setting
+  `touchscreen: true` with `browser: 'firefox'` or `'webkit'` fails when the
+  config loads with `UNSUPPORTED_CAPABILITY`.
+- `tap()`, `doubleTap()`, `tap({ count })`, `screen.tapAt()`,
+  `screen.doubleTapAt()`, and agent or MCP taps send touch input.
+- `click()`, `dblclick()`, `hover()`, `secondaryTap()`, and `screen.mouse`
+  stay mouse input, so one test can mix both. `longPress()`, `check()`,
+  `uncheck()`, `dragTo()`, `swipe()`, and `screen.swipe()` send the same mouse
+  and wheel input as without `touchscreen`.
+- Pages match `(pointer: coarse)` and `(hover: none)`. A menu shown only under
+  `@media (hover: hover)` stays hidden, even though `hover()` still moves the
+  mouse.
+- Touch events include any modifier keys held with `screen.keyboard.down()`.
+  Passing `modifiers` on a tap temporarily replaces any other held modifiers for
+  that tap and restores them afterward, matching `click({ modifiers })`.
+- Touch taps on an element wait for the element and any containing frame to
+  stop moving on screen, and fail if another element covers the target or its
+  frame. `tap({ position })` still waits for its
+  element to appear and scrolls it into view, but `tap({ position })`,
+  `screen.tapAt()`, and `screen.doubleTapAt()` don't wait for movement to stop
+  or check for covering elements.
+- Touch taps and `click({ position })` both wait for a navigation they start.
+
+| Throws | When |
+| --- | --- |
+| `INVALID_CONFIG` | `touchscreen` isn't a boolean, or `touchscreen: true` is set on a persistent context such as `connect.reconnectEndpoint` or a `scope: 'attempt'` provider. |
+| `UNSUPPORTED_CAPABILITY` | `touchscreen: true` with `browser: 'firefox'` or `'webkit'`, when the config loads. |
+| `ACTION_FAILED` | A touch tap cut short by the action's `timeout`. The active touch is cancelled before the action fails. |
 
 #### `userAgent`
 
@@ -2097,6 +2138,7 @@ export interface WebOptions {
   readonly headers?: Readonly<Record<string, string>>;
   readonly credentialOrigins?: readonly string[];
   readonly testIdAttribute?: string;
+  readonly touchscreen?: boolean | undefined;
   readonly userAgent?: string;
   readonly locale?: string;
   readonly timezoneId?: string;

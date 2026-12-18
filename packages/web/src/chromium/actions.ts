@@ -3,7 +3,9 @@
  * needs, then sending trusted input through the call's budget. A node
  * action finds the point to act at in the page's viewport and makes the
  * gesture a point action makes there; page-side checks and writes run in
- * the node's own document.
+ * the node's own document. Under `web({ touchscreen: true })` the taps are
+ * a finger's, while a tap the test asked to click (`pointer: 'mouse'`), a
+ * hover, a secondary tap, and the other gestures stay the mouse's.
  */
 
 import { statSync } from 'node:fs';
@@ -32,6 +34,7 @@ import {
   type PointerAction,
   type ScrollDirection,
   type ViewportPoint,
+  withTimeout,
 } from '@e2e-dev/core/engine';
 import { actionableTarget, confirmUnderPointer, op, requireEditableFocus, waitReady, whole, type ActionableTarget, type Box, type NodeTarget } from './actionability.ts';
 import type { MouseButton } from './cdp/input.ts';
@@ -60,6 +63,9 @@ const MAX_REMOTE_UPLOAD_BYTES = 50 * 1024 * 1024;
 
 type ActionOf<K extends LocatorAction['kind']> = Extract<LocatorAction, { readonly kind: K }>;
 
+/** Puts one finger down at a point, runs `held` while it is down, and lifts it. */
+type Touch = (at: ViewportPoint, held?: (going: () => void) => Promise<void>) => Promise<void>;
+
 /** One action on one node: the node, and the budget its input goes through. */
 interface Step extends NodeTarget {
   readonly registry: CdpRefRegistry;
@@ -68,6 +74,8 @@ interface Step extends NodeTarget {
   readonly budget: CallBudget;
   /** The browser runs on another machine: it reads no path of this one. */
   readonly remote: boolean;
+  /** Taps are a finger's: `web({ touchscreen: true })`. */
+  readonly touchscreen: boolean;
 }
 
 /** What a multi-command gesture checks before each new input: the call's signal, and its budget, which can end with the signal not aborted. */
@@ -98,14 +106,14 @@ async function verifyUnique(page: CdpPage, registry: CdpRefRegistry, home: RefHo
  * when the ref no longer binds; `ACTION_MAY_HAVE_COMMITTED` once input may
  * have reached the app. With `options.remote` the browser runs on another
  * machine, so `setInputFiles` carries the files' bytes instead of their
- * paths.
+ * paths. With `options.touchscreen` taps are a finger's.
  */
-export function performOnNode(page: CdpPage, registry: CdpRefRegistry, ref: NodeRef, action: LocatorAction, call: EngineCall, options?: { readonly remote?: boolean }): Promise<void> {
+export function performOnNode(page: CdpPage, registry: CdpRefRegistry, ref: NodeRef, action: LocatorAction, call: EngineCall, options?: { readonly remote?: boolean; readonly touchscreen?: boolean }): Promise<void> {
   const budget = new CallBudget(call, action.kind, (cause, _label, committed) => classifyCdpActionError(cause, action, committed));
   return budget.run(async () => {
     if (action.kind === 'swipe' && ref.id === ROOT_NODE_ID) return swipeViewport(page, budget, action);
     const home = registry.lookup(ref);
-    const step: Step = { page, frameId: home.frameId, registryId: home.registryId, call: budget.call, deadline: budget.waits, registry, home, budget, remote: options?.remote === true };
+    const step: Step = { page, frameId: home.frameId, registryId: home.registryId, call: budget.call, deadline: budget.waits, registry, home, budget, remote: options?.remote === true, touchscreen: options?.touchscreen === true };
     if (action.kind === 'scrollTo' && ref.id === ROOT_NODE_ID) return scrollTo(step, action, true);
     await verifyUnique(page, registry, home, budget.waits, budget.call.signal);
     return act(step, action);
@@ -200,17 +208,22 @@ function act(step: Step, action: LocatorAction): Promise<void> {
   }
 }
 
-/** One pointer action at a point in the page's viewport, with nothing resolved behind it: the page decides what the gesture lands on, as it does for a person. */
-export function performAtPoint(page: CdpPage, point: ViewportPoint, action: PointerAction, call: EngineCall): Promise<void> {
+/**
+ * One pointer action at a point in the page's viewport, with nothing
+ * resolved behind it: the page decides what the gesture lands on, as it does
+ * for a person. With `touchscreen` the taps are a finger's, unless a tap
+ * asks to click (`pointer: 'mouse'`).
+ */
+export function performAtPoint(page: CdpPage, point: ViewportPoint, action: PointerAction, call: EngineCall, touchscreen = false): Promise<void> {
   const label = `${action.kind} at point`;
   const budget = new CallBudget(call, label, classifyCdpInputError);
   return budget.run(async () => {
     const at = whole(point);
     switch (action.kind) {
       case 'tap':
-        return click(page, budget, at, {});
+        return touchscreen && action.pointer !== 'mouse' ? touchTap(page, budget, at, 1) : click(page, budget, at, {});
       case 'doubleTap':
-        return click(page, budget, at, { clickCount: 2 });
+        return touchscreen ? touchTap(page, budget, at, 2) : click(page, budget, at, { clickCount: 2 });
       case 'secondaryTap':
         return click(page, budget, at, { button: 'right' });
       case 'hover':
@@ -264,11 +277,10 @@ function chord(key: string, modifiers: readonly KeyModifier[]): string {
 // --- node actions ---
 
 async function tap(step: Step, action: ActionOf<'tap' | 'doubleTap' | 'secondaryTap' | 'multiTap'>): Promise<void> {
-  await clickNode(step, await actionableTarget(step, true), {
-    clickCount: action.kind === 'doubleTap' ? 2 : action.kind === 'multiTap' ? action.count : 1,
-    button: action.kind === 'secondaryTap' ? 'right' : 'left',
-    modifiers: action.modifiers ?? [],
-  });
+  const clickCount = action.kind === 'doubleTap' ? 2 : action.kind === 'multiTap' ? action.count : 1;
+  const modifiers = action.modifiers ?? [];
+  if (step.touchscreen && action.kind !== 'secondaryTap' && action.pointer !== 'mouse') return touchTapNode(step, clickCount, modifiers);
+  await clickNode(step, await actionableTarget(step, true), { clickCount, button: action.kind === 'secondaryTap' ? 'right' : 'left', modifiers });
 }
 
 async function focus(step: Step): Promise<void> {
@@ -881,4 +893,130 @@ async function wheel(page: CdpPage, budget: CallBudget, extent: number, action: 
   await budget.send(() => page.mouse.wheelAt(point.x, point.y, deltaX, deltaY));
   // Chromium acknowledges the wheel before the compositor updates the document.
   await page.evaluateMainWorld<void>(page.mainFrame, nextFrame).catch(() => undefined);
+}
+
+// --- touch taps, for `web({ touchscreen: true })` ---
+
+/**
+ * Waits for `frameId` (and the main frame when different) to paint a frame
+ * after a touch lift, bounded by `RELEASE_MARGIN_MS` before the call's end so
+ * a dialog or stalled renderer ends the wait without failing the step.
+ */
+async function waitTouchFrame(page: CdpPage, budget: CallBudget, frameId: string): Promise<void> {
+  const left = Math.max(1, budget.deadline.remaining() - RELEASE_MARGIN_MS);
+  const frames = frameId === page.mainFrame ? [page.mainFrame] : [frameId, page.mainFrame];
+  await withTimeout(
+    Promise.all(frames.map((id) => page.evaluateMainWorld<void>(id, nextFrame).catch(() => undefined))),
+    left,
+    () => new Error('no frame in time'),
+  ).catch(() => undefined);
+}
+
+/**
+ * Runs one touch gesture with `modifiers` held from before it finds where
+ * to touch until its finger lifts, so a page that moves its controls, or
+ * points a label at another control, as a modifier goes down is touched as
+ * it is then. The gesture puts its finger down with `touch`, which counts
+ * the finger as down once its touchStart is sent, since a send that failed
+ * may still have reached the page: any failure from then on, the call's
+ * cancellation, and `RELEASE_MARGIN_MS` before its deadline, or a quarter
+ * of the time left when the touch starts if that is less, cancel the touch,
+ * so the app never reads the failed gesture as a tap. Nothing the finger
+ * does after the cancel goes out. The finger
+ * lifts once, as the mouse's button does in `holding`, and the cancel goes
+ * out before the call fails: a touchStart whose reply comes after the call
+ * ended cannot cancel the touch of a later gesture. A tab that closes once
+ * a modifier went down closed because of the gesture. Then it waits for the
+ * touched frame's next frame until `RELEASE_MARGIN_MS` before the call's end.
+ */
+async function touchGesture(page: CdpPage, budget: CallBudget, modifiers: readonly KeyModifier[], run: (touch: Touch) => Promise<void>, frameId = page.mainFrame): Promise<void> {
+  const { signal } = budget.call;
+  const cut = (): EngineError => new EngineError('OPERATION_TIMEOUT', 'the touch was cancelled before it ended: the step timed out', { retryable: false });
+  const touch: Touch = async (at, held) => {
+    let down = false;
+    let stopped = false;
+    let lifting: Promise<void> | undefined;
+    const lift = (cancel: boolean): Promise<void> => {
+      if (lifting === undefined && down) {
+        // A lift the browser refused can leave the touch active, and the next gesture would start inside it.
+        lifting = cancel
+          ? page.touchscreen.cancel()
+          : page.touchscreen.end().catch(async (cause: unknown) => {
+              await page.touchscreen.cancel().catch(() => undefined);
+              throw cause;
+            });
+      }
+
+      return lifting ?? Promise.resolve();
+    };
+    const stop = (): void => {
+      stopped = true;
+      void lift(true).catch(() => undefined);
+    };
+    // Fails what the finger does next once the touch was cancelled.
+    const going = (): void => {
+      if (stopped) throw cut();
+    };
+    signal.addEventListener('abort', stop, { once: true });
+    // A call with little time left keeps a share of it for the touch, so a tap that takes a moment is not cancelled at once.
+    const left = budget.deadline.remaining();
+    const timer = setTimeout(stop, Math.max(0, left - Math.min(RELEASE_MARGIN_MS, left / 4)));
+    try {
+      await budget.send(() => {
+        down = true;
+        return page.touchscreen.start(at.x, at.y);
+      });
+      going();
+      await held?.(going);
+      budget.check();
+      going();
+      await lift(false);
+    } catch (cause) {
+      await lift(true).catch(() => undefined);
+      throw cause;
+    } finally {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', stop);
+    }
+  };
+  let pressed = false;
+  // Noted as each key goes out: a keydown handler can close the tab before the press answers.
+  const pressing = (): void => {
+    if (!page.isClosed()) pressed = true;
+  };
+  try {
+    await page.keyboard.withModifiers(modifiers, { ...gesture(budget), pressing }, () => run(touch), modifiers.length > 0);
+  } catch (cause) {
+    // A modifier that went down is input the page took: a tab its handler closed was closed by this gesture, though what
+    // failed next, such as the wait for the element, reports that nothing was sent.
+    if (pressed && page.isClosed() && !(cause instanceof EngineError && cause.code === 'ACTION_MAY_HAVE_COMMITTED')) {
+      throw new EngineError('ACTION_MAY_HAVE_COMMITTED', 'the tab closed once a modifier went down for the touch', { retryable: false, cause });
+    }
+    throw cause;
+  }
+
+  // FIXME: Chromium on Linux can answer the lift of a touch no listener can cancel before the page runs its touchend
+  // handlers, so a step that returned then would let the next read see the page as it was before the lift. The page
+  // handles the input it was sent before its next frame runs. The gesture is done either way, so a tab that closed, left
+  // its document, or drew no frame in time, such as one a dialog its handler opened holds, ends the wait and not the step.
+  // The wait ends before the call does, since the call fails at its end.
+  await waitTouchFrame(page, budget, frameId);
+}
+
+/** `count` taps of one finger at a point, and the navigation they start. */
+async function touchTap(page: CdpPage, budget: CallBudget, at: ViewportPoint, count: number): Promise<void> {
+  await touchGesture(page, budget, [], (touch) => page.afterAction(async () => {
+    for (let sent = 0; sent < count; sent += 1) await touch(at);
+  }, Math.max(1, budget.waits.remaining()), budget.call.signal));
+}
+
+/** `count` taps of one finger on the node, at the point its actionability check finds once `modifiers` are held, and the navigation they start. */
+async function touchTapNode(step: Step, count: number, modifiers: readonly KeyModifier[]): Promise<void> {
+  const { page, budget } = step;
+  await touchGesture(page, budget, modifiers, async (touch) => {
+    const { point } = await actionableTarget(step, true);
+    await page.afterAction(async () => {
+      for (let sent = 0; sent < count; sent += 1) await touch(point);
+    }, Math.max(1, budget.waits.remaining()), budget.call.signal);
+  }, step.frameId);
 }

@@ -14,6 +14,8 @@ interface Gesture {
   readonly signal?: AbortSignal;
   /** Throws once the call that sends the gesture ended, with its signal not aborted: run before each new press, move, or insertion, never before a release. */
   readonly check?: () => void;
+  /** Runs as each modifier `withModifiers` presses for itself goes out. */
+  readonly pressing?: () => void;
 }
 
 /** Refuses a gesture's next input once its caller stopped waiting for it. */
@@ -66,6 +68,10 @@ export class HeldInput {
 export class Keyboard {
   /** Keys currently held on this tab, in press order (`id -> name`). */
   private readonly heldKeys = new Map<string, string>();
+  /** Held keys the test pressed itself: an action that asks for one leaves it down, for the test to release. */
+  private readonly testKeys = new Set<string>();
+  /** How many actions hold each key they pressed for themselves (`id -> count`): it goes up once the last of them ends. */
+  private readonly actionHolds = new Map<string, number>();
 
   constructor(
     private readonly session: Session,
@@ -93,6 +99,8 @@ export class Keyboard {
   /** Drops the keys a closed or crashed tab held. */
   reset(): void {
     this.heldKeys.clear();
+    this.testKeys.clear();
+    this.actionHolds.clear();
     this.held.keyboards.delete(this);
   }
 
@@ -104,10 +112,17 @@ export class Keyboard {
 
   /** Presses a physical key, or a Unicode character with no physical key on a US keyboard. */
   async down(name: string): Promise<void> {
+    await this.keyDown(name, true);
+  }
+
+  /** Presses a key, the test's own when `byTest`. */
+  private async keyDown(name: string, byTest: boolean): Promise<void> {
     const key = this.describe(name);
     const id = key.code || key.key;
     const previous = this.heldKeys.get(id);
+    const wasTests = this.testKeys.has(id);
     this.heldKeys.set(id, name);
+    if (byTest) this.testKeys.add(id);
     this.held.keyboards.add(this);
     const modifiers = this.modifiers();
     const chord = [...(['Shift', 'Control', 'Alt', 'Meta'] as const).filter((mod) => modifiers.has(mod)), key.code].join('+');
@@ -123,6 +138,7 @@ export class Keyboard {
       if (this.heldKeys.get(id) === name) {
         if (previous === undefined) this.heldKeys.delete(id);
         else this.heldKeys.set(id, previous);
+        if (!wasTests) this.testKeys.delete(id);
       }
       if (this.heldKeys.size === 0) this.held.keyboards.delete(this);
       throw cause;
@@ -131,10 +147,27 @@ export class Keyboard {
 
   /** Releases a key before sending its event so a closed tab cannot leave it held. */
   async up(name: string): Promise<void> {
+    await this.keyUp(name, platformKey(name) === modifierOf(name));
+  }
+
+  /**
+   * Releases a key, and with `everySide` every key of the modifier it names
+   * that is held, or owned while a click with other modifiers has it up, so
+   * that click does not press it again. With `pausing`, the test and the
+   * actions that hold it still own it, to press it again once the pause ends.
+   */
+  private async keyUp(name: string, everySide: boolean, pausing = false): Promise<void> {
     const key = this.describe(name);
-    this.heldKeys.delete(key.code || key.key);
-    if (platformKey(name) === modifierOf(name)) {
-      for (const [id, heldName] of this.heldKeys) if (modifierOf(heldName) === key.key) this.heldKeys.delete(id);
+    const released = [key.code || key.key];
+    if (everySide) {
+      for (const [id, heldName] of this.heldKeys) if (modifierOf(heldName) === key.key) released.push(id);
+      for (const id of [...this.testKeys, ...this.actionHolds.keys()]) if (modifierOf(id) === key.key) released.push(id);
+    }
+    for (const id of released) {
+      this.heldKeys.delete(id);
+      if (pausing) continue;
+      this.testKeys.delete(id);
+      this.actionHolds.delete(id);
     }
     if (this.heldKeys.size === 0) this.held.keyboards.delete(this);
     await this.session.send('Input.dispatchKeyEvent', {
@@ -146,7 +179,13 @@ export class Keyboard {
   /**
    * Applies `modifiers` for `action` and unwinds changes afterward. With
    * `replace`, any currently-held modifiers not in `modifiers` are temporarily
-   * released for `action` and re-pressed on exit, matching Playwright `click({ modifiers })`.
+   * released for `action` and re-pressed on exit if the test or another
+   * action still holds them then, matching Playwright `click({ modifiers })`.
+   * A modifier the test holds stays down, and one another action pressed for
+   * itself is held too until the last action that holds it ends, an action
+   * that starts while the press is on its way included. A key it pressed that
+   * the test pressed again while `action` ran stays down: it is the test's to
+   * release.
    */
   async withModifiers(modifiers: readonly string[], gesture: Gesture, action: () => Promise<void>, replace = false): Promise<void> {
     // Validate the full modifier list before dispatching any input so an unknown modifier fails as INVALID_ARGUMENT.
@@ -156,34 +195,59 @@ export class Keyboard {
       if (modifier === undefined) throw new TestError('INVALID_ARGUMENT', `Unknown modifier ${JSON.stringify(name)}`);
       wanted.add(modifier);
     }
-    const paused: string[] = [];
-    const added: string[] = [];
+    const paused: { readonly name: string; readonly id: string }[] = [];
+    const holding: string[] = [];
     const failures: unknown[] = [];
     try {
       if (replace) {
-        for (const heldName of [...this.heldKeys.values()].toReversed()) {
+        for (const [id, heldName] of [...this.heldKeys].toReversed()) {
           const mod = modifierOf(heldName);
           if (mod !== undefined && !wanted.has(mod)) {
             proceed(gesture);
-            await this.up(heldName);
-            paused.push(heldName);
+            gesture.pressing?.();
+            await this.keyUp(heldName, false, true);
+            paused.push({ name: heldName, id });
           }
         }
       }
       for (const name of modifiers) {
         proceed(gesture);
         const modifier = modifierOf(name)!;
-        if (this.modifiers().has(modifier)) continue;
-        await this.down(name);
-        added.push(name);
+        const held = [...this.heldKeys].find(([, heldName]) => modifierOf(heldName) === modifier)?.[0];
+        if (held !== undefined) {
+          if (this.actionHolds.has(held) && !this.testKeys.has(held)) {
+            this.actionHolds.set(held, (this.actionHolds.get(held) ?? 0) + 1);
+            holding.push(held);
+          }
+          continue;
+        }
+        const key = this.describe(name);
+        const id = key.code || key.key;
+        gesture.pressing?.();
+        // The hold is taken before the press goes out, so an action that starts while it is on its way holds it too.
+        this.actionHolds.set(id, (this.actionHolds.get(id) ?? 0) + 1);
+        holding.push(id);
+        await this.keyDown(name, false);
       }
       proceed(gesture);
       await action();
     } catch (cause) {
       failures.push(cause);
     } finally {
-      for (const name of added.toReversed()) await this.up(name).catch((error: unknown) => failures.push(error));
-      for (const name of paused.toReversed()) await this.down(name).catch((error: unknown) => failures.push(error));
+      for (const id of holding.toReversed()) {
+        const holds = (this.actionHolds.get(id) ?? 0) - 1;
+        if (holds > 0) {
+          this.actionHolds.set(id, holds);
+          continue;
+        }
+        this.actionHolds.delete(id);
+        const name = this.heldKeys.get(id);
+        if (name !== undefined && !this.testKeys.has(id)) await this.keyUp(name, false).catch((error: unknown) => failures.push(error));
+      }
+      for (const { name, id } of paused.toReversed()) {
+        if (this.heldKeys.has(id) || (!this.testKeys.has(id) && !this.actionHolds.has(id))) continue;
+        await this.keyDown(name, false).catch((error: unknown) => failures.push(error));
+      }
     }
     if (failures.length > 0) throw failures[0];
   }
@@ -531,5 +595,42 @@ export class Mouse {
   /** Scrolls at the pointer's current position. */
   async wheel(deltaX: number, deltaY: number): Promise<void> {
     await this.session.send('Input.dispatchMouseEvent', { type: 'mouseWheel', deltaX, deltaY, ...this.state() });
+  }
+}
+
+/**
+ * The tab's touchscreen, one finger, in viewport CSS pixels. Each event
+ * carries the modifiers the keyboard holds when it goes out, as the mouse's
+ * do. A finger that is down is lifted with `end`, or `cancel` when the
+ * gesture fails, so the app never reads the failed gesture as a tap.
+ */
+export class Touchscreen {
+  constructor(
+    private readonly session: Session,
+    private readonly keyboard: Keyboard,
+  ) {}
+
+  /** Puts the finger down at a point. */
+  async start(x: number, y: number): Promise<void> {
+    await this.send('touchStart', [{ x, y }]);
+  }
+
+  /** Moves the finger that is down to a point. */
+  async move(x: number, y: number): Promise<void> {
+    await this.send('touchMove', [{ x, y }]);
+  }
+
+  /** Lifts the finger. */
+  async end(): Promise<void> {
+    await this.send('touchEnd', []);
+  }
+
+  /** Cancels the touch, as the system does when it takes a gesture over. */
+  async cancel(): Promise<void> {
+    await this.send('touchCancel', []);
+  }
+
+  private async send(type: 'touchStart' | 'touchMove' | 'touchEnd' | 'touchCancel', touchPoints: Protocol.Input.TouchPoint[]): Promise<void> {
+    await this.session.send('Input.dispatchTouchEvent', { type, touchPoints, modifiers: this.keyboard.mask() });
   }
 }

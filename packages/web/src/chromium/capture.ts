@@ -451,7 +451,13 @@ async function takeShot(page: CdpPage, region: Region, scale: 'css' | 'device', 
   }
   // The clip is read in the page's zoomed pixels, and `devicePixelRatio` counts the zoom too.
   const clip = { x: kept.x * zoom, y: kept.y * zoom, width: kept.width * zoom, height: kept.height * zoom, scale: scale === 'css' ? 1 / ratio : 1 };
-  const { data } = await session.send('Page.captureScreenshot', { format: 'png', optimizeForSpeed: true, clip, captureBeyondViewport: true });
+  let data: string;
+  try {
+    ({ data } = await session.send('Page.captureScreenshot', { format: 'png', optimizeForSpeed: true, clip, captureBeyondViewport: true }));
+  } finally {
+    // Chromium can clear touch emulation during a beyond-viewport screenshot; restore it as Playwright does.
+    await page.restoreTouchEmulation();
+  }
   return { image: Buffer.from(data, 'base64'), logicalWidth: kept.width, ratio, scroll: scrolled };
 }
 

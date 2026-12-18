@@ -49,8 +49,14 @@ export function defineWebEngine(
     replayProfile: (overrides) => {
       const { viewport, locale, timezoneId } = contextSettings(settings, overrides);
       const defaultSize = viewport?.width === DEFAULT_VIEWPORT.width && viewport.height === DEFAULT_VIEWPORT.height;
-      if (defaultSize && locale === undefined && timezoneId === undefined && settings.browserName === 'chromium') return undefined;
-      return { browser: settings.browserName, viewport, locale, timezoneId };
+      if (defaultSize && locale === undefined && timezoneId === undefined && settings.browserName === 'chromium' && !settings.touchscreen) return undefined;
+      return {
+        browser: settings.browserName,
+        viewport,
+        locale,
+        timezoneId,
+        ...(settings.touchscreen ? { touchscreen: true } : {}),
+      };
     },
     provision: (prepareOptions) => prepareWeb(settings, prepareOptions),
     doctor: (doctorOptions) => doctorWeb(settings, doctorOptions),

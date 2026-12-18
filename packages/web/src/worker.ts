@@ -59,6 +59,7 @@ export interface WebSettings {
   readonly headers: Readonly<Record<string, string>> | undefined;
   readonly credentialOrigins: readonly string[] | undefined;
   readonly testIdAttribute: string;
+  readonly touchscreen: boolean;
   readonly userAgent: string | undefined;
   readonly locale: string | undefined;
   readonly timezoneId: string | undefined;
@@ -84,6 +85,7 @@ export function webSettings(options: WebOptions, provider: BrowserProvider | und
     headers: options.headers === undefined ? undefined : lowercaseNames(options.headers),
     credentialOrigins: options.credentialOrigins,
     testIdAttribute: options.testIdAttribute ?? DEFAULT_TEST_ID_ATTRIBUTE,
+    touchscreen: options.touchscreen ?? false,
     userAgent: options.userAgent,
     locale: options.locale,
     timezoneId: options.timezoneId,

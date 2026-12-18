@@ -198,6 +198,11 @@ jobs:
       - name: Testbed, scroll_to
         if: ${{ matrix.part == 1 }}
         run: pnpm --filter @e2e-dev/testbed test:scroll
+      # The playground under `web({ touchscreen: true })`, which holds for every
+      # test of a target, so its own config and a step of its own.
+      - name: Testbed, touchscreen
+        if: ${{ matrix.part == 2 }}
+        run: pnpm --filter @e2e-dev/testbed test:touch
 
   test:
     needs: changes

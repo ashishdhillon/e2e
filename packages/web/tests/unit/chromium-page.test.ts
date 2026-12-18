@@ -318,9 +318,14 @@ describe('CdpPage on real Chromium', () => {
 
 describe('CdpPage regressions on real Chromium', () => {
   /** A tab of its own, on `pathname`, so the shared page's history stays as the tests above left it. */
-  async function tab(pathname: string): Promise<CdpPage> {
+  async function tab(pathname: string, options?: { readonly touchscreen?: boolean }): Promise<CdpPage> {
     const { targetId } = await browser.connection.root.send('Target.createTarget', { url: 'about:blank' });
-    const opened = await CdpPage.attach({ connection: browser.connection, targetId, viewport: { width: 800, height: 600 } });
+    const opened = await CdpPage.attach({
+      connection: browser.connection,
+      targetId,
+      viewport: { width: 800, height: 600 },
+      ...(options?.touchscreen === true ? { touchscreen: true } : {}),
+    });
     await opened.navigate(`${origin}${pathname}`, { timeoutMs: 10_000, waitUntil: 'load' });
     return opened;
   }
@@ -573,6 +578,43 @@ describe('CdpPage regressions on real Chromium', () => {
       await expect.poll(() => own.mouse.holds('left'), { timeout: 3_000 }).toBe(false);
       expect(releases).toBe(1);
       expect(await own.evaluateMainWorld<number>(own.mainFrame, 'globalThis.ups')).toBe(1);
+    } finally {
+      await own.close();
+    }
+  });
+
+  it('cancels a touch tap whose lift the browser refuses, and fails the tap', async () => {
+    const own = await tab('/plain');
+    try {
+      await own.session.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 });
+      await own.evaluateMainWorld<void>(own.mainFrame, `globalThis.touches = []; for (const type of ['touchstart', 'touchend', 'touchcancel']) addEventListener(type, () => touches.push(type), true)`);
+      const refused = new Error('Input.dispatchTouchEvent: the lift was refused');
+      const send = own.session.send.bind(own.session) as (method: string, params?: unknown) => Promise<unknown>;
+      own.session.send = ((method: string, params?: { type?: string }) => {
+        if (method === 'Input.dispatchTouchEvent' && params?.type === 'touchEnd') return Promise.reject(refused);
+        return send(method, params);
+      }) as typeof own.session.send;
+      await expect(performAtPoint(own, { x: 20, y: 20 }, { kind: 'tap' }, call(), true)).rejects.toMatchObject({ cause: refused });
+      await expect.poll(() => own.evaluateMainWorld<string[]>(own.mainFrame, 'globalThis.touches')).toEqual(['touchstart', 'touchcancel']);
+    } finally {
+      await own.close();
+    }
+  });
+
+  it('re-enables touch emulation after a beyond-viewport screenshot', async () => {
+    const own = await tab('/plain', { touchscreen: true });
+    try {
+      const methods: string[] = [];
+      const send = own.session.send.bind(own.session) as (method: string, params?: unknown) => Promise<unknown>;
+      own.session.send = ((method: string, params?: unknown) => {
+        methods.push(method);
+        return send(method, params);
+      }) as typeof own.session.send;
+      await captureScreenshot(own, { fullPage: true }, call());
+      const shotAt = methods.indexOf('Page.captureScreenshot');
+      expect(shotAt).toBeGreaterThanOrEqual(0);
+      expect(methods.slice(shotAt + 1)).toContain('Emulation.setTouchEmulationEnabled');
+      expect(await own.evaluateMainWorld<boolean>(own.mainFrame, 'navigator.maxTouchPoints > 0')).toBe(true);
     } finally {
       await own.close();
     }
