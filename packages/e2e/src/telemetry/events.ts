@@ -14,6 +14,7 @@
 
 import { GRAMMAR_ACTION_NAMES, GRAMMAR_TOOL_NAMES, HARNESS_TOOL_NAMES, MCP_SESSION_SURFACE, PROJECT_TOOL_EVENT_PREFIX } from '@e2e-dev/core/lib/agent/action-names';
 import { modelLabel } from '@e2e-dev/core/lib/config/agent';
+import { processSecrets } from '@e2e-dev/core/lib/run/secrecy';
 import type { ResolvedRunConfig } from '../config/resolve-run.ts';
 import type { McpClient } from '../mcp/server.ts';
 import type { McpSessionSummary } from '../session/usage.ts';
@@ -534,6 +535,11 @@ export function liveSessionEvent(summary: McpSessionSummary): TelemetryEvent {
   return { name: EVENT_LIVE_SESSION, properties: sessionProperties(summary) };
 }
 
+/** Drops a token that matches a registered secret before it enters telemetry. */
+function unsecret(value: string, fallback: string): string {
+  return processSecrets.redact(value) === value ? value : fallback;
+}
+
 /** The target's platform and engine, how a session ended, and its calls by the runner's tool names. */
 function sessionProperties(summary: McpSessionSummary): Record<string, JsonValue> {
   const calls = new Map<string, number>();
@@ -544,15 +550,18 @@ function sessionProperties(summary: McpSessionSummary): Record<string, JsonValue
   if (summary.projectToolCalls > 0) calls.set('tool', summary.projectToolCalls);
   const codes = new Map<string, number>();
   for (const [code, count] of summary.errorCodes) {
-    const key = errorCodeToken(code);
+    const key = unsecret(errorCodeToken(code), 'OTHER');
     codes.set(key, (codes.get(key) ?? 0) + count);
   }
+  const engine = summary.engine === undefined ? null : unsecret(engineLabel(summary.engine), 'other');
+  const platform = summary.platform === undefined ? null : unsecret(plainToken(summary.platform), 'other');
+  const openErrorCode = summary.openErrorCode === undefined ? null : unsecret(errorCodeToken(summary.openErrorCode), 'OTHER');
   return {
     outcome: summary.outcome,
     ended_by: summary.endedBy ?? null,
-    error_code: summary.openErrorCode === undefined ? null : errorCodeToken(summary.openErrorCode),
-    platform: summary.platform === undefined ? null : plainToken(summary.platform),
-    engine: summary.engine === undefined ? null : engineLabel(summary.engine),
+    error_code: openErrorCode,
+    platform,
+    engine,
     headed: summary.headed,
     attached: summary.attached,
     duration_ms: Math.max(0, Math.round(summary.durationMs)),

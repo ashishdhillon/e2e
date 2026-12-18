@@ -184,19 +184,26 @@ export class SessionRegistry<S extends NamedSession> {
   }
 
   /**
-   * Closes every session once the opens still running have settled, and
-   * keeps admitting new ones: a user closing all sessions, not a server going
-   * away. Returns what each close it ran reported, or rejects with the first
-   * close that failed once every close has settled.
+   * Closes every session admitted when called once its open settles, and keeps
+   * admitting new ones: a user closing all sessions, not a server going away.
+   * Joins already-closing sessions in the snapshot and rejects with the first
+   * failure once all closes settle.
    */
   async closeEvery(reason: string, teardown: (session: S) => Promise<string>): Promise<string[]> {
-    await Promise.allSettled([...this.entries.values()].map((entry) => entry.opened));
-    const closing = [...this.entries.values()].map((entry) => entry.phase).filter((phase) => phase.phase === 'closing');
-    const closes = await Promise.allSettled(this.live().map((session) => this.close(session.id, reason, teardown)));
-    await Promise.allSettled(closing.map((phase) => phase.closed));
-    const failed = closes.find((close) => close.status === 'rejected');
+    const snapshot = [...this.entries];
+    await Promise.allSettled(snapshot.map(([, entry]) => entry.opened));
+    const settled = await Promise.allSettled(
+      snapshot.flatMap(([id]) => {
+        const entry = this.entries.get(id);
+        if (entry === undefined) return [];
+        if (entry.phase.phase === 'closing') return [entry.phase.closed];
+        if (entry.phase.phase === 'live') return [this.close(id, reason, teardown)];
+        return [];
+      }),
+    );
+    const failed = settled.find((close) => close.status === 'rejected');
     if (failed !== undefined) throw failed.reason;
-    return closes.flatMap((close) => (close.status === 'fulfilled' ? [close.value] : []));
+    return settled.flatMap((close) => (close.status === 'fulfilled' ? [close.value] : []));
   }
 
   /** Every admitted session but `id`, with its entry. */

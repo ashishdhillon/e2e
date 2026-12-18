@@ -27,6 +27,7 @@ const DaemonHello = z.object({
   type: z.literal('hello'),
   protocol: z.number().int(),
   version: z.string().min(1),
+  telemetryDisabled: z.literal(true).optional(),
 });
 
 export const DaemonRequest = z.discriminatedUnion('type', [
@@ -115,6 +116,7 @@ const OpenedReply = z.object({
   engine: EngineInfoSchema.optional(),
   headed: z.boolean(),
   outputDir: z.string().optional(),
+  telemetryDisabled: z.literal(true).optional(),
   text: z.string(),
 });
 

@@ -59,8 +59,11 @@ export const OpenSessionArgsSchema = z
   })
   .strict();
 
-/** `open_session`'s arguments plus the client's working directory, which `attach` resolves the held test from. */
-export const OpenSessionSchema = OpenSessionArgsSchema.extend({ cwd: z.string().min(1).optional() });
+/** `open_session`'s arguments plus the client's working directory (for `attach`) and telemetry opt-out flag. */
+export const OpenSessionSchema = OpenSessionArgsSchema.extend({
+  cwd: z.string().min(1).optional(),
+  telemetry: z.boolean().optional(),
+});
 
 /** What opens a session, over either gateway. */
 export type OpenSessionOptions = z.infer<typeof OpenSessionSchema>;

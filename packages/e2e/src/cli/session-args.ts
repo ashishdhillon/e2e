@@ -3,6 +3,7 @@
  * `e2e session` subcommands.
  */
 
+import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import picocolors from 'picocolors';
@@ -19,11 +20,8 @@ function parseJsonObject(label: string, raw: string, example?: string): Record<s
   try {
     parsed = JSON.parse(raw);
   } catch (cause) {
-    throw new ConfigurationError(
-      'INVALID_ARGUMENT',
-      `${label} must be a valid JSON object: ${cause instanceof Error ? cause.message : String(cause)}`,
-      { cause },
-    );
+    // Do not echo V8's JSON.parse excerpt, which can disclose secrets from CLI input.
+    throw new ConfigurationError('INVALID_ARGUMENT', `${label} must be a valid JSON object`, { cause });
   }
   if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
     throw new ConfigurationError(
@@ -220,19 +218,29 @@ export function saveImagePart(
   return { path: destination, mimeType: part.mimeType, bytes: buffer.length };
 }
 
-/** Writes `buffer` to `destination` readable by the user alone, even over a file another mode left there. */
+/**
+ * Writes `buffer` to a fresh 0o600 sibling file and atomically renames it to
+ * `destination`, so symlinks are never followed and no existing open descriptor
+ * can read the new screenshot bytes.
+ */
 function writePrivateFile(destination: string, buffer: Buffer): void {
+  const dir = path.dirname(destination);
+  const tmp = path.join(dir, `.e2e-shot-${process.pid}-${randomBytes(6).toString('hex')}.tmp`);
+  let created = false;
   try {
-    fs.mkdirSync(path.dirname(destination), { recursive: true, mode: 0o700 });
-    const fd = fs.openSync(destination, 'w', 0o600);
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const fd = fs.openSync(tmp, 'wx', 0o600);
+    created = true;
     try {
-      // `open` applies the mode only to a file it creates; tighten an existing one before any byte lands.
       if (process.platform !== 'win32') fs.fchmodSync(fd, 0o600);
       fs.writeFileSync(fd, buffer);
     } finally {
       fs.closeSync(fd);
     }
+    fs.renameSync(tmp, destination);
+    created = false;
   } catch (cause) {
+    if (created) fs.rmSync(tmp, { force: true });
     throw new InfrastructureError('ARTIFACT_WRITE_FAILED', `could not save the screenshot to ${destination}: ${errorMessage(cause)}`, { cause });
   }
 }

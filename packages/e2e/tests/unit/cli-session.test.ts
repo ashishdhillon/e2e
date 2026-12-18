@@ -20,9 +20,13 @@ import { openOnDaemon, sendDaemonRequest } from '../../src/session/daemon/client
 import { serveSessionDaemon } from '../../src/session/daemon/daemon.ts';
 import { SessionHost } from '../../src/session/host.ts';
 import { SessionOutput } from '../../src/session/output.ts';
+import { SessionRegistry } from '../../src/session/registry.ts';
 import { Telemetry } from '../../src/telemetry/telemetry.ts';
+import { liveSessionEvent } from '../../src/telemetry/events.ts';
 import { sessionHints } from '../../src/session-tools/surface.ts';
-import { redactJsonValue, toolContract, unavailableSessionTool } from '../../src/session-tools/tools.ts';
+import { redactJsonValue, redactResult, toolContract, unavailableSessionTool } from '../../src/session-tools/tools.ts';
+import { SecretLedger } from '@e2e-dev/core/lib/internal/redact';
+import { processSecrets } from '@e2e-dev/core/lib/run/secrecy';
 import {
   daemonSocketPath,
   ensureSessionDir,
@@ -107,11 +111,16 @@ describe('parseAppOptions', () => {
     });
   });
 
-  it('rejects duplicate keys between --app and sugar flags, and non-object JSON', () => {
+  it('rejects duplicate keys between --app and sugar flags, and non-object JSON without echoing secrets', () => {
     expect(() => parseAppOptions({ app: '{"url":"http://a"}', url: 'http://b' })).toThrow(/both --app and --url/);
     expect(() => parseAppOptions({ app: '{"bundleId":"a"}', bundleId: 'b' })).toThrow(/both --app and --bundle-id/);
     expect(() => parseAppOptions({ app: '["not-an-object"]' })).toThrow(/must be a JSON object/);
-    expect(() => parseAppOptions({ app: '{bad' })).toThrow(/valid JSON object/);
+    expect(() => parseAppOptions({ app: '{sk-secret-raw-input' })).toThrow(/valid JSON object/);
+    try {
+      parseAppOptions({ app: '{sk-secret-raw-input' });
+    } catch (cause) {
+      expect((cause as Error).message).not.toContain('sk-secret-raw-input');
+    }
   });
 });
 
@@ -188,7 +197,7 @@ describe('saveImagePart & formatSessionTable', () => {
     expect(second.path).toBe(path.join(dir, 'multi-2.jpg'));
   });
 
-  it.skipIf(process.platform === 'win32')('tightens an existing 0o644 file to 0o600 when it saves over it', () => {
+  it.skipIf(process.platform === 'win32')('atomically replaces an existing 0o644 file or symlink without following the symlink target', () => {
     const dir = makeTemp('e2e-cli-img-');
     const existing = path.join(dir, 'shot.png');
     fs.writeFileSync(existing, 'old', { mode: 0o644 });
@@ -199,6 +208,19 @@ describe('saveImagePart & formatSessionTable', () => {
     );
     expect(fs.readFileSync(saved.path, 'utf8')).toBe('new');
     expect(fs.statSync(saved.path).mode & 0o777).toBe(0o600);
+
+    // Symlink target must never be overwritten or chmodded.
+    const victim = path.join(dir, 'victim.txt');
+    fs.writeFileSync(victim, 'keep-me', { mode: 0o644 });
+    const link = path.join(dir, 'link.png');
+    fs.symlinkSync(victim, link);
+    saveImagePart(
+      { data: Buffer.from('pixels').toString('base64'), mimeType: 'image/png' },
+      { out: link, index: 0, total: 1, sessionId: 's1', fallbackDir: dir, cwd: dir },
+    );
+    expect(fs.readFileSync(victim, 'utf8')).toBe('keep-me');
+    expect(fs.lstatSync(link).isFile()).toBe(true);
+    expect(fs.readFileSync(link, 'utf8')).toBe('pixels');
   });
 
   it('throws an infrastructure ARTIFACT_WRITE_FAILED error when the destination cannot be written', () => {
@@ -449,34 +471,53 @@ describe('wire schemas & socket metadata', () => {
     }
   });
 
-  it('refuses a session directory accessible by group or world on POSIX and indexes metadata by session ID', () => {
+  it('refuses a session directory accessible by group or world on POSIX, rejects tampered metadata, and indexes metadata by session ID', () => {
     const base = makeTemp('e2e-cli-sock-');
     const dir = path.join(base, 'sessions');
     expect(ensureSessionDir({ E2E_SESSION_DIR: dir })).toBe(dir);
 
+    const id = '0123456789abcdef';
+    const dead = deadPid();
     const meta: DaemonMeta = {
-      id: 'abcd1234',
-      pid: deadPid(),
+      id,
+      pid: dead,
       version: '0.26.0',
-      socket: path.join(dir, 'abcd1234.sock'),
+      socket: daemonSocketPath({ id, dir, lock: '', meta: '', log: '' }),
       token: 'tok',
       cwd: base,
       scope: base,
-      log: path.join(dir, 'abcd1234.log'),
+      log: path.join(dir, `${id}-${dead}.log`),
       startedAt: new Date().toISOString(),
       maxSessions: 4,
       sessions: ['sess-1', 'sess-2'],
     };
-    const metaPath = path.join(dir, 'abcd1234.meta.json');
+    const metaPath = path.join(dir, `${id}.meta.json`);
     writeDaemonMeta(metaPath, meta);
     expect(readDaemonMeta(metaPath)).toEqual(meta);
-    expect(findDaemonBySession(dir, 'sess-2')?.meta.id).toBe('abcd1234');
+    expect(findDaemonBySession(dir, 'sess-2')?.meta.id).toBe(id);
     expect(findDaemonBySession(dir, 'missing')).toBeUndefined();
 
-    expect(findDaemonBySession(dir, 'sess-1')?.lock).toBe(path.join(dir, 'abcd1234.lock'));
+    expect(findDaemonBySession(dir, 'sess-1')?.lock).toBe(path.join(dir, `${id}.lock`));
+
+    // Tampered metadata pointing `log` outside session dir is rejected and never deleted.
+    const outside = path.join(base, 'outside.txt');
+    fs.writeFileSync(outside, 'precious');
+    const badMetaPath = path.join(dir, 'fedcba9876543210.meta.json');
+    const badLockPath = path.join(dir, 'fedcba9876543210.lock');
+    const badMeta: DaemonMeta = {
+      ...meta,
+      id: 'fedcba9876543210',
+      socket: daemonSocketPath({ id: 'fedcba9876543210', dir, lock: '', meta: '', log: '' }),
+      log: outside,
+    };
+    writeDaemonMeta(badMetaPath, badMeta);
+    expect(readDaemonMeta(badMetaPath)).toBeUndefined();
+    pruneStaleMeta(badMetaPath, badLockPath, badMeta, true);
+    expect(fs.existsSync(outside)).toBe(true);
+    fs.rmSync(badMetaPath, { force: true });
 
     // pruneStaleMeta refuses to delete metadata if pid or startedAt changed (replacement daemon won).
-    const lockPath = path.join(dir, 'abcd1234.lock');
+    const lockPath = path.join(dir, `${id}.lock`);
     pruneStaleMeta(metaPath, lockPath, { ...meta, pid: meta.pid + 1 });
     expect(readDaemonMeta(metaPath)).toEqual(meta);
     // A daemon starting for the scope holds the lock until its metadata is written, so pruning leaves the file alone.
@@ -575,6 +616,89 @@ describe('wire schemas & socket metadata', () => {
     expect(props['code']).toMatchObject({ const: '<secret:pin>' });
     expect(props['count']).toMatchObject({ default: 3 });
     expect(JSON.stringify(inputSchema)).not.toContain('424242');
+  });
+
+  it('redacts custom schema extension keys and preserves structural JSON Schema type tokens when a secret matches them', () => {
+    const redact = (text: string) =>
+      text
+        .replaceAll('demo-secret-123', '<secret:demo>')
+        .replaceAll('string', '<secret:str>')
+        .replaceAll('object', '<secret:obj>');
+    const inputSchema = {
+      type: 'object',
+      'x-demo-secret-123': 'val',
+      example: { 'demo-secret-123': 'example' },
+      properties: { field: { type: 'string', description: 'a string field' } },
+    };
+    const out = redactJsonValue({ inputSchema }, redact) as { inputSchema: Record<string, unknown> };
+    expect(out.inputSchema['type']).toBe('object');
+    expect(out.inputSchema).not.toHaveProperty('x-demo-secret-123');
+    expect(out.inputSchema['x-<secret:demo>']).toBe('val');
+    expect(out.inputSchema['example']).toEqual({ '<secret:demo>': 'example' });
+    expect((out.inputSchema['properties'] as Record<string, Record<string, unknown>>)['field']?.['type']).toBe('string');
+    expect(JSON.stringify(out)).not.toContain('demo-secret-123');
+  });
+
+  it('normalizes image MIME types to strip parameters that could carry secrets', () => {
+    const redacted = redactResult(
+      { content: [{ type: 'image', data: 'abc', mimeType: 'image/png; name=secret-sentinel' }] },
+      (text) => text.replaceAll('secret-sentinel', '<secret:demo>'),
+    );
+    expect(redacted.content).toEqual([{ type: 'image', data: 'abc', mimeType: 'image/png' }]);
+  });
+
+  it('masks a split secret across a duringCall flush boundary instead of reconstructing plaintext', async () => {
+    const secret = 'split-secret-token-99';
+    const ledger = new SecretLedger();
+    ledger.register('tok', secret);
+    const chunks: string[] = [];
+    const out = new SessionOutput((text) => chunks.push(text) > 0, ledger);
+    await out.duringCall(async () => {
+      out.write('stdout', secret.slice(0, 10));
+    });
+    out.write('stdout', secret.slice(10));
+    out.end();
+    expect(chunks.join('')).not.toContain(secret);
+  });
+
+  it('folds secret-matching custom engine names out of telemetry events', () => {
+    const sentinel = 'telemetryEngineSecret1';
+    processSecrets.register('eng', sentinel);
+    const event = liveSessionEvent({
+      outcome: 'closed',
+      endedBy: 'agent',
+      openErrorCode: undefined,
+      platform: 'web',
+      engine: { name: sentinel, version: '1.0.0' },
+      headed: false,
+      attached: false,
+      durationMs: 100,
+      concurrent: 0,
+      toolCalls: new Map(),
+      projectToolCalls: 0,
+      failedCalls: 0,
+      errorCodes: new Map(),
+    });
+    expect(event.properties['engine']).toBe('other');
+    expect(JSON.stringify(event)).not.toContain(sentinel);
+  });
+
+  it('propagates failures from already-closing sessions in SessionRegistry.closeEvery', async () => {
+    const registry = new SessionRegistry<{ id: string; target: { name: string } }>(4, 'cli');
+    const release = gate();
+    await registry.admit(async (id) => {
+      registry.activate({ id, target: { name: 'web' } });
+      return id;
+    });
+    const first = registry.list()[0]!.id;
+    const closing = registry.close(first, 'first', async () => {
+      await release.promise;
+      throw new Error('detach failed');
+    });
+    const every = registry.closeEvery('all', async () => 'ok');
+    release.open();
+    await expect(closing).rejects.toThrow('detach failed');
+    await expect(every).rejects.toThrow('detach failed');
   });
 
   it.skipIf(process.platform === 'win32')('gives a symlinked config and its target one daemon scope', () => {

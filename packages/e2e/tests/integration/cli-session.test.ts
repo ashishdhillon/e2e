@@ -11,6 +11,7 @@ import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { isPidAlive } from '../../src/session/daemon/socket.ts';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
 import { createProject, type FixtureProject } from '../helpers/run-project.ts';
 
@@ -101,6 +102,7 @@ interface TestDaemonMeta {
   readonly pid: number;
   readonly socket: string;
   readonly token: string;
+  readonly log: string;
   readonly maxSessions: number;
 }
 
@@ -266,6 +268,11 @@ describe('e2e session CLI gateway', { timeout: 60_000 }, () => {
     expect(code.stdout).toContain('Returned: "ok"');
     expect(code.stdout).toContain('<secret:apiKey>');
     expect(code.stdout).not.toContain(SECRET_VALUE);
+
+    // Live daemon log must hold the redacted config boot line, never the raw secret.
+    const liveLog = fs.readFileSync(daemonMeta(sessionDir).log, 'utf8');
+    expect(liveLog).toContain('config-boot-secret: <secret:apiKey>');
+    expect(liveLog).not.toContain(SECRET_VALUE);
 
     const closed = await runCli(['session', 'close', '--json'], { cwd: project.dir, env });
     expect(closed.status, closed.stderr).toBe(0);
@@ -576,7 +583,8 @@ describe('e2e session CLI gateway', { timeout: 60_000 }, () => {
     const { pid } = daemonMeta(sessionDir);
     process.kill(pid, 'SIGKILL');
 
-    await sleep(200);
+    for (let i = 0; i < 100 && isPidAlive(pid); i += 1) await sleep(20);
+    expect(isPidAlive(pid)).toBe(false);
     const reopened = await runCli(['session', 'open', '--json'], { cwd: project.dir, env });
     expect(reopened.status, reopened.stderr).toBe(0);
     const second = JSON.parse(reopened.stdout) as { ok: boolean };
@@ -634,6 +642,29 @@ describe('e2e session CLI gateway', { timeout: 60_000 }, () => {
     const inline = await runCli(['session', 'call', 'observe', '--inline-images'], { cwd: project.dir, env });
     expect(inline.status).toBe(2);
     expect(inline.stderr).toContain('INVALID_ARGUMENT: e2e session call: --inline-images requires --json');
+
+    // Empty tool names and --session values fail locally with INVALID_ARGUMENT (exit 2), never SESSION_DAEMON_PROTOCOL.
+    for (const bad of [
+      ['call', '', '--json'],
+      ['tools', '', '--json'],
+      ['call', 'observe', '--session', '', '--json'],
+      ['close', '--session', '', '--json'],
+    ]) {
+      const result = await runCli(['session', ...bad], { cwd: project.dir, env });
+      expect(result.status, bad.join(' ')).toBe(2);
+      expect(JSON.parse(result.stdout)).toMatchObject({ ok: false, code: 'INVALID_ARGUMENT', category: 'configuration' });
+    }
+
+    // Commander usage errors redact known API keys from diagnostics.
+    const fakeKey = 'sk-proj-usage-secret-9876543210';
+    const leaked = await runCli(['session', 'open', '--max-sessions', fakeKey, '--json'], {
+      cwd: project.dir,
+      env: { ...env, OPENAI_API_KEY: fakeKey },
+    });
+    expect(leaked.status).toBe(2);
+    expect(leaked.stdout).not.toContain(fakeKey);
+    expect(JSON.parse(leaked.stdout)).toMatchObject({ ok: false, code: 'INVALID_ARGUMENT' });
+
     expect(fs.readdirSync(sessionDir)).toEqual([]);
   });
 
@@ -687,7 +718,8 @@ describe('e2e session CLI gateway', { timeout: 60_000 }, () => {
     expect(opened.status, opened.stderr).toBe(0);
 
     const marker = path.join(sessionDir, 'run-code-started');
-    const code = `const fs = await import('node:fs'); fs.writeFileSync(${JSON.stringify(marker)}, '1'); await new Promise((r) => setTimeout(r, 30000));`;
+    const afterWait = path.join(sessionDir, 'run-code-finished');
+    const code = `const fs = await import('node:fs'); fs.writeFileSync(${JSON.stringify(marker)}, '1'); await screen.getByText('never-appears-xyz').waitFor({ timeout: 30000 }); fs.writeFileSync(${JSON.stringify(afterWait)}, '1');`;
 
     try {
       const child = spawn(
@@ -705,21 +737,19 @@ describe('e2e session CLI gateway', { timeout: 60_000 }, () => {
       }
       expect(fs.existsSync(marker)).toBe(true);
 
-      const exited = new Promise<{ readonly status: number | null; readonly at: number }>((resolve) => {
-        child.once('close', (status) => resolve({ status, at: Date.now() }));
-      });
-      const sentAt = Date.now();
+      const exited = new Promise<number | null>((resolve) => child.once('close', resolve));
       child.kill('SIGINT');
 
-      const { status, at } = await exited;
-      expect(status).toBe(130);
-      // Well inside the client's 2 s cancel grace: the daemon aborted the call instead of the client dropping the socket.
-      expect(at - sentAt).toBeLessThan(1_500);
+      expect(await exited).toBe(130);
       expect(JSON.parse(stdout)).toEqual({ ok: false, code: 'INTERRUPTED', category: 'interrupted', message: 'interrupted' });
 
+      // A prompt follow-up observe proves the daemon actually aborted the 30 s wait rather than leaving it blocking the queue.
+      const obsStarted = Date.now();
       const obs = await runCli(['session', 'call', 'observe'], { cwd: project.dir, env });
       expect(obs.status, obs.stderr).toBe(0);
       expect(obs.stdout).toContain('Current screen');
+      expect(Date.now() - obsStarted).toBeLessThan(10_000);
+      expect(fs.existsSync(afterWait)).toBe(false);
     } finally {
       await runCli(['session', 'close', '--all'], { cwd: project.dir, env });
     }
@@ -853,5 +883,89 @@ describe('e2e session CLI gateway', { timeout: 60_000 }, () => {
     // Far sooner than the 30 s startup grace.
     await waitForDaemonExit(sessionDir);
     expect((await serving).status).toBe(0);
+  });
+
+  it('keeps redacted crash logs intact without leaking late secret writes after an uncaught daemon error', async () => {
+    const sessionDir = makeSessionDir();
+    const env = baseEnv(sessionDir);
+    const crashConfig = path.join(project.dir, 'crash.config.ts');
+    const crashSecret = 'sk-crash-late-secret-7777';
+    fs.writeFileSync(
+      crashConfig,
+      `import { createFakeEngine, FAKE_APP } from ${JSON.stringify(FAKE_ENGINE_URL)};
+let observes = 0;
+const { engine } = createFakeEngine({
+  observe() {
+    observes += 1;
+    if (observes === 2) {
+      setInterval(() => console.log('late ' + ${JSON.stringify(crashSecret)}), 50);
+      setTimeout(() => { throw new Error('uncaught boom ' + ${JSON.stringify(crashSecret)}); }, 20);
+    }
+  },
+});
+export default { targets: [{ name: 'fake', engine, app: FAKE_APP }], secrets: { crashKey: ${JSON.stringify(crashSecret)} } };
+`,
+    );
+    try {
+      const opened = await runCli(['session', 'open', '--config', 'crash.config.ts', '--json'], { cwd: project.dir, env });
+      expect(opened.status, opened.stdout + opened.stderr).toBe(0);
+      const { pid, log } = daemonMeta(sessionDir);
+      await runCli(['session', 'call', 'observe', '--config', 'crash.config.ts'], { cwd: project.dir, env });
+      for (let i = 0; i < 100 && isPidAlive(pid); i += 1) await sleep(50);
+      expect(isPidAlive(pid)).toBe(false);
+      expect(fs.existsSync(log)).toBe(true);
+      const contents = fs.readFileSync(log, 'utf8');
+      expect(contents).toContain('[error] uncaught:');
+      expect(contents).toContain('<secret:crashKey>');
+      expect(contents).not.toContain(crashSecret);
+    } finally {
+      fs.rmSync(crashConfig, { force: true });
+    }
+  });
+
+  it('still exits 1 and marks a failed grammar action as isError even when "failed" is a registered secret', async () => {
+    const sessionDir = makeSessionDir();
+    const env = baseEnv(sessionDir);
+    const failedConfig = path.join(project.dir, 'failed-secret.config.ts');
+    fs.writeFileSync(
+      failedConfig,
+      `import { createFakeEngine, FAKE_APP } from ${JSON.stringify(FAKE_ENGINE_URL)};
+export default { targets: [{ name: 'fake', engine: createFakeEngine().engine, app: FAKE_APP }], secrets: { word: 'failed' } };
+`,
+    );
+    try {
+      const opened = await runCli(['session', 'open', '--config', 'failed-secret.config.ts', '--json'], { cwd: project.dir, env });
+      expect(opened.status, opened.stdout + opened.stderr).toBe(0);
+      const tapped = await runCli(['session', 'call', 'tap', '{"target":"n99999"}', '--config', 'failed-secret.config.ts', '--json'], { cwd: project.dir, env });
+      expect(tapped.status).toBe(1);
+      expect(JSON.parse(tapped.stdout)).toMatchObject({ ok: false, code: 'LOCATOR_NOT_FOUND', category: 'test' });
+    } finally {
+      await runCli(['session', 'close', '--config', 'failed-secret.config.ts', '--all'], { cwd: project.dir, env });
+      fs.rmSync(failedConfig, { force: true });
+    }
+  });
+
+  it.skipIf(process.platform === 'win32')('force-stops an unresponsive daemon wedged in run_code when close --all runs', async () => {
+    const sessionDir = makeSessionDir();
+    const env = baseEnv(sessionDir);
+    const opened = await runCli(['session', 'open', '--json'], { cwd: project.dir, env });
+    expect(opened.status, opened.stderr).toBe(0);
+    const { pid } = daemonMeta(sessionDir);
+
+    const wedged = spawn(process.execPath, [CLI, 'session', 'call', 'run_code', '{"code":"while(true){}"}'], {
+      cwd: project.dir,
+      env,
+      stdio: 'ignore',
+    });
+    await sleep(300);
+
+    try {
+      const closed = await runCli(['session', 'close', '--all', '--json'], { cwd: project.dir, env });
+      expect(closed.status, closed.stdout + closed.stderr).toBe(0);
+      expect(JSON.parse(closed.stdout)).toMatchObject({ ok: true, closed: true, text: expect.stringContaining(`pid ${pid}`) });
+      expect(isPidAlive(pid)).toBe(false);
+    } finally {
+      wedged.kill('SIGKILL');
+    }
   });
 });

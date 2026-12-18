@@ -36,13 +36,14 @@ export interface McpCommandOptions {
  * the server writes (a screenshot result), killing the server. The socket
  * writer queues and retries instead.
  */
-function claimStdio(): { protocol: Writable; output: SessionOutput; restore: () => void } {
+function claimStdio(): { protocol: Writable; output: SessionOutput } {
   const stdout = process.stdout;
   const stderr = process.stderr;
   const writeStdout = stdout.write.bind(stdout) as (chunk: Buffer, callback: (error?: Error | null) => void) => boolean;
   const writeStderr = stderr.write.bind(stderr) as (chunk: string, callback?: () => void) => boolean;
   const output = new SessionOutput(writeStderr, processSecrets, 'e2e mcp');
-  const restore = redirectProcessOutput(output, { forwardDrain: true });
+  // Kept installed through process exit so late user timers never write raw secrets to stdout or stderr.
+  redirectProcessOutput(output, { forwardDrain: true });
   const protocol = new Writable({
     write(chunk: Buffer, _encoding, callback) {
       writeStdout(chunk, callback);
@@ -55,7 +56,7 @@ function claimStdio(): { protocol: Writable; output: SessionOutput; restore: () 
   // before its app processes stop.
   stdout.on('error', (error) => protocol.destroy(error));
   stderr.on('error', () => undefined);
-  return { protocol, output, restore };
+  return { protocol, output };
 }
 
 /**
@@ -72,7 +73,7 @@ export function sessionTelemetry(telemetry: Telemetry): NonNullable<ServeOptions
 
 /** Runs the server until the client disconnects or a signal arrives; returns the exit code. */
 export async function mcp(version: string, options: McpCommandOptions, telemetry: Telemetry): Promise<number> {
-  const { protocol, output, restore } = claimStdio();
+  const { protocol, output } = claimStdio();
   const stop = new AbortController();
   const guard = guardSessionProcess({
     output,
@@ -104,7 +105,6 @@ export async function mcp(version: string, options: McpCommandOptions, telemetry
     return exitCodeForCategory(error.category);
   } finally {
     output.end();
-    restore();
     guard.dispose();
   }
 }

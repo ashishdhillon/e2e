@@ -43,6 +43,7 @@ export const AttachReply = z.discriminatedUnion('type', [
       platform: z.string(),
       engine: z.object({ name: z.string(), version: z.string() }),
       headed: z.boolean(),
+      telemetryEnabled: z.boolean().optional(),
       projectTools: z.array(z.string()).readonly(),
       summary: z.string(),
       catalog: z.array(z.string()).readonly(),

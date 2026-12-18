@@ -526,7 +526,7 @@ async function createProgram(version: string, telemetry: Telemetry, updateCheck:
   // to act on it.
   program.hook('preAction', (_program, actionCommand) => {
     const command = commandPath(actionCommand);
-    if (command !== 'init' && command !== 'telemetry') telemetry.notice();
+    if (command !== 'init' && command !== 'telemetry' && command !== 'session __serve') telemetry.notice();
     telemetry.session(command, usedFlags(actionCommand));
     updateCheck.start(command);
   });

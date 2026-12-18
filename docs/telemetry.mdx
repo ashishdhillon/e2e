@@ -223,12 +223,15 @@ its session host, when the session closes or the open fails there. An open
 the CLI refuses for its flags sends none. It has the properties of `e2e_mcp_session`
 without `client` and `client_version`; `ended_by` is `agent` for
 `e2e session close`, `close --all` included, and `server` when the daemon
-shuts down. The daemon honors `telemetry: false` in the project config.
+shuts down. The daemon honors `telemetry: false` in the project config
+(and in the held test's config when attached) as well as per-session
+`E2E_TELEMETRY_DISABLED` / `DO_NOT_TRACK` from the opening CLI.
 For an attachment, it skips the event if the config fails to load or
 takes more than two seconds to load.
-Foreground `e2e session` commands do not load that config. Each sends
-`e2e_cli_session` unless you [opt out](#opt-out) through the environment
-or your saved preferences.
+Foreground `e2e session` commands talking to a daemon whose project config
+sets `telemetry: false` also suppress `e2e_cli_session`. Commands that
+never reach a loaded daemon still honor environment and saved-preference
+[opt-outs](#opt-out).
 
 </Accordion>
 </AccordionGroup>

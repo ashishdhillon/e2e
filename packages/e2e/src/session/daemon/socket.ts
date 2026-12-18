@@ -29,9 +29,11 @@ export interface SessionAddress {
 }
 
 const META_SUFFIX = '.meta.json';
+const SCOPE_ID = /^[0-9a-f]{16}$/;
+const WINDOWS_PIPE_PREFIX = String.raw`\\.\pipe\e2e-session-`;
 
 const DaemonMetaSchema = z.object({
-  id: z.string().min(1),
+  id: z.string().regex(SCOPE_ID),
   pid: z.number().int().positive(),
   version: z.string().min(1),
   socket: z.string().min(1),
@@ -102,7 +104,7 @@ export function sessionAddress(scope: string, env: NodeJS.ProcessEnv = process.e
  * unguessable name instead of one derived from the scope.
  */
 export function daemonSocketPath(address: SessionAddress): string {
-  if (process.platform === 'win32') return String.raw`\\.\pipe\e2e-session-${address.id}-${randomBytes(16).toString('hex')}`;
+  if (process.platform === 'win32') return `${WINDOWS_PIPE_PREFIX}${address.id}-${randomBytes(16).toString('hex')}`;
   return path.join(address.dir, `${address.id}.sock`);
 }
 
@@ -118,12 +120,40 @@ export function writeDaemonMeta(metaPath: string, meta: DaemonMeta): void {
   fs.renameSync(tmp, metaPath);
 }
 
-/** Reads and validates one daemon metadata file; returns undefined when absent or unreadable. */
+/** True when `logPath` is a direct child `<id>-<pid>.log` file inside `dir`. */
+function isOwnedLogPath(dir: string, id: string, logPath: string): boolean {
+  const resolvedDir = path.resolve(dir);
+  const resolvedLog = path.resolve(logPath);
+  if (path.dirname(resolvedLog) !== resolvedDir) return false;
+  const base = path.basename(resolvedLog);
+  return base.startsWith(`${id}-`) && base.endsWith('.log') && /^[\da-f]{16}-\d+\.log$/.test(base);
+}
+
+/** True when `socketPath` matches the expected endpoint for `id` inside `dir` (or Windows pipe pattern). */
+function isExpectedSocketPath(dir: string, id: string, socketPath: string): boolean {
+  if (process.platform === 'win32') {
+    return new RegExp(`^\\\\\\\\\\.\\\\pipe\\\\e2e-session-${id}-[0-9a-f]{32}$`).test(socketPath);
+  }
+  return path.resolve(socketPath) === path.join(path.resolve(dir), `${id}.sock`);
+}
+
+/**
+ * Reads and validates one daemon metadata file; returns undefined when absent,
+ * unreadable, symlinked, or pointing outside its expected scope directory.
+ */
 export function readDaemonMeta(metaPath: string): DaemonMeta | undefined {
   try {
+    const stat = fs.lstatSync(metaPath);
+    if (!stat.isFile()) return undefined;
     const raw = fs.readFileSync(metaPath, 'utf8');
     const parsed = DaemonMetaSchema.safeParse(JSON.parse(raw));
-    return parsed.success ? parsed.data : undefined;
+    if (!parsed.success) return undefined;
+    const meta = parsed.data;
+    const dir = path.dirname(metaPath);
+    if (path.basename(metaPath) !== `${meta.id}${META_SUFFIX}`) return undefined;
+    if (!isExpectedSocketPath(dir, meta.id, meta.socket)) return undefined;
+    if (!isOwnedLogPath(dir, meta.id, meta.log)) return undefined;
+    return meta;
   } catch {
     return undefined;
   }
@@ -169,11 +199,31 @@ export function isPidAlive(pid: number): boolean {
   }
 }
 
+/** Removes older crash logs for `id` inside `dir`, keeping `keepLog` if given. */
+export function pruneScopeLogs(dir: string, id: string, keepLog?: string): void {
+  const keep = keepLog === undefined ? undefined : path.resolve(keepLog);
+  let entries: string[];
+  try {
+    entries = fs.readdirSync(dir);
+  } catch {
+    return;
+  }
+  for (const name of entries) {
+    const full = path.join(dir, name);
+    if (full === keep || !isOwnedLogPath(dir, id, full)) continue;
+    try {
+      if (fs.lstatSync(full).isFile()) fs.rmSync(full, { force: true });
+    } catch {
+      // Ignore races with another daemon cleaning up its own log.
+    }
+  }
+}
+
 /**
- * Removes the same daemon's metadata and log under the scope lock. A missing
- * or refused socket proves the daemon is gone even if its PID was reused.
- * For inconclusive failures a live PID keeps its metadata. Only `claimSocket`
- * reclaims the socket itself, under the same lock.
+ * Removes the same daemon's metadata and verified log under the scope lock.
+ * A missing or refused socket proves the daemon is gone even if its PID was
+ * reused. For inconclusive failures a live PID keeps its metadata. Only
+ * `claimSocket` reclaims the socket itself, under the same lock.
  */
 export function pruneStaleMeta(metaPath: string, lockPath: string, expected: DaemonMeta, socketAbsent = false): void {
   let held: number;
@@ -188,7 +238,13 @@ export function pruneStaleMeta(metaPath: string, lockPath: string, expected: Dae
     if (current?.token !== expected.token || current.pid !== expected.pid || current.startedAt !== expected.startedAt) return;
     if (socketAbsent || !isPidAlive(current.pid)) {
       fs.rmSync(metaPath, { force: true });
-      fs.rmSync(current.log, { force: true });
+      if (isOwnedLogPath(path.dirname(metaPath), current.id, current.log)) {
+        try {
+          if (fs.lstatSync(current.log).isFile()) fs.rmSync(current.log, { force: true });
+        } catch {
+          // Already absent.
+        }
+      }
     }
   } finally {
     fs.closeSync(held);

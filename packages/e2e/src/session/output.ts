@@ -89,8 +89,8 @@ export class SessionOutput {
 
   /**
    * Runs one tool call. Once no call is in flight, the tail held for a later
-   * write is released, redacted: user code that printed without a newline is
-   * seen when its call ends, not when the server exits.
+   * write is released with `flushCut()`, so a cancelled call still draining
+   * cannot split a secret across the flush boundary.
    */
   async duringCall<T>(call: () => Promise<T>): Promise<T> {
     this.calls += 1;
@@ -98,7 +98,7 @@ export class SessionOutput {
       return await call();
     } finally {
       this.calls -= 1;
-      if (this.calls === 0 && this.loading === 0) this.emit(this.redactor.flush());
+      if (this.calls === 0 && this.loading === 0) this.emit(this.redactor.flushCut());
     }
   }
 

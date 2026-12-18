@@ -11,13 +11,14 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { ConfigurationError, E2EError, errorMessage, InfrastructureError } from '@e2e-dev/core/lib/internal/errors';
 import { uuidv7 } from '@e2e-dev/core/lib/internal/ids';
 import { cancelledError } from '@e2e-dev/core/lib/internal/time';
-import { isLockFresh, isSocketListening, parseLine, readSocketLines } from '../../internal/local-socket.ts';
+import { isLockFresh, parseLine, probeSocket, readSocketLines } from '../../internal/local-socket.ts';
 import { onBun } from '../../internal/runtime.ts';
 import type { SessionInfo } from '../info.ts';
 import type { OpenSessionOptions } from '../open-options.ts';
 import {
   ensureSessionDir,
   findDaemonBySession,
+  isPidAlive,
   listDaemonMetas,
   pruneStaleMeta,
   readDaemonMeta,
@@ -45,10 +46,17 @@ const HANDSHAKE_TIMEOUT_MS = 5_000;
 
 /** Failures from a daemon that went away before it took the request, so asking another daemon cannot run anything twice. */
 const unreached = new WeakSet<Error>();
+/** Failures from a daemon that accepted a connection but never answered `hello` (e.g. wedged event loop). */
+const unresponsive = new WeakSet<Error>();
 
 function unreachedDaemon<T extends Error>(error: T): T {
   unreached.add(error);
   return error;
+}
+
+/** True when `cause` was raised because the daemon did not complete the IPC handshake in time. */
+export function isUnresponsiveDaemonError(cause: unknown): boolean {
+  return cause instanceof Error && unresponsive.has(cause);
 }
 
 export interface EnsureDaemonOptions {
@@ -65,6 +73,7 @@ export interface EnsureDaemonOptions {
 
 export interface RequestOptions {
   readonly onNotice?: ((level: 'info' | 'warning' | 'error', message: string) => void) | undefined;
+  readonly onTelemetryDisabled?: (() => void) | undefined;
   readonly signal?: AbortSignal | undefined;
 }
 
@@ -77,7 +86,7 @@ type ErrorFrame = Extract<DaemonReply, { type: 'error' }>;
  * answering, and `unresponsive` accepted it but never answered.
  */
 type Hello =
-  | { readonly status: 'ready'; readonly socket: net.Socket }
+  | { readonly status: 'ready'; readonly socket: net.Socket; readonly telemetryDisabled: boolean }
   | { readonly status: 'refused'; readonly frame: ErrorFrame }
   | { readonly status: 'invalid' }
   | { readonly status: 'gone'; readonly socketAbsent: boolean; readonly error: Error }
@@ -124,8 +133,9 @@ function connectAndHello(meta: DaemonMeta, version: string, signal?: AbortSignal
       const reply = parseLine(line, DaemonReply);
       if (reply === undefined || buffered.trim() !== '') finish({ status: 'invalid' });
       else if (reply.type === 'error') finish({ status: 'refused', frame: reply });
-      else if (reply.type === 'hello' && reply.protocol === SESSION_PROTOCOL) finish({ status: 'ready', socket });
-      else finish({ status: 'invalid' });
+      else if (reply.type === 'hello' && reply.protocol === SESSION_PROTOCOL) {
+        finish({ status: 'ready', socket, telemetryDisabled: reply.telemetryDisabled === true });
+      } else finish({ status: 'invalid' });
       return false;
     });
   });
@@ -157,7 +167,8 @@ async function ensureDaemon(options: EnsureDaemonOptions, address: SessionAddres
     ...(options.maxSessions === undefined ? [] : ['--max-sessions', String(options.maxSessions)]),
   ];
 
-  const logFd = fs.openSync(address.log, 'w', 0o600);
+  // Append mode so the child's stdout/stderr descriptors and its redacted log sink share O_APPEND and never clobber offset 0.
+  const logFd = fs.openSync(address.log, 'a', 0o600);
   const entry = options.cliEntry ?? process.argv[1]!;
   const child = spawn(process.execPath, [...process.execArgv, entry, ...serveArgs], {
     cwd: options.cwd,
@@ -255,12 +266,13 @@ function readAndRemoveLog(logPath: string): string {
   }
 }
 
-/** The live daemon whose metadata lists `session`, pruning it when it died. */
-async function daemonHosting(session: string, env: NodeJS.ProcessEnv): Promise<DaemonMeta | undefined> {
+/** The live daemon whose metadata lists `session`, pruning it when confirmed absent. */
+async function daemonHosting(session: string, env: NodeJS.ProcessEnv, signal?: AbortSignal): Promise<DaemonMeta | undefined> {
   const match = findDaemonBySession(ensureSessionDir(env), session);
   if (match === undefined) return undefined;
-  if (await isSocketListening(match.meta.socket)) return match.meta;
-  pruneStaleMeta(match.path, match.lock, match.meta);
+  const probe = await probeSocket(match.meta.socket, undefined, signal);
+  if (probe !== 'absent') return match.meta;
+  pruneStaleMeta(match.path, match.lock, match.meta, true);
   return undefined;
 }
 
@@ -275,10 +287,11 @@ export async function resolveLiveDaemon(options: {
   readonly configPath?: string | undefined;
   readonly session?: string | undefined;
   readonly env: NodeJS.ProcessEnv;
+  readonly signal?: AbortSignal | undefined;
 }): Promise<DaemonMeta | undefined> {
-  const { session, configPath, env } = options;
+  const { session, configPath, env, signal } = options;
   if (session !== undefined && configPath === undefined) {
-    const owner = await daemonHosting(session, env);
+    const owner = await daemonHosting(session, env, signal);
     if (owner !== undefined) return owner;
   }
 
@@ -286,13 +299,14 @@ export async function resolveLiveDaemon(options: {
   const meta = readDaemonMeta(address.meta);
   let local: DaemonMeta | undefined;
   if (meta !== undefined) {
-    if (await isSocketListening(meta.socket)) local = meta;
-    else pruneStaleMeta(address.meta, address.lock, meta);
+    const probe = await probeSocket(meta.socket, undefined, signal);
+    if (probe !== 'absent') local = meta;
+    else pruneStaleMeta(address.meta, address.lock, meta, true);
   }
 
   if (session === undefined || configPath === undefined || local?.sessions.includes(session) === true) return local;
   // The daemon that answers with why the session is not there.
-  return (await daemonHosting(session, env)) ?? local;
+  return (await daemonHosting(session, env, signal)) ?? local;
 }
 
 /** Requires a running daemon for `options`, throwing `NO_SESSION` when none is open. */
@@ -301,6 +315,7 @@ export async function requireLiveDaemon(options: {
   readonly configPath?: string | undefined;
   readonly session?: string | undefined;
   readonly env: NodeJS.ProcessEnv;
+  readonly signal?: AbortSignal | undefined;
 }): Promise<DaemonMeta> {
   const meta = await resolveLiveDaemon(options);
   if (meta === undefined) {
@@ -321,13 +336,39 @@ export async function sendDaemonRequest<K extends RequestKind>(
   body: DaemonRequestMap[K] & { readonly type: K },
   options: RequestOptions = {},
 ): Promise<DaemonReplyMap[K]> {
-  const socket = authenticatedSocket(await connectAndHello(meta, version, options.signal));
+  const hello = await connectAndHello(meta, version, options.signal);
+  const socket = authenticatedSocket(hello, meta, options.onTelemetryDisabled);
   return exchange<K>(socket, body, options);
 }
 
-function authenticatedSocket(hello: Hello): net.Socket {
+/**
+ * Force-stops a wedged session daemon (e.g. non-yielding `run_code`) for
+ * `e2e session close --all` after re-verifying its metadata record.
+ */
+export async function killUnresponsiveDaemon(meta: DaemonMeta, env: NodeJS.ProcessEnv): Promise<boolean> {
+  const address = sessionAddress(meta.scope, env);
+  const current = readDaemonMeta(address.meta);
+  if (current?.pid !== meta.pid || current.startedAt !== meta.startedAt || current.token !== meta.token) {
+    return false;
+  }
+  try {
+    process.kill(meta.pid, 'SIGKILL');
+  } catch (cause) {
+    if ((cause as NodeJS.ErrnoException).code !== 'ESRCH') throw cause;
+  }
+  const deadline = Date.now() + 2_000;
+  while (isPidAlive(meta.pid) && Date.now() < deadline) {
+    await sleep(50);
+  }
+  pruneStaleMeta(address.meta, address.lock, meta, true);
+  if (process.platform !== 'win32') fs.rmSync(meta.socket, { force: true });
+  return true;
+}
+
+function authenticatedSocket(hello: Hello, meta: DaemonMeta, onTelemetryDisabled?: () => void): net.Socket {
   switch (hello.status) {
     case 'ready':
+      if (hello.telemetryDisabled) onTelemetryDisabled?.();
       return hello.socket;
     case 'refused':
       throw refusal(hello.frame);
@@ -336,8 +377,14 @@ function authenticatedSocket(hello: Hello): net.Socket {
     case 'gone':
       // The request was never written, as when the daemon closed its end mid-hello.
       throw unreachedDaemon(hello.error);
-    case 'unresponsive':
-      throw new InfrastructureError('SESSION_DAEMON_FAILED', 'session daemon did not complete handshake in time');
+    case 'unresponsive': {
+      const err = new InfrastructureError(
+        'SESSION_DAEMON_FAILED',
+        `session daemon (pid ${meta.pid}) did not complete handshake in time; run e2e session close --all or stop pid ${meta.pid}`,
+      );
+      unresponsive.add(err);
+      throw err;
+    }
   }
 }
 
@@ -389,12 +436,16 @@ function exchange<K extends RequestKind>(
     readSocketLines(socket, (line) => {
       if (line === '') return true;
       const reply = parseLine(line, DaemonReply);
-      if (reply === undefined || reply.type === 'hello' || reply.requestId !== requestId) {
+      if (reply === undefined || reply.type === 'hello') {
         finish({ err: new InfrastructureError('SESSION_DAEMON_PROTOCOL', 'received an invalid reply from the session daemon') });
         return false;
       }
-      if (reply.type === 'error') {
+      if (reply.type === 'error' && (reply.requestId === requestId || reply.requestId === undefined)) {
         finish({ err: refusal(reply) });
+        return false;
+      }
+      if (reply.requestId !== requestId) {
+        finish({ err: new InfrastructureError('SESSION_DAEMON_PROTOCOL', 'received an invalid reply from the session daemon') });
         return false;
       }
       if (reply.type === 'notice') {
@@ -416,6 +467,9 @@ function exchange<K extends RequestKind>(
         finish({ err: new InfrastructureError('SESSION_DAEMON_PROTOCOL', `unexpected "${reply.type}" reply for "${body.type}" request`) });
         return false;
       }
+      if (matched.data.type === 'opened' && matched.data.telemetryDisabled === true) {
+        options.onTelemetryDisabled?.();
+      }
       finish({ ok: matched.data as DaemonReplyMap[K] });
       return false;
     });
@@ -432,6 +486,7 @@ export interface OpenOnDaemonOptions extends EnsureDaemonOptions {
   /** Told when the open goes to a daemon that was already running. */
   readonly onReused?: ((meta: DaemonMeta) => void) | undefined;
   readonly onNotice?: RequestOptions['onNotice'];
+  readonly onTelemetryDisabled?: RequestOptions['onTelemetryDisabled'];
 }
 
 /**
@@ -457,7 +512,7 @@ export async function openOnDaemon(daemon: OpenOnDaemonOptions, options: OpenSes
           throw unreachedDaemon(refusal(hello.frame));
         }
       }
-      const socket = authenticatedSocket(hello);
+      const socket = authenticatedSocket(hello, meta, daemon.onTelemetryDisabled);
       if (reused && requestedMax !== undefined && requestedMax !== meta.maxSessions) {
         socket.destroy();
         throw new ConfigurationError(
@@ -497,8 +552,9 @@ export async function listDaemonSessions(
   meta: DaemonMeta,
   version: string,
   signal?: AbortSignal,
+  onTelemetryDisabled?: () => void,
 ): Promise<readonly ListedSession[]> {
-  const reply = await sendDaemonRequest(meta, version, { type: 'list' }, { signal });
+  const reply = await sendDaemonRequest(meta, version, { type: 'list' }, { signal, onTelemetryDisabled });
   return reply.sessions.map((session) => ({ ...session, scope: reply.scope }));
 }
 
@@ -514,8 +570,9 @@ export async function listAllSessions(
   const skipped: SkippedDaemon[] = [];
   for (const entry of entries) {
     if (signal?.aborted === true) throw cancelledError();
-    if (!(await isSocketListening(entry.meta.socket))) {
-      pruneStaleMeta(entry.path, entry.lock, entry.meta);
+    const probe = await probeSocket(entry.meta.socket, undefined, signal);
+    if (probe === 'absent') {
+      pruneStaleMeta(entry.path, entry.lock, entry.meta, true);
       continue;
     }
     try {

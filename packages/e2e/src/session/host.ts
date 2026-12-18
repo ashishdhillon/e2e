@@ -109,6 +109,7 @@ interface LiveSession {
   openedApp: boolean;
   idleTimer: NodeJS.Timeout | undefined;
   actions: number;
+  readonly telemetryAllowed: boolean;
   readonly usage: SessionUsage;
 }
 
@@ -123,6 +124,7 @@ type AttachedSession = {
   lastActivityAt: string;
   actions: number;
   readonly attachment: HeldTestAttachment;
+  readonly telemetryAllowed: boolean;
   readonly usage: SessionUsage;
 };
 
@@ -189,6 +191,11 @@ export class SessionHost {
     return this.sessions.hasLive;
   }
 
+  /** Whether `id` names a currently live session. */
+  isLive(id: string): boolean {
+    return this.sessions.isLive(id);
+  }
+
   /** Captures the session identity before a call that may outlive its attachment. */
   sessionIdentity(session: string | undefined): Pick<SessionInfo, 'id' | 'kind'> {
     const { id, kind } = this.sessions.resolve(session);
@@ -233,22 +240,26 @@ export class SessionHost {
    */
   open(options: OpenSessionOptions, signal?: AbortSignal): Promise<OpenSessionResult> {
     const { attach } = options;
+    const telemetryAllowed = options.telemetry !== false;
     const headed = attach === undefined ? options.headed ?? this.options.headed : false;
     const usage = new SessionUsage(this.sessions.liveCount, headed, attach !== undefined);
 
-    const opening = (async () => {
+    let opening: Promise<OpenSessionResult>;
+    try {
       validateOpenSessionOptions(options, this.hints);
-      return await this.sessions.admit<OpenSessionResult>(async (id) => {
+      opening = this.sessions.admit<OpenSessionResult>(async (id) => {
         const opened = attach === undefined
-          ? await this.openSession(id, options, headed, usage, signal)
-          : await this.openAttachment(id, attach, options.cwd, usage, signal);
+          ? await this.openSession(id, options, headed, telemetryAllowed, usage, signal)
+          : await this.openAttachment(id, attach, options.cwd, telemetryAllowed, usage, signal);
         this.options.onSessionsChanged?.();
         return opened;
       });
-    })();
+    } catch (cause) {
+      opening = Promise.reject(cause);
+    }
 
     return opening.catch((cause: unknown) => {
-      this.options.onSessionEnd?.(usage.openFailed(classifyError(cause).code));
+      if (telemetryAllowed) this.options.onSessionEnd?.(usage.openFailed(classifyError(cause).code));
       if (!this.sessions.hasAny) this.options.onEmpty?.();
       throw cause;
     });
@@ -295,8 +306,11 @@ export class SessionHost {
 
   /** Detaches from the test or closes the standalone attempt. Returns a summary. */
   private async teardown(live: Session, reason: string, endedBy: SessionEndedBy): Promise<string> {
+    const reportEnd = (): void => {
+      if (live.telemetryAllowed) this.options.onSessionEnd?.(live.usage.closed(endedBy));
+    };
     if (live.kind === 'attached') {
-      const recording = await live.attachment.detach().finally(() => this.options.onSessionEnd?.(live.usage.closed(endedBy)));
+      const recording = await live.attachment.detach().finally(reportEnd);
       const summary = `Session ${live.id} closed (${reason}).`;
 
       return processSecrets.redact(recording === undefined ? summary : `${summary}\n${recording}`);
@@ -315,7 +329,7 @@ export class SessionHost {
       );
       ended = live.commands.signal.reason;
     } finally {
-      cleanupErrors = await live.owner.close().finally(() => this.options.onSessionEnd?.(live.usage.closed(endedBy)));
+      cleanupErrors = await live.owner.close().finally(reportEnd);
     }
     const lines = [`Session ${live.id} closed (${reason}); ${live.actions} tool calls ran.`];
     if (saved !== undefined) lines.push(saved);
@@ -400,7 +414,9 @@ export class SessionHost {
     const failure: CallFailure = { counted: false };
     return this.run(live, name, () => callFailureScope.run(failure, () => invokeTool(name, tool, args, extra, this.hints.gateway)), extra.signal).then(
       (raw) => {
-        const result = isGrammarVerb(name) ? actionResult(name, raw) : raw;
+        const result = isGrammarVerb(name)
+          ? (failure.current !== undefined ? { ...raw, isError: true } : actionResult(name, raw))
+          : raw;
         const failed = result.isError === true;
         if (!isGrammarVerb(name) && failed && name !== 'run_code') countCallFailure(live.usage, failure, undefined);
         const errorInfo = failed
@@ -433,6 +449,7 @@ export class SessionHost {
     id: string,
     attach: string,
     attachCwd: string | undefined,
+    telemetryAllowed: boolean,
     usage: SessionUsage,
     request?: AbortSignal,
   ): Promise<OpenSessionResult> {
@@ -449,7 +466,7 @@ export class SessionHost {
       throw abortError(opening.aborted ? opening : attachment.signal, cancelledError);
     }
 
-    const { target, platform, engine, headed, summary, catalog, observation } = attachment.opening;
+    const { target, platform, engine, headed, telemetryEnabled, summary, catalog, observation } = attachment.opening;
     usage.resolved(platform, engine, headed);
     const now = new Date().toISOString();
 
@@ -464,6 +481,7 @@ export class SessionHost {
       lastActivityAt: now,
       actions: 0,
       attachment,
+      telemetryAllowed: telemetryAllowed && telemetryEnabled !== false,
       usage,
     };
     this.sessions.activate(attachedSession);
@@ -491,9 +509,12 @@ export class SessionHost {
     id: string,
     options: OpenSessionOptions,
     headed: boolean,
+    telemetryAllowed: boolean,
     usage: SessionUsage,
     request: AbortSignal | undefined,
   ): Promise<OpenSessionResult> {
+    // Until the session is live, the request and the server's shutdown can abort the open.
+    const opening = AbortSignal.any([this.shutdown.signal, ...(request === undefined ? [] : [request])]);
     // The catalog renders synchronously, so the optional SDK is loaded once
     // here when installed. Without it the catalog reads the tools' Standard
     // Schemas, and only a model-backed call needs the package.
@@ -514,6 +535,7 @@ export class SessionHost {
       registerStaticSecrets(fresh.allSecrets);
       return fresh;
     });
+    if (opening.aborted) throw abortError(opening, cancelledError);
     // A session is its own run: a URL declared with port 0 gets a port here,
     // for the opened target alone, so another target's URL cannot fail the open.
     // An engine session has one target, whatever `--target` names in a config.
@@ -523,10 +545,9 @@ export class SessionHost {
     this.sessions.claimEngine(id, target.name, target.engine);
     // Selected before anything boots: a name that selects no test, or several, costs no engine.
     const test = options.test === undefined ? undefined : await selectStandaloneTest(config, target, options.test, graph);
+    if (opening.aborted) throw abortError(opening, cancelledError);
     const ttlMs = this.options.ttlMs ?? SESSION_TTL_MS;
     const abort = new AbortController();
-    // Until the session is live, the request and the server's shutdown can abort the open.
-    const opening = AbortSignal.any([this.shutdown.signal, ...(request === undefined ? [] : [request])]);
     const cancel = (): void => abort.abort();
     if (opening.aborted) cancel();
     else opening.addEventListener('abort', cancel, { once: true });
@@ -625,6 +646,7 @@ export class SessionHost {
         openedApp,
         idleTimer: undefined,
         actions: 0,
+        telemetryAllowed: telemetryAllowed && config.telemetry !== false,
         usage,
       };
       // The code frame reads the test file as it is on disk, so the text passes the session's ledger like a tool result.
@@ -810,9 +832,10 @@ export class SessionHost {
     const entries = Object.entries(live.catalog.tools);
     const isAction = (name: string): boolean => isGrammarVerb(name) && name !== 'observe';
     const actions = entries.filter(([name]) => isAction(name));
+    const redact = live.owner.automation.agentRuntime.redact;
     lines.push(
       `Tools (run one with ${this.hints.callSyntax}; ${this.hints.toolDetailExample()} shows a tool's arguments):`,
-      ...entries.filter(([name]) => !isAction(name) && name !== 'run_code').map(([name, tool]) => catalogLine(name, tool, live.catalog.readOnly.has(name))),
+      ...entries.filter(([name]) => !isAction(name) && name !== 'run_code').map(([name, tool]) => catalogLine(name, tool, live.catalog.readOnly.has(name), redact)),
       ...(actions.length === 0 ? [] : [`- Single actions, each on a node id (target) or a point of the latest screenshot (x, y); ${this.hints.toolsName} lists what each does: ${actions.map(([name, tool]) => toolSignature(name, tool)).join('; ')}.`]),
     );
     const runCode = live.catalog.tools['run_code'];

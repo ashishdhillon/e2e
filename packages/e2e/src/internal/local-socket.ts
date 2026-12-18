@@ -1,7 +1,7 @@
 /**
  * Shared local-IPC primitives for background processes (`e2e run --step` and
  * `e2e session`): user-private directory creation/verification, socket probing,
- * exclusive lockfile claiming, and line-delimited JSON reading.
+ * exclusive lockfile claiming, and bounded line-delimited JSON reading.
  */
 
 import fs from 'node:fs';
@@ -11,6 +11,13 @@ import { ConfigurationError } from '@e2e-dev/core/lib/internal/errors';
 
 /** A claim lock older than this was left by a process killed mid-claim. */
 const STALE_LOCK_MS = 10_000;
+/** How long a socket reachability probe waits before treating the peer as unresponsive. */
+const PROBE_TIMEOUT_MS = 2_000;
+/** Default ceiling on one buffered IPC line (64 MiB), enough for screenshots while capping memory. */
+const DEFAULT_MAX_LINE_BYTES = 64 * 1024 * 1024;
+
+/** Result of probing a local socket or named pipe. */
+export type SocketProbe = 'listening' | 'absent' | 'error';
 
 /** True while `lockPath` exists and is younger than `STALE_LOCK_MS` (a peer is actively claiming). */
 export function isLockFresh(lockPath: string): boolean {
@@ -28,7 +35,7 @@ export function ensurePrivateDir(dir: string): string {
   } catch (cause) {
     const code = (cause as NodeJS.ErrnoException).code;
     if (code !== 'EEXIST' && code !== 'ENOTDIR') throw cause;
-    throw new ConfigurationError('POLICY_DENIED', `${dir} must be a directory, and a file is in the way; remove it or choose another path and run again`, { cause });
+    throw new ConfigurationError('POLICY_DENIED', `${dir} must be a directory, and a file is in the way; remove it or set E2E_SESSION_DIR to another path and run again`, { cause });
   }
   const uid = process.getuid?.();
   if (uid !== undefined) {
@@ -36,22 +43,45 @@ export function ensurePrivateDir(dir: string): string {
     if (!stat.isDirectory() || stat.uid !== uid || (stat.mode & 0o077) !== 0) {
       throw new ConfigurationError(
         'POLICY_DENIED',
-        `${dir} must be a directory only you can open (mode 0700); remove it or fix its permissions and run again`,
+        `${dir} must be a directory only you can open (mode 0700); remove it, fix its permissions, or set E2E_SESSION_DIR to a private path and run again`,
       );
     }
   }
   return dir;
 }
 
-/** Probes whether a process is currently listening on `socket`. */
-export function isSocketListening(socket: string): Promise<boolean> {
+/**
+ * Probes `socket` within `timeoutMs`: `listening` when a peer accepts,
+ * `absent` only on `ENOENT` or `ECONNREFUSED`, and `error` on timeouts or
+ * indeterminate errors (resource limits, permissions). Always destroys the
+ * probe socket immediately so a wedged peer cannot hold it open.
+ */
+export function probeSocket(socket: string, timeoutMs = PROBE_TIMEOUT_MS, signal?: AbortSignal): Promise<SocketProbe> {
+  if (signal?.aborted === true) return Promise.resolve('error');
   return new Promise((resolve) => {
-    const connection = net.connect(socket, () => {
-      connection.end();
-      resolve(true);
+    let settled = false;
+    const finish = (status: SocketProbe): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+      connection.destroy();
+      resolve(status);
+    };
+    const onAbort = (): void => finish('error');
+    const timer = setTimeout(() => finish('error'), timeoutMs);
+    timer.unref();
+    const connection = net.connect(socket, () => finish('listening'));
+    connection.on('error', (cause: NodeJS.ErrnoException) => {
+      finish(cause.code === 'ENOENT' || cause.code === 'ECONNREFUSED' ? 'absent' : 'error');
     });
-    connection.on('error', () => resolve(false));
+    signal?.addEventListener('abort', onAbort, { once: true });
   });
+}
+
+/** Probes whether a process is currently listening on `socket`. */
+export async function isSocketListening(socket: string, timeoutMs = PROBE_TIMEOUT_MS): Promise<boolean> {
+  return (await probeSocket(socket, timeoutMs)) === 'listening';
 }
 
 /** Removes a POSIX socket file; Windows named pipes vanish with their process. */
@@ -118,7 +148,8 @@ export async function claimSocket(
       await listen();
     } catch (cause) {
       if ((cause as NodeJS.ErrnoException).code !== 'EADDRINUSE') throw cause;
-      if (process.platform === 'win32' || (await isSocketListening(address.socket))) throw busy(cause);
+      // Only reclaim a POSIX socket whose probe confirmed nothing listens on it.
+      if (process.platform === 'win32' || (await probeSocket(address.socket)) !== 'absent') throw busy(cause);
       removeSocket(address.socket);
       await listen();
     }
@@ -144,17 +175,54 @@ export function parseLine<T>(line: string, schema: z.ZodType<T>): T | undefined 
   }
 }
 
-/** Delivers complete lines even when split across chunks. Return false from receive to stop reading. */
-export function readSocketLines(socket: Socket, receive: (line: string, buffered: string) => boolean): void {
+export interface ReadSocketLinesOptions {
+  /** Maximum UTF-8 bytes accepted for one line (or a getter so limits can grow after authentication). */
+  readonly maxBytes?: number | (() => number) | undefined;
+}
+
+/**
+ * Delivers complete lines even when split across chunks. Return false from
+ * `receive` to stop reading. Destroys `socket` if a single buffered line
+ * exceeds `maxBytes`.
+ */
+export function readSocketLines(
+  socket: Socket,
+  receive: (line: string, buffered: string) => boolean,
+  options: ReadSocketLinesOptions = {},
+): void {
   let buffer = '';
+  let scanned = 0;
   socket.setEncoding('utf8');
+  const limit = (): number => {
+    const raw = options.maxBytes;
+    if (typeof raw === 'function') return raw();
+    return raw ?? DEFAULT_MAX_LINE_BYTES;
+  };
 
   const read = (chunk: string): void => {
     buffer += chunk;
 
-    for (let end = buffer.indexOf('\n'); end !== -1; end = buffer.indexOf('\n')) {
+    for (;;) {
+      const end = buffer.indexOf('\n', scanned);
+      if (end === -1) {
+        if (Buffer.byteLength(buffer, 'utf8') > limit()) {
+          socket.off('data', read);
+          socket.destroy();
+          return;
+        }
+        scanned = buffer.length;
+        return;
+      }
+
       const line = buffer.slice(0, end);
       buffer = buffer.slice(end + 1);
+      scanned = 0;
+
+      if (Buffer.byteLength(line, 'utf8') > limit()) {
+        socket.off('data', read);
+        socket.destroy();
+        return;
+      }
 
       if (receive(line, buffer)) {
         continue;

@@ -21,7 +21,7 @@ import type { SessionHost } from '../host.ts';
 import type { CallResultWithMeta } from '../info.ts';
 import { redirectProcessOutput, SessionOutput } from '../output.ts';
 import { createProjectSessionHost, guardSessionProcess, readProjectTelemetry } from '../process.ts';
-import { daemonSocketPath, generateDaemonToken, readDaemonMeta, sessionAddress, writeDaemonMeta, type DaemonMeta } from './socket.ts';
+import { daemonSocketPath, generateDaemonToken, pruneScopeLogs, readDaemonMeta, sessionAddress, writeDaemonMeta, type DaemonMeta } from './socket.ts';
 import { ClientHello, DaemonRequest, SESSION_PROTOCOL, type DaemonReply } from './wire.ts';
 
 const DAEMON_STOPPING = 'the session daemon is shutting down; run e2e session open to start a new one';
@@ -32,6 +32,13 @@ const DEFAULT_STARTUP_GRACE_MS = 30_000;
 const SHUTDOWN_FLUSH_MS = 2_000;
 /** How long a client has to send a valid `hello`, so an idle unauthenticated socket cannot keep the daemon alive. */
 const HANDSHAKE_TIMEOUT_MS = 5_000;
+/** Maximum line size accepted before authentication (8 KiB) and after (64 MiB). */
+const PRE_AUTH_MAX_BYTES = 8 * 1024;
+const POST_AUTH_MAX_BYTES = 64 * 1024 * 1024;
+/** Maximum simultaneous unauthenticated sockets allowed at once. */
+const MAX_UNAUTH_CONNECTIONS = 32;
+/** Shape of standard runner error codes (preserved through secret redaction). */
+const RUNNER_ERROR_CODE = /^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*$/;
 
 export interface ServeSessionOptions {
   readonly cwd: string;
@@ -46,12 +53,14 @@ export interface ServeSessionOptions {
   readonly startupGraceMs?: number | undefined;
   readonly telemetry?: Telemetry | undefined;
   readonly signal?: AbortSignal | undefined;
+  /** Keep stdout/stderr redirection and crash guards active through process exit (true for detached CLI daemons). */
+  readonly keepProcessGuards?: boolean | undefined;
   /** Test hook: runs once the daemon is listening and metadata has been written. */
   readonly onReady?: ((meta: DaemonMeta) => void) | undefined;
 }
 
 /** Redirects stdout and stderr through `SessionOutput` into a `0o600` log file descriptor. */
-function claimDaemonOutput(logPath: string): { output: SessionOutput; close: () => void } {
+function claimDaemonOutput(logPath: string): { output: SessionOutput; close: (restoreStreams: boolean) => void } {
   const fd = fs.openSync(logPath, 'a', 0o600);
   const sink = (text: string, callback?: () => void): boolean => {
     try {
@@ -66,8 +75,9 @@ function claimDaemonOutput(logPath: string): { output: SessionOutput; close: () 
   const restore = redirectProcessOutput(output);
   return {
     output,
-    close: () => {
+    close: (restoreStreams) => {
       output.end();
+      if (!restoreStreams) return;
       restore();
       try {
         fs.closeSync(fd);
@@ -95,15 +105,23 @@ const PROTOCOL_KEYS: ReadonlySet<string> = new Set([
   'sessionId',
   'id',
   'mimeType',
+  'telemetryDisabled',
 ]);
 
 /**
- * Skips protocol discriminators/IDs and inline base64 image payloads during
- * reply redaction. A call's `outputDir` is where the client saves images, and
- * `call` drops one that holds a secret, so it passes through as written.
+ * Skips protocol discriminators/IDs, standard runner error codes, and inline
+ * base64 image payloads during reply redaction. A call's `outputDir` is where
+ * the client saves images, and `call` drops one that holds a secret, so it
+ * passes through as written.
  */
 function skipProtocolField(key: string, parent: Record<string, unknown>): boolean {
-  return PROTOCOL_KEYS.has(key) || (key === 'data' && parent['type'] === 'image') || (key === 'outputDir' && parent['type'] === 'called');
+  if (PROTOCOL_KEYS.has(key)) return true;
+  if (key === 'data' && parent['type'] === 'image') return true;
+  if (key === 'outputDir' && parent['type'] === 'called') return true;
+  if ((key === 'code' || key === 'errorCode') && typeof parent[key] === 'string' && RUNNER_ERROR_CODE.test(parent[key])) {
+    return true;
+  }
+  return false;
 }
 
 /** Redacts every user string in `reply` while preserving protocol discriminators and image bytes. */
@@ -124,6 +142,21 @@ function errorReply(cause: unknown, requestId?: string): Extract<DaemonReply, { 
 /** The refusal of a daemon that is shutting down, which the client may take to another daemon. */
 function stoppingReply(requestId?: string): Extract<DaemonReply, { type: 'error' }> {
   return { ...errorReply(new ConfigurationError('SESSION_OPEN', DAEMON_STOPPING), requestId), stopping: true };
+}
+
+/** Extracts `requestId` and `type` from a raw JSON line when schema parsing fails. */
+function rawRequestFields(line: string): { readonly requestId?: string | undefined; readonly type?: string | undefined } {
+  try {
+    const parsed: unknown = JSON.parse(line);
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return {};
+    const record = parsed as Record<string, unknown>;
+    return {
+      requestId: typeof record['requestId'] === 'string' && record['requestId'].length > 0 ? record['requestId'] : undefined,
+      type: typeof record['type'] === 'string' ? record['type'] : undefined,
+    };
+  } catch {
+    return {};
+  }
 }
 
 interface DaemonState {
@@ -152,6 +185,7 @@ async function dispatchDaemonRequest(
         ...(opened.engine === undefined ? {} : { engine: opened.engine }),
         headed: opened.headed,
         ...(opened.outputDir === undefined ? {} : { outputDir: opened.outputDir }),
+        ...(state.options.telemetry?.disabledBy === 'config' ? { telemetryDisabled: true as const } : {}),
         text: opened.text,
       };
     }
@@ -215,8 +249,10 @@ export async function serveSessionDaemon(options: ServeSessionOptions): Promise<
   let stopping = false;
   let everOpened = false;
   let inFlightRequests = 0;
+  let unauthConnections = 0;
 
   const connections = new Set<net.Socket>();
+  const allActiveCalls = new Set<AbortController>();
   const openWaiters = new Set<{ readonly socket: net.Socket; readonly requestId: string }>();
 
   let resolveStop!: (reason: string) => void;
@@ -227,6 +263,7 @@ export async function serveSessionDaemon(options: ServeSessionOptions): Promise<
   const requestStop = (reason: string): void => {
     if (stopping) return;
     stopping = true;
+    for (const controller of allActiveCalls) controller.abort();
     resolveStop(reason);
   };
 
@@ -333,7 +370,28 @@ export async function serveSessionDaemon(options: ServeSessionOptions): Promise<
   const onAbortSignal = (): void => requestStop('signal received');
   options.signal?.addEventListener('abort', onAbortSignal, { once: true });
 
+  const versionMismatchError = (clientVersion: string, requestId?: string): Extract<DaemonReply, { type: 'error' }> =>
+    errorReply(
+      new ConfigurationError(
+        'SESSION_DAEMON_MISMATCH',
+        `running session daemon is e2e ${options.version}, while this CLI is ${clientVersion}; run e2e session close --all${options.configPath === undefined ? '' : ` --config ${options.configPath}`} before opening or driving sessions`,
+      ),
+      requestId,
+    );
+
   const server = net.createServer((client) => {
+    if (unauthConnections >= MAX_UNAUTH_CONNECTIONS) {
+      client.destroy();
+      return;
+    }
+    unauthConnections += 1;
+    let authenticated = false;
+    const markAuthenticated = (): void => {
+      if (authenticated) return;
+      authenticated = true;
+      unauthConnections = Math.max(0, unauthConnections - 1);
+    };
+
     connections.add(client);
     const activeCalls = new Map<string, AbortController>();
     let clientVersion: string | undefined;
@@ -343,8 +401,12 @@ export async function serveSessionDaemon(options: ServeSessionOptions): Promise<
     client.on('error', () => undefined);
     client.once('close', () => {
       clearTimeout(handshake);
+      markAuthenticated();
       connections.delete(client);
-      for (const controller of activeCalls.values()) controller.abort();
+      for (const controller of activeCalls.values()) {
+        allActiveCalls.delete(controller);
+        controller.abort();
+      }
       activeCalls.clear();
       checkAutoExit();
     });
@@ -361,19 +423,14 @@ export async function serveSessionDaemon(options: ServeSessionOptions): Promise<
       }
 
       // Allow `list` and `close` across CLI upgrades on the same protocol so users are never locked out of running daemons.
-      if (clientVersion !== options.version && request.type !== 'list' && request.type !== 'close') {
-        await writeReply(client, errorReply(
-          new ConfigurationError(
-            'SESSION_DAEMON_MISMATCH',
-            `running session daemon is e2e ${options.version}, while this CLI is ${clientVersion}; run e2e session close --all${options.configPath === undefined ? '' : ` --config ${options.configPath}`} before opening or driving sessions`,
-          ),
-          request.requestId,
-        ));
+      if (clientVersion !== undefined && clientVersion !== options.version && request.type !== 'list' && request.type !== 'close') {
+        await writeReply(client, versionMismatchError(clientVersion, request.requestId));
         return;
       }
 
       const cancel = new AbortController();
       activeCalls.set(request.requestId, cancel);
+      allActiveCalls.add(cancel);
       inFlightRequests += 1;
 
       const waiter = request.type === 'open' ? { socket: client, requestId: request.requestId } : undefined;
@@ -387,63 +444,85 @@ export async function serveSessionDaemon(options: ServeSessionOptions): Promise<
 
       try {
         const reply = await output.duringCall(() => dispatchDaemonRequest(state, request, cancel.signal));
-        if (request.type === 'open' && reply.type === 'opened' && (cancel.signal.aborted || client.destroyed || client.writableEnded || client.readableEnded)) {
-          await state.host.close('cancelled by the user', reply.sessionId).catch(() => undefined);
-          state.updateMeta();
-          await writeReply(client, errorReply(cancelledError(), request.requestId));
-          return;
+        if (request.type === 'open' && reply.type === 'opened') {
+          if (cancel.signal.aborted || client.destroyed || client.writableEnded || client.readableEnded) {
+            await state.host.close('cancelled by the user', reply.sessionId).catch(() => undefined);
+            state.updateMeta();
+            await writeReply(client, errorReply(cancelledError(), request.requestId));
+            return;
+          }
+          if (!state.host.isLive(reply.sessionId)) {
+            await writeReply(client, errorReply(cancelledError(), request.requestId));
+            return;
+          }
         }
         await writeReply(client, reply);
       } catch (cause) {
         await writeReply(client, errorReply(cause, request.requestId));
       } finally {
         activeCalls.delete(request.requestId);
+        allActiveCalls.delete(cancel);
         if (waiter !== undefined) openWaiters.delete(waiter);
         inFlightRequests -= 1;
         checkAutoExit();
       }
     };
 
-    readSocketLines(client, (line) => {
-      if (line === '') return true;
-      if (clientVersion === undefined) {
-        const hello = parseLine(line, ClientHello);
-        if (hello === undefined) {
-          client.destroy();
-          return false;
+    readSocketLines(
+      client,
+      (line) => {
+        if (line === '') return true;
+        if (clientVersion === undefined) {
+          const hello = parseLine(line, ClientHello);
+          if (hello === undefined) {
+            client.destroy();
+            return false;
+          }
+          if (!tokensMatch(token, hello.token)) {
+            void writeReply(client, errorReply(new ConfigurationError('POLICY_DENIED', 'session daemon rejected an invalid client token')))
+              .then(() => client.destroy());
+            return false;
+          }
+          clearTimeout(handshake);
+          markAuthenticated();
+          if (hello.protocol !== SESSION_PROTOCOL) {
+            const mismatch = new ConfigurationError(
+              'SESSION_DAEMON_MISMATCH',
+              `running session daemon speaks protocol ${SESSION_PROTOCOL}, while this CLI speaks ${hello.protocol}; stop pid ${process.pid} and retry`,
+            );
+            void writeReply(client, errorReply(mismatch)).then(() => client.destroy());
+            return false;
+          }
+          // Refused at the handshake, before any request, so `e2e session open` knows to wait for a replacement.
+          if (stopping) {
+            void writeReply(client, stoppingReply()).then(() => client.destroy());
+            return false;
+          }
+          clientVersion = hello.version;
+          void writeReply(client, {
+            type: 'hello',
+            protocol: SESSION_PROTOCOL,
+            version: options.version,
+            ...(options.telemetry?.disabledBy === 'config' ? { telemetryDisabled: true as const } : {}),
+          });
+          return true;
         }
-        if (!tokensMatch(token, hello.token)) {
-          void writeReply(client, errorReply(new ConfigurationError('POLICY_DENIED', 'session daemon rejected an invalid client token')))
-            .then(() => client.destroy());
-          return false;
-        }
-        clearTimeout(handshake);
-        if (hello.protocol !== SESSION_PROTOCOL) {
-          const mismatch = new ConfigurationError(
-            'SESSION_DAEMON_MISMATCH',
-            `running session daemon speaks protocol ${SESSION_PROTOCOL}, while this CLI speaks ${hello.protocol}; stop pid ${process.pid} and retry`,
-          );
-          void writeReply(client, errorReply(mismatch)).then(() => client.destroy());
-          return false;
-        }
-        // Refused at the handshake, before any request, so `e2e session open` knows to wait for a replacement.
-        if (stopping) {
-          void writeReply(client, stoppingReply()).then(() => client.destroy());
-          return false;
-        }
-        clientVersion = hello.version;
-        void writeReply(client, { type: 'hello', protocol: SESSION_PROTOCOL, version: options.version });
-        return true;
-      }
 
-      const request = parseLine(line, DaemonRequest);
-      if (request === undefined) {
-        void writeReply(client, errorReply(new ConfigurationError('INVALID_ARGUMENT', 'malformed session request')));
+        const request = parseLine(line, DaemonRequest);
+        if (request === undefined) {
+          const raw = rawRequestFields(line);
+          if (clientVersion !== options.version && raw.type !== 'list' && raw.type !== 'close') {
+            void writeReply(client, versionMismatchError(clientVersion, raw.requestId));
+          } else {
+            void writeReply(client, errorReply(new ConfigurationError('INVALID_ARGUMENT', 'malformed session request'), raw.requestId));
+          }
+          return true;
+        }
+        void handleRequest(request);
         return true;
-      }
-      void handleRequest(request);
-      return true;
-    });
+      },
+      { maxBytes: () => (clientVersion === undefined ? PRE_AUTH_MAX_BYTES : POST_AUTH_MAX_BYTES) },
+    );
   });
 
   try {
@@ -467,6 +546,7 @@ export async function serveSessionDaemon(options: ServeSessionOptions): Promise<
         },
       },
     );
+    pruneScopeLogs(address.dir, address.id, logPath);
     output.log(`e2e session: [info] daemon ${options.version} listening for ${options.scope}`);
     options.onReady?.(buildMeta());
 
@@ -516,7 +596,8 @@ export async function serveSessionDaemon(options: ServeSessionOptions): Promise<
   } finally {
     clearTimeout(startupTimer);
     options.signal?.removeEventListener('abort', onAbortSignal);
-    guard.dispose();
-    claimedOutput.close();
+    const restore = options.keepProcessGuards !== true;
+    if (restore) guard.dispose();
+    claimedOutput.close(restore);
   }
 }

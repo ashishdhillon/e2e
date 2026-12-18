@@ -87,11 +87,33 @@ export function actionResult(name: string, result: McpToolResult): McpToolResult
   return lead !== undefined && isFailedResult(name, lead.text) ? { ...result, isError: true } : result;
 }
 
-/** The same result with every text part passed through `redact`; image parts pass through unchanged. */
+/** Normalizes an image MIME type to a closed set, stripping any parameters that could carry secrets. */
+function normalizeImageMimeType(mimeType: string): string {
+  const base = mimeType.toLowerCase().split(';')[0]?.trim();
+  switch (base) {
+    case 'image/png':
+      return 'image/png';
+    case 'image/jpeg':
+    case 'image/jpg':
+      return 'image/jpeg';
+    case 'image/webp':
+      return 'image/webp';
+    case 'image/gif':
+      return 'image/gif';
+    default:
+      return 'application/octet-stream';
+  }
+}
+
+/** The same result with every text part passed through `redact` and every image MIME type normalized. */
 export function redactResult(result: McpToolResult, redact: (text: string) => string): McpToolResult {
   return {
     ...result,
-    content: result.content.map((part) => (part.type === 'text' ? { type: 'text', text: redact(part.text) } : part)),
+    content: result.content.map((part) =>
+      part.type === 'text'
+        ? { type: 'text', text: redact(part.text) }
+        : { type: 'image', data: part.data, mimeType: normalizeImageMimeType(part.mimeType) },
+    ),
   };
 }
 
@@ -226,13 +248,29 @@ export function toolContract(
 }
 
 const SCHEMA_MAPS = new Set(['properties', 'patternProperties', '$defs', 'definitions', 'dependentSchemas', 'dependentRequired', 'dependencies']);
-const SCHEMA_VALUES = new Set(['default', 'const', 'enum', 'examples']);
+const SCHEMA_VALUES = new Set(['default', 'const', 'enum', 'examples', 'example']);
+const SCHEMA_KEYWORDS = new Set([
+  '$id', '$ref', '$schema', 'type', 'title', 'description', 'format', 'pattern', 'required',
+  'items', 'additionalItems', 'contains', 'additionalProperties', 'propertyNames',
+  'allOf', 'anyOf', 'oneOf', 'not', 'if', 'then', 'else',
+  'minimum', 'maximum', 'exclusiveMinimum', 'exclusiveMaximum', 'multipleOf',
+  'minLength', 'maxLength', 'minItems', 'maxItems', 'uniqueItems',
+  'minProperties', 'maxProperties', 'readOnly', 'writeOnly',
+  'contentEncoding', 'contentMediaType', 'nullable',
+]);
+const JSON_SCHEMA_TYPES = new Set(['string', 'number', 'integer', 'boolean', 'object', 'array', 'null']);
+
+function isSchemaTypeToken(value: unknown): boolean {
+  if (typeof value === 'string') return JSON_SCHEMA_TYPES.has(value);
+  return Array.isArray(value) && value.every((item) => typeof item === 'string' && JSON_SCHEMA_TYPES.has(item));
+}
 
 /**
- * Keep wire fields and schema keywords intact. Schema maps and literal data
- * have user-defined keys. A numeric secret in a JSON Schema keyword position
- * (such as `minimum` or `maxLength`) is omitted rather than turned into a
- * string, so the exported `JSONSchema7` stays valid.
+ * Keep wire fields and standard JSON Schema keywords intact. Schema maps,
+ * unknown extension keywords, and literal data have user-defined keys that are
+ * redacted. Standard `type` tokens stay valid JSON Schema even if a secret
+ * matches `"string"` or `"object"`, and numeric JSON Schema keywords matching
+ * a secret are omitted rather than rewritten to strings.
  */
 export function redactJsonValue(
   value: unknown,
@@ -256,17 +294,32 @@ export function redactJsonValue(
         entries.push([key, child]);
         continue;
       }
-      const name = mode === 'names' || mode === 'data' ? redact(key) : key;
-      let next = mode;
-      if (mode === 'wire' && key === 'inputSchema') next = 'schema';
-      if (mode === 'names') next = 'schema';
-      if (mode === 'schema' && SCHEMA_MAPS.has(key)) next = 'names';
-      if (mode === 'schema' && SCHEMA_VALUES.has(key)) next = 'data';
-      // Drop numeric JSON Schema keywords (minimum, maximum, maxLength, ...) that match a secret
-      // instead of rewriting them to a string, which would produce an invalid JSONSchema7.
-      if (next === 'schema' && typeof child === 'number' && redact(String(child)) !== String(child)) {
+      if (mode === 'schema') {
+        if (key === 'type' && isSchemaTypeToken(child)) {
+          entries.push([key, child]);
+          continue;
+        }
+        if (SCHEMA_MAPS.has(key)) {
+          entries.push([key, redactJsonValue(child, redact, skipKey, 'names')]);
+          continue;
+        }
+        if (SCHEMA_VALUES.has(key)) {
+          entries.push([key, redactJsonValue(child, redact, skipKey, 'data')]);
+          continue;
+        }
+        if (SCHEMA_KEYWORDS.has(key)) {
+          // Drop numeric JSON Schema keywords (minimum, maximum, maxLength, ...) that match a secret
+          // instead of rewriting them to a string, which would produce an invalid JSONSchema7.
+          if (typeof child === 'number' && redact(String(child)) !== String(child)) continue;
+          entries.push([key, redactJsonValue(child, redact, skipKey, 'schema')]);
+          continue;
+        }
+        // Unknown / custom extension keyword (e.g. x-* metadata): redact both key and payload as literal data.
+        entries.push([redact(key), redactJsonValue(child, redact, skipKey, 'data')]);
         continue;
       }
+      const name = mode === 'names' || mode === 'data' ? redact(key) : key;
+      const next = mode === 'wire' && key === 'inputSchema' ? 'schema' : mode === 'names' ? 'schema' : mode;
       entries.push([name, redactJsonValue(child, redact, skipKey, next)]);
     }
     return Object.fromEntries(entries);
@@ -421,7 +474,7 @@ function contentFromModelOutput(output: ModelOutput): McpContent[] | undefined {
           parts.push({ type: 'text', text: part.text });
         } else if (part.type === 'file' && part.data.type === 'data') {
           const data = typeof part.data.data === 'string' ? part.data.data : Buffer.from(new Uint8Array(part.data.data)).toString('base64');
-          parts.push({ type: 'image', data, mimeType: part.mediaType });
+          parts.push({ type: 'image', data, mimeType: normalizeImageMimeType(part.mediaType) });
         }
       }
       return parts.length === 0 ? undefined : parts;

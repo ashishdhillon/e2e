@@ -57,9 +57,9 @@ larger budget. [How agent steps work](/agent-steps) explains a step in full.
   on a built-in tool that declares fields, never runs. The model reads the refusal
   as the call's result and tries again.
 - The runner never evaluates model text as code, selectors, shell commands,
-  or config. The one exception is the MCP server's
-  [`run_code`](/reference/mcp#run_code): it runs a coding agent's JavaScript
-  in the server's Node process, unconfined, with the authority of a test
+  or config. The one exception is
+  [`run_code`](/reference/mcp#run_code) in `e2e mcp` and `e2e session`: it runs a coding agent's JavaScript
+  in the server or detached session daemon's Node process (or the held test worker when attached), unconfined, with the authority of a test
   file. What `run_code` returns has the exact value of each configured
   secret redacted. That is not a boundary: the code can read every
   configured secret and credential, from the config file, the environment, or

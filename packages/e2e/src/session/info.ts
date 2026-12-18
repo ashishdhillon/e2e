@@ -82,7 +82,7 @@ export function standaloneCatalogInfo(
 ): CatalogInfo {
   if (tool === undefined) {
     const lines = Object.entries(session.catalog.tools).map(([name, spec]) =>
-      catalogLine(name, spec, session.catalog.readOnly.has(name)),
+      catalogLine(name, spec, session.catalog.readOnly.has(name), session.redact),
     );
     const text = [
       `Session ${session.id} on target "${session.targetName}": ${Object.keys(session.catalog.tools).length} tools. Run one with ${hints.callSyntax}; ${hints.toolDetailExample()} shows a tool's arguments.`,

@@ -5,6 +5,7 @@
  */
 
 import { Command, Option } from 'commander';
+import { redactError } from '@e2e-dev/core/lib/run/secrecy';
 import { SESSION_BOUNDS } from '../session-tools/bounds.ts';
 import type { Telemetry } from '../telemetry/telemetry.ts';
 import { docsLine, examples } from './help.ts';
@@ -34,7 +35,7 @@ function jsonUsageErrors(argv: readonly string[]): boolean {
 
 /** Prints commander's usage error as the failure envelope every `e2e session --json` failure prints. */
 function writeUsageError(diagnostic: string): void {
-  const message = diagnostic.trim().replace(/^error: /, '');
+  const message = redactError(diagnostic.trim().replace(/^error: /, ''));
   process.stdout.write(`${JSON.stringify({ ok: false, code: 'INVALID_ARGUMENT', category: 'configuration', message }, null, 2)}\n`);
 }
 
@@ -76,6 +77,10 @@ export function registerSessionCommand(
       outputError: writeUsageError,
       // Drops the usage hint commander adds on stderr after the error.
       writeErr: () => undefined,
+    });
+  } else {
+    sessionCommand.configureOutput({
+      outputError: (diagnostic, write) => write(redactError(diagnostic)),
     });
   }
 

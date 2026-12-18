@@ -937,6 +937,7 @@ export class TargetExecutor implements SerialHost {
             runId: this.runId,
             target: this.target,
             headed: this.options.headed,
+            telemetryEnabled: (this.config as { readonly telemetry?: boolean }).telemetry !== false,
             runRecordsVideo: video !== undefined,
             notice,
             services: this.services,
