@@ -269,11 +269,13 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     const doc = root.ownerDocument;
     const visit = (
       container: Element | ShadowRoot,
+      inheritedVisibility: string,
     ): { readonly kind: 'element'; readonly element: Element } | { readonly kind: 'text'; readonly box: { readonly x: number; readonly y: number; readonly width: number; readonly height: number } } | null => {
       const assigned = container instanceof HTMLSlotElement ? container.assignedNodes() : [];
       const nodes: readonly Node[] = assigned.length > 0 ? assigned : Array.from(container.childNodes);
       for (const child of nodes) {
         if (child.nodeType === 3) {
+          if (inheritedVisibility !== 'visible') continue;
           const range = doc.createRange();
           range.selectNode(child);
           const box = firstArea(Array.from(range.getClientRects()));
@@ -281,23 +283,26 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
           continue;
         }
         if (!(child instanceof Element)) continue;
-        if (firstArea(Array.from(child.getClientRects())) !== null) return { kind: 'element', element: child };
         const style = getComputedStyle(child);
+        if (style.display === 'none') continue;
+        const hasArea = firstArea(Array.from(child.getClientRects())) !== null;
+        if (style.visibility === 'visible' && hasArea) return { kind: 'element', element: child };
         const clipsContent = style.overflowX === 'hidden' || style.overflowY === 'hidden' || style.overflowX === 'clip' || style.overflowY === 'clip';
-        if (style.display !== 'none' && (style.display === 'contents' || !clipsContent)) {
-          const nested = visit(child);
+        if (style.display === 'contents' || !clipsContent || hasArea) {
+          const nested = visit(child, style.visibility);
           if (nested !== null) return nested;
         }
         const shadow = shadowOf(child);
         if (shadow !== null) {
-          const inShadow = visit(shadow);
+          const inShadow = visit(shadow, style.visibility);
           if (inShadow !== null) return inShadow;
         }
       }
       return null;
     };
+    const rootVisibility = getComputedStyle(root).visibility;
     const shadow = shadowOf(root);
-    return shadow !== null ? visit(shadow) : visit(root);
+    return shadow !== null ? visit(shadow, rootVisibility) : visit(root, rootVisibility);
   };
   /** Scrolls scrollable ancestors of `anchor` so a text-only `display: contents` box lands in view (or at `block` when `force` is true). */
   const scrollBoxIntoView = (
@@ -314,28 +319,13 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       if (block === 'end') return pos + size - high;
       return pos + size / 2 - (low + (high - low) / 2);
     };
-    const isViewportFixed = (el: Element): boolean => {
-      for (let anc = flatParent(el); anc !== null; anc = flatParent(anc)) {
-        const s = getComputedStyle(anc);
-        if (
-          s.transform !== 'none'
-          || s.filter !== 'none'
-          || s.backdropFilter !== 'none'
-          || s.perspective !== 'none'
-          || s.contain.includes('paint')
-          || s.contain.includes('layout')
-          || /\b(transform|filter|perspective|backdrop-filter)\b/.test(s.willChange)
-        ) {
-          return false;
-        }
-      }
-      return true;
-    };
-    if (getComputedStyle(anchor).position === 'fixed' && isViewportFixed(anchor)) return;
+    const isViewportFixed = (el: Element): boolean => !(el instanceof HTMLElement) || el.offsetParent === null;
+    const anchorStyle = getComputedStyle(anchor);
+    if (anchorStyle.display !== 'contents' && anchorStyle.position === 'fixed' && isViewportFixed(anchor)) return;
     for (let at = flatParent(anchor); at !== null; at = flatParent(at)) {
       const isRoot = at === scrolling;
       const style = getComputedStyle(at);
-      const stopsAtFixed = style.position === 'fixed' && isViewportFixed(at);
+      const stopsAtFixed = style.display !== 'contents' && style.position === 'fixed' && isViewportFixed(at);
       const canY = (isRoot || (style.overflowY !== 'visible' && style.overflowY !== 'clip')) && at.scrollHeight > at.clientHeight;
       const canX = (isRoot || (style.overflowX !== 'visible' && style.overflowX !== 'clip')) && at.scrollWidth > at.clientWidth;
       if (!canX && !canY) {

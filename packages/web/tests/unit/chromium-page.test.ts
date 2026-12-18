@@ -1443,6 +1443,23 @@ describe('CdpPage regressions on real Chromium', () => {
       await performOnNode(own, reg, await findRef('#dc-shadow-text'), { kind: 'tap' }, call(2_000));
       await performOnNode(own, reg, await findRef('#dc-mixed'), { kind: 'tap' }, call(2_000));
       expect(await own.evaluateMainWorld(own.mainFrame, `window.dcHits`)).toEqual(['sh', 'text', 'mixed']);
+
+      // A visibility:hidden shadow child before a visible <slot> must not steal aiming, and a position:fixed box inside
+      // an offscreen CSS translate/contain:strict containing block must still scroll into view.
+      await own.evaluateMainWorld(
+        own.mainFrame,
+        `(() => {
+          document.body.innerHTML =
+            '<x-hid-host id="dc-hid" style="display:contents"><button style="padding:10px" onclick="window.dcExtra.push(\\'slot\\')">Visible slot</button></x-hid-host>'
+            + '<div style="margin-top:2000px;height:60px;translate:0 0"><div style="position:fixed;inset:0"><button id="dc-fixed-tr" style="display:contents" onclick="window.dcExtra.push(\\'fixed-tr\\')">Fixed in translate</button></div></div>';
+          window.dcExtra = [];
+          const r = document.querySelector('#dc-hid').attachShadow({ mode: 'open' });
+          r.innerHTML = '<div style="visibility:hidden;width:120px;height:40px">Hidden</div><slot></slot>';
+        })()`,
+      );
+      await performOnNode(own, reg, await findRef('#dc-hid'), { kind: 'tap' }, call(2_000));
+      await performOnNode(own, reg, await findRef('#dc-fixed-tr'), { kind: 'tap' }, call(2_000));
+      expect(await own.evaluateMainWorld(own.mainFrame, `window.dcExtra`)).toEqual(['slot', 'fixed-tr']);
     } finally {
       await own.close();
     }
