@@ -52,8 +52,8 @@ describe('CDP session recovery', () => {
   });
 
   /** Registers the host before the context opens, so a failed setup cannot leak Chrome. */
-  async function host(): Promise<RemoteChrome> {
-    const remote = await launchRemoteChrome();
+  async function host(extraArgs: readonly string[] = []): Promise<RemoteChrome> {
+    const remote = await launchRemoteChrome(extraArgs);
     activeHosts.add(remote);
     return remote;
   }
@@ -778,12 +778,15 @@ describe('CDP session recovery', () => {
   });
 
   it('settles existing out-of-process iframe sessions on reconnect so the first screenshot succeeds', async () => {
-    const remote = await host();
+    const remote = await host(['--site-per-process']);
     const { handle } = await start({ cdpEndpoint: () => remote.endpoint, reconnectEndpoint: () => remote.endpoint });
     const crossOrigin = app.url.replace('127.0.0.1', 'localhost');
     const page = await testPage(handle);
     await page.setContent(`<main><h1>Frame host</h1><iframe src="${crossOrigin}/form" style="width:200px;height:120px"></iframe></main>`);
-    await expect.poll(() => chromiumOf(handle).target(undefined).page.frames().filter((frame) => frame.mainWorldId !== undefined).length).toBe(2);
+    await expect.poll(() => {
+      const cdpPage = chromiumOf(handle).target(undefined).page;
+      return cdpPage.frames().find((frame) => frame.url.endsWith('/form') && frame.mainWorldId !== undefined && frame.session.sessionId !== cdpPage.session.sessionId) !== undefined;
+    }).toBe(true);
     for (let round = 0; round < 3; round += 1) {
       connectionOf(handle).close();
       const shot = await handle.artifacts.screenshot({}, operation());

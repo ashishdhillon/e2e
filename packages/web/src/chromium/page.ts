@@ -650,6 +650,9 @@ export class CdpPage {
         if (onAbort !== undefined) settleSignal?.removeEventListener('abort', onAbort);
         if (!settled) break;
       }
+      if (page.isClosed()) {
+        throw new EngineError('ENGINE_FAILURE', 'the page closed while attaching', { retryable: false });
+      }
     } catch (cause) {
       page.markClosed();
       throw cause;
@@ -1550,7 +1553,7 @@ export class CdpPage {
               while (start > 0 && URL.parse(entries[start - 1]!.url)?.origin === targetOrigin) start -= 1;
               expectedNavIndex = targetIndex - start;
             }
-            const snap = { before, documents, within: this.withinDocument, expectedNavIndex };
+            const snap = { before, documents, within: this.withinDocument, expectedNavIndex, entryId: entry.id };
             await this.session.send('Page.navigateToHistoryEntry', { entryId: entry.id });
             return { entryUrl: entry.url, snapshot: snap };
           },
@@ -1575,7 +1578,14 @@ export class CdpPage {
           const nowIndex = await readNavIndex();
           if (this.documents !== snapshot.documents) break;
           if (this.hasOpenDialog()) continue;
-          if (snapshot.expectedNavIndex === undefined || nowIndex === snapshot.expectedNavIndex) {
+          let matched = snapshot.expectedNavIndex === undefined || nowIndex === snapshot.expectedNavIndex;
+          if (!matched && nowIndex === undefined) {
+            const history = await this.session.send('Page.getNavigationHistory');
+            if (this.documents !== snapshot.documents) break;
+            if (this.hasOpenDialog()) continue;
+            matched = history.entries[history.currentIndex]?.id === snapshot.entryId;
+          }
+          if (matched) {
             reachedEntry = true;
             break;
           }

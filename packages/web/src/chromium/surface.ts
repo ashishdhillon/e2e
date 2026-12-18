@@ -897,15 +897,20 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
   /** Connection recovery and earlier tab changes share the caller's deadline. */
   private async ready(operation: EngineCall, label: string): Promise<ConnectionBudget> {
     const downloadSignal = downloadCancelSignal();
+    const baseSignal = AbortSignal.any([operation.signal, this.lifetime.signal]);
     const signal = downloadSignal === undefined
-      ? AbortSignal.any([operation.signal, this.lifetime.signal])
-      : AbortSignal.any([operation.signal, this.lifetime.signal, downloadSignal]);
+      ? baseSignal
+      : AbortSignal.any([baseSignal, downloadSignal]);
     if (signal.aborted) throw callAborted(signal, label);
     if (this.failure !== undefined) throw this.failure;
     const endsAt = Date.now() + operation.timeoutMs;
     const binding = this.binding;
     if (this.persistentBinding !== undefined && (this.reconnecting !== undefined || (binding !== undefined && !binding.browser.isConnected()))) {
-      await withConnectionBudget({ signal, timeoutMs: operation.timeoutMs }, label, (remaining) => this.reconnect(remaining()));
+      await raceAbort(
+        () => withConnectionBudget({ signal: baseSignal, timeoutMs: operation.timeoutMs }, label, (remaining) => this.reconnect(remaining(), signal)),
+        signal,
+        label,
+      );
     }
     const settling = endsAt - Date.now();
     if (settling > 0) await withConnectionBudget({ signal, timeoutMs: settling }, label, () => this.tabWork);
@@ -934,7 +939,7 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
    * targets, verified before anything is published. A page clock cannot be
    * carried across, so a handle that used one fails instead.
    */
-  private reconnect(budget: ConnectionBudget): Promise<void> {
+  private reconnect(budget: ConnectionBudget, waitSignal: AbortSignal = budget.signal): Promise<void> {
     this.reconnecting ??= this.recover(budget).then(
       () => { this.reconnecting = undefined; },
       (cause: unknown) => {
@@ -944,7 +949,7 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
         throw error;
       },
     );
-    return raceAbort(this.reconnecting, budget.signal, 'CDP recovery');
+    return raceAbort(this.reconnecting, waitSignal, 'CDP recovery');
   }
 
   private async recover(budget: ConnectionBudget): Promise<void> {
