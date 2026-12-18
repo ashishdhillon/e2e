@@ -1252,11 +1252,13 @@ describe('CdpPage regressions on real Chromium', () => {
 
       const multiRef = await findRef('#multi');
       await performOnNode(own, reg, multiRef, { kind: 'clear' }, call());
+      expect(await own.evaluateMainWorld(own.mainFrame, `document.querySelector('#multi').textContent`)).toBe('');
       await performOnNode(own, reg, multiRef, { kind: 'fill', value: 'Fresh', sensitive: false }, call());
       expect(await own.evaluateMainWorld(own.mainFrame, `document.querySelector('#multi').textContent`)).toBe('Fresh');
 
       const tblRef = await findRef('#tbl');
       await performOnNode(own, reg, tblRef, { kind: 'clear' }, call());
+      expect(await own.evaluateMainWorld(own.mainFrame, `document.querySelector('#tbl').textContent`)).toBe('');
       await performOnNode(own, reg, tblRef, { kind: 'fill', value: 'AfterTable', sensitive: false }, call());
       expect(await own.evaluateMainWorld(own.mainFrame, `document.querySelector('#tbl').textContent`)).toBe('AfterTable');
     } finally {
@@ -1279,6 +1281,7 @@ describe('CdpPage regressions on real Chromium', () => {
       const settings: ReadSettings = { testIdAttribute: 'data-testid', site: undefined, base64Transfer: true };
       const shadowRef = (await locate(own, selectorNode('#shadow-ed'), { registry: reg, settings, deadline: Date.now() + 5_000, signal: new AbortController().signal })).nodes[0]!.ref;
       await performOnNode(own, reg, shadowRef, { kind: 'clear' }, call());
+      expect(await own.evaluateMainWorld(own.mainFrame, `document.querySelector('#shadow-host').shadowRoot.querySelector('#shadow-ed').textContent`)).toBe('');
       await performOnNode(own, reg, shadowRef, { kind: 'fill', value: 'InShadow', sensitive: false }, call());
       expect(await own.evaluateMainWorld(own.mainFrame, `document.querySelector('#shadow-host').shadowRoot.querySelector('#shadow-ed').textContent`)).toBe('InShadow');
     } finally {
@@ -1342,7 +1345,7 @@ describe('CdpPage regressions on real Chromium', () => {
       await own.evaluateMainWorld(
         own.mainFrame,
         `new Promise((resolve) => {
-          document.body.innerHTML = '<iframe id="f" style="visibility:hidden;width:200px;height:100px" srcdoc="<select id=s><option>Private</option><option>Team</option></select><input id=t value=Ada>"></iframe><dialog id="m"><button>OK</button></dialog>';
+          document.body.innerHTML = '<iframe id="f" style="visibility:hidden;width:200px;height:100px" srcdoc="<select id=s><option>Private</option><option>Team</option></select><input id=t value=Ada><input id=d type=date value=2026-04-01><input id=cb type=checkbox>"></iframe><dialog id="m"><button>OK</button></dialog>';
           const frame = document.querySelector('#f');
           if (frame.contentDocument?.querySelector('#s')) resolve(true);
           else frame.addEventListener('load', () => resolve(true), { once: true });
@@ -1354,6 +1357,13 @@ describe('CdpPage regressions on real Chromium', () => {
       const settings: ReadSettings = { testIdAttribute: 'data-testid', site: undefined, base64Transfer: true };
       const findInFrame = async (selector: string) =>
         (await locate(own, frameNode('#f', selectorNode(selector)), { registry: reg, settings, deadline: Date.now() + 5_000, signal: new AbortController().signal })).nodes[0]!.ref;
+      // Final element refusals (such as filling a checkbox) fail immediately even inside a hidden iframe.
+      const finalStarted = performance.now();
+      await expect(performOnNode(own, reg, await findInFrame('#cb'), { kind: 'fill', value: 'x', sensitive: false }, call(2_000))).rejects.toMatchObject({
+        code: 'NOT_ACTIONABLE',
+        message: expect.stringContaining('Input of type "checkbox" cannot be filled'),
+      });
+      expect(performance.now() - finalStarted).toBeLessThan(1_000);
       await expect(performOnNode(own, reg, await findInFrame('#s'), { kind: 'selectOption', value: 'Team' }, call(800))).rejects.toMatchObject({
         code: 'NOT_ACTIONABLE',
         message: expect.stringContaining('the frame it is in is not visible'),
@@ -1372,7 +1382,7 @@ describe('CdpPage regressions on real Chromium', () => {
         code: 'NOT_ACTIONABLE',
         message: expect.stringContaining('the frame it is in is not visible'),
       });
-      // A focus handler that hides the enclosing iframe via microtask must not receive the fill value.
+      // A focus handler that hides the enclosing iframe via microtask must not receive the fill value (both text and direct-value inputs).
       await own.evaluateMainWorld(
         own.mainFrame,
         `(() => {
@@ -1387,7 +1397,21 @@ describe('CdpPage regressions on real Chromium', () => {
         code: 'NOT_ACTIONABLE',
         message: expect.stringContaining('the frame it is in is not visible'),
       });
-      expect(await own.evaluateMainWorld(own.mainFrame, `(() => { const d = document.querySelector('#f').contentDocument; return [d.querySelector('#s').value, d.querySelector('#t').value]; })()`)).toEqual(['Private', 'Ada']);
+      await own.evaluateMainWorld(
+        own.mainFrame,
+        `(() => {
+          const frame = document.querySelector('#f');
+          frame.style.visibility = 'visible';
+          frame.contentDocument.querySelector('#d').addEventListener('focus', () => {
+            queueMicrotask(() => { frame.style.visibility = 'hidden'; });
+          }, { once: true });
+        })()`,
+      );
+      await expect(performOnNode(own, reg, await findInFrame('#d'), { kind: 'fill', value: '2026-05-01', sensitive: false }, call(800))).rejects.toMatchObject({
+        code: 'NOT_ACTIONABLE',
+        message: expect.stringContaining('the frame it is in is not visible'),
+      });
+      expect(await own.evaluateMainWorld(own.mainFrame, `(() => { const d = document.querySelector('#f').contentDocument; return [d.querySelector('#s').value, d.querySelector('#t').value, d.querySelector('#d').value]; })()`)).toEqual(['Private', 'Ada', '2026-04-01']);
     } finally {
       await own.close();
     }

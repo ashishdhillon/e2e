@@ -25,6 +25,7 @@ type ActionableProbe =
 /** Outcome of a combined `fillValue` operation on an editable element. */
 type FillOutcome =
   | { readonly kind: 'set'; readonly result: Readiness }
+  | { readonly kind: 'applySet'; readonly value: string }
   | { readonly kind: 'inserted' }
   | { readonly kind: 'insert' }
   | { readonly kind: 'lostFocus' };
@@ -127,8 +128,10 @@ export interface NodeOps {
   swipeBox(align?: ScrollAlign): ActionableProbe;
   /** Checks that an owning iframe element is visible, not inert, and has a non-empty content viewport. */
   checkFrameOwner(): Readiness;
-  /** Runs `setValue`, else `selectContents` + microtask focus confirmation, in one call. */
-  fillValue(value: string): Promise<FillOutcome>;
+  /** Runs direct-value focus/validation or `selectContents` + microtask focus confirmation, optionally deferring direct writes until ancestor frames are rechecked. */
+  fillValue(value: string, deferSet?: boolean): Promise<FillOutcome>;
+  /** Writes a validated direct-value input value and dispatches `input`/`change` after post-focus checks pass. */
+  commitSetValue(value: string): Readiness;
   /** Reads checked state and native-radio refusal for `check`/`uncheck` in one call. */
   checkState(want: boolean): CheckState;
   /** Checks whether a node is a file chooser trigger, a busy file input, an invalid file input, or ready for `count` files. */
@@ -1108,26 +1111,66 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
         ? { ok: false, reason: 'it has no box on screen to swipe', final: true }
         : { ok: false, reason: 'it has no box on screen to swipe' };
     },
-    async fillValue(value) {
+    commitSetValue(value) {
+      const element = live(false);
+      if (!(element instanceof HTMLInputElement)) return { ok: false, reason: 'Element is not an <input>, <textarea> or [contenteditable] element', final: true };
+      const ready = ops.checkEditable();
+      if (!ready.ok) return ready;
+      // Use the native prototype setter so React's instance-level value tracker still detects the change on `input`/`change`.
+      const nativeSet = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+      if (nativeSet !== undefined) nativeSet.call(element, value);
+      else element.value = value;
+      fire(element);
+      return { ok: true };
+    },
+    async fillValue(value, deferSet = false) {
       const ready = ops.checkEditable();
       if (!ready.ok) return { kind: 'set', result: ready };
-      const set = ops.setValue(value);
-      if (set !== null) return { kind: 'set', result: set };
-      if (!ops.selectContents()) return { kind: 'lostFocus' };
       // Drain the full microtask checkpoint via a macrotask so chained focus-handler microtasks
-      // (such as `await Promise.resolve(); queueMicrotask(() => other.focus())`) settle before insertion.
-      await new Promise<void>((resolve) => {
-        if (typeof MessageChannel === 'function') {
-          const channel = new MessageChannel();
-          channel.port1.addEventListener('message', () => resolve(), { once: true });
-          channel.port1.start();
-          channel.port2.postMessage(null);
-          return;
+      // (such as `await Promise.resolve(); queueMicrotask(() => other.focus())`) settle before mutation.
+      const drainMicrotasks = (): Promise<void> =>
+        new Promise<void>((resolve) => {
+          if (typeof MessageChannel === 'function') {
+            const channel = new MessageChannel();
+            channel.port1.addEventListener('message', () => resolve(), { once: true });
+            channel.port1.start();
+            channel.port2.postMessage(null);
+            return;
+          }
+          const view = (owner?.ownerDocument ?? document).defaultView ?? window;
+          const clock: { builtins: Pick<Window, 'setTimeout'> } | undefined = Reflect.get(view, '__pwClock');
+          (clock?.builtins ?? view).setTimeout(resolve, 0);
+        });
+      const initial = live();
+      if (initial instanceof HTMLInputElement) {
+        const type = typeOf(initial);
+        if (type === 'number' && value.trim() !== '' && Number.isNaN(Number(value))) {
+          return { kind: 'set', result: { ok: false, reason: 'Cannot type text into input[type=number]' } };
         }
-        const view = (owner?.ownerDocument ?? document).defaultView ?? window;
-        const clock: { builtins: Pick<Window, 'setTimeout'> } | undefined = Reflect.get(view, '__pwClock');
-        (clock?.builtins ?? view).setTimeout(resolve, 0);
-      });
+        if (SET_VALUE_TYPES.has(type)) {
+          const refused: Readiness = { ok: false, reason: `Malformed value for input[type=${type}]` };
+          const set = type === 'color' ? value.trim().toLowerCase() : value.trim();
+          if (set !== '') {
+            if (type === 'range') {
+              if (!/^-?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(set) || !Number.isFinite(Number(set))) return { kind: 'set', result: refused };
+            } else {
+              const probe = initial.ownerDocument.createElement('input');
+              probe.type = type;
+              probe.value = set;
+              if (type === 'color' ? probe.value !== set : probe.value === '') return { kind: 'set', result: refused };
+            }
+          }
+          initial.focus();
+          await drainMicrotasks();
+          live(false);
+          const stillEditable = ops.checkEditable();
+          if (!stillEditable.ok) return { kind: 'set', result: stillEditable };
+          if (deferSet) return { kind: 'applySet', value: set };
+          return { kind: 'set', result: ops.commitSetValue(set) };
+        }
+      }
+      if (!ops.selectContents()) return { kind: 'lostFocus' };
+      await drainMicrotasks();
       const target = live(false);
       const host = editingHost(target);
       if (!holdsFocus(host)) return { kind: 'lostFocus' };
