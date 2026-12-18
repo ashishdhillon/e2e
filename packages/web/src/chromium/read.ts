@@ -255,6 +255,8 @@ const PAGE_READ = `function (options, selectors, base64, enterFrames, textPatter
   const getOwnerDocument = nodeProto ? Object.getOwnPropertyDescriptor(nodeProto, 'ownerDocument')?.get : undefined;
   const getFirstChild = nodeProto ? Object.getOwnPropertyDescriptor(nodeProto, 'firstChild')?.get : undefined;
   const getNextSibling = nodeProto ? Object.getOwnPropertyDescriptor(nodeProto, 'nextSibling')?.get : undefined;
+  const getLocalName = Object.getOwnPropertyDescriptor(Element.prototype, 'localName')?.get;
+  const getNamespaceURI = Object.getOwnPropertyDescriptor(Element.prototype, 'namespaceURI')?.get;
   const getFirstElementChild = Object.getOwnPropertyDescriptor(Element.prototype, 'firstElementChild')?.get;
   const getNextElementSibling = Object.getOwnPropertyDescriptor(Element.prototype, 'nextElementSibling')?.get;
   const getShadowRoot = Object.getOwnPropertyDescriptor(Element.prototype, 'shadowRoot')?.get;
@@ -262,6 +264,8 @@ const PAGE_READ = `function (options, selectors, base64, enterFrames, textPatter
   const getRootNodeFn = nodeProto ? Object.getOwnPropertyDescriptor(nodeProto, 'getRootNode')?.value : undefined;
   const nodeTypeOf = (node) => (getNodeType ? getNodeType.call(node) : node.nodeType);
   const nodeNameOf = (node) => (getNodeName ? getNodeName.call(node) : node.nodeName);
+  const localNameOf = (el) => (getLocalName ? getLocalName.call(el) : el.localName);
+  const namespaceOf = (el) => (getNamespaceURI ? getNamespaceURI.call(el) : el.namespaceURI);
   const ownerDocOf = (node) => (getOwnerDocument ? getOwnerDocument.call(node) : node.ownerDocument);
   const firstChildOf = (node) => (getFirstChild ? getFirstChild.call(node) : node.firstChild);
   const nextSiblingOf = (node) => (getNextSibling ? getNextSibling.call(node) : node.nextSibling);
@@ -424,7 +428,7 @@ const PAGE_READ = `function (options, selectors, base64, enterFrames, textPatter
       }
       const ariaLabel = getAttr(element, 'aria-label');
       if (ariaLabel !== null && ariaLabel.trim() !== '') return [ariaLabel];
-      const labelableTag = nodeNameOf(element).toLowerCase();
+      const labelableTag = namespaceOf(element) === 'http://www.w3.org/1999/xhtml' ? localNameOf(element) : '';
       const associated = (labelableTag === 'button' || labelableTag === 'input' || labelableTag === 'meter' || labelableTag === 'output' || labelableTag === 'progress' || labelableTag === 'select' || labelableTag === 'textarea')
         ? element.labels
         : null;
