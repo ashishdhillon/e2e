@@ -1168,24 +1168,24 @@ export function nextFrame(): Promise<void> {
 
 
 /**
- * Calls `binding` with `id` each time the native box `input` takes a
- * change that leaves it `want`, until `ms` passes. Runs in the engine's
- * isolated world, the one world the binding is in, so the page can neither
- * call it nor see it. The change is read as it bubbles to its last stop,
- * the window or the shadow root it stops at, after the app's own change
- * handlers, including ones its click handlers added, which can take the
- * change back and close the window in one go. A handler that closes the
- * window still lets this run, since a window closes only after the event,
- * and the report reaches the engine before the page's target goes away. A
- * box that cancels its click fires no change, and an app that stops the
- * change on the way leaves no report. `input` is the control the check
- * reads, as `followLabel` resolved it, so the report and the reads are of
- * one control. A control that is no native input, such as a switch a label
- * holds, fires no change the engine reads: it holds no listener and never
+ * Calls `binding` with `id` when the native box `input` takes a change that
+ * leaves it `want`, until `ms` passes or the returned cleanup function runs.
+ * Runs in the engine's isolated world, the one world the binding is in, so the
+ * page can neither call it nor see it. The change is read as it bubbles to its
+ * last stop, the window or the shadow root it stops at, after the app's own
+ * change handlers, including ones its click handlers added, which can take the
+ * change back and close the window in one go. A handler that closes the window
+ * still lets this run, since a window closes only after the event, and the
+ * report reaches the engine before the page's target goes away. A box that
+ * cancels its click fires no change, and an app that stops the change on the
+ * way leaves no report. `input` is the control the check reads, as
+ * `followLabel` resolved it, so the report and the reads are of one control. A
+ * control that is no native input, such as a switch a label holds, fires no
+ * change the engine reads: it returns `null`, holds no listener, and never
  * reports. Sent as source text: self-contained.
  */
-export function reportChecked(input: Node, binding: string, id: string, want: boolean, ms: number): void {
-  if (!(input instanceof HTMLInputElement)) return;
+export function reportChecked(input: Node, binding: string, id: string, want: boolean, ms: number): (() => void) | null {
+  if (!(input instanceof HTMLInputElement)) return null;
   const report: unknown = Reflect.get(globalThis, binding);
   if (typeof report !== 'function') throw new Error(`this world has no ${binding} binding to report through`);
   const root = input.getRootNode();
@@ -1200,10 +1200,20 @@ export function reportChecked(input: Node, binding: string, id: string, want: bo
   const clicked = (event: Event): void => {
     landedOpen = event.isTrusted && !window.closed;
   };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const cleanup = (): void => {
+    clearTimeout(timer);
+    input.removeEventListener('click', clicked, true);
+    last.removeEventListener('change', arriving, true);
+    last.removeEventListener('change', changed);
+  };
   // Only the browser's own change counts: one a click handler dispatches itself reads the box before a click it
   // then cancels is rolled back.
   const changed = (event: Event): void => {
-    if (landedOpen && event.isTrusted && event.target === input && input.checked === want) report(id);
+    if (landedOpen && event.isTrusted && event.target === input && input.checked === want) {
+      report(id);
+      cleanup();
+    }
   };
   // The DOM copies a target's listener list at the start of each phase on it, so a bubble listener added as the
   // change arrives runs after every listener added before then, such as one a click handler adds to undo the box
@@ -1217,11 +1227,8 @@ export function reportChecked(input: Node, binding: string, id: string, want: bo
   };
   input.addEventListener('click', clicked, true);
   last.addEventListener('change', arriving, true);
-  setTimeout(() => {
-    input.removeEventListener('click', clicked, true);
-    last.removeEventListener('change', arriving, true);
-    last.removeEventListener('change', changed);
-  }, ms);
+  timer = setTimeout(cleanup, ms);
+  return cleanup;
 }
 
 

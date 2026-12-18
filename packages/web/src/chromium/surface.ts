@@ -1734,9 +1734,15 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
 
   /** One pointer action at a viewport point in CSS pixels, with nothing resolved behind it. */
   performAt(point: ViewportPoint, action: PointerAction, operation: EngineCall): Promise<void> {
-    return this.acted(operation, this.input(operation, `${action.kind} at point`, (tab, current) => {
+    return this.acted(operation, this.input(operation, `${action.kind} at point`, async (tab, current) => {
       tab.requireObservation();
-      return performAtPoint(tab.page, point, action, current);
+      try {
+        await performAtPoint(tab.page, point, action, current);
+      } catch (cause) {
+        // The input went out and its own tab closed: closing was what it did.
+        if (cause instanceof EngineError && cause.code === 'ACTION_MAY_HAVE_COMMITTED' && tab.closed()) return;
+        throw cause;
+      }
     }));
   }
 

@@ -1234,18 +1234,11 @@ Element Plus) is clicked through that label. Anything else on top of the
 point the click lands on still fails `ACTION_FAILED`.
 
 On the web engine with Chromium or WebKit, `check()` and `uncheck()` on a
-native checkbox, directly or through its `<label>`, and `check()` on a native
-radio succeed when the change closes the control's own popup tab and the
-control ends in the wanted state after the app's `change` handlers run. They
-fail with `ACTION_FAILED` if the app cancels the click, a `change` handler sets
-the control back, or a `change` handler stops the event from propagating and
-closes the tab. They can still pass if the app sets the control back in a later
-task, or in a `change` listener added while that `change` event runs, such as
-from `onchange` or an ancestor's `change` handler. A custom control with
-`role="checkbox"`, `role="switch"`, or `role="radio"` whose change closes its
-tab always fails with `ACTION_FAILED`, and so does any such check on Firefox.
-On WebKit, a `role="switch"` element inside a `<label>` is checked as the
-label's native box instead.
+native checkbox or its `<label>`, and `check()` on a native radio, succeed when
+the change closes the popup tab and leaves the control in the wanted state.
+They fail with `ACTION_FAILED` if the click is cancelled, a `change` handler
+reverts the state, the control is a custom ARIA checkbox, switch, or radio, or
+the browser is Firefox.
 
 #### `uncheck`
 

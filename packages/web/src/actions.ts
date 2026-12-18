@@ -1,6 +1,6 @@
 /** Locator action dispatch for the Playwright engine. */
 
-import type { ElementHandle, Page } from 'playwright-core';
+import type { ElementHandle, JSHandle, Page } from 'playwright-core';
 import { Deadline, EngineError, pollCondition, TestError, type KeyModifier, type LocatorAction, type NodeRef, type PointerAction, type SelectOption, type ViewportPoint } from '@e2e-dev/core/engine';
 import {
   asActionable,
@@ -37,7 +37,7 @@ function heldKeys(action: Extract<LocatorAction, { kind: 'tap' | 'doubleTap' | '
 const DETACHED_PATTERN = /element (is |was )?(detached|not attached)/i;
 
 /** Playwright's words for a call on a page, context, or browser that closed. */
-const TARGET_CLOSED_PATTERN = /Target page, context or browser has been closed|Target closed/i;
+const TARGET_CLOSED_PATTERN = /Target page, context or browser has been closed|(?:Target|Page) closed/i;
 
 /**
  * How long a check waits for a page to say it closed after a call on it
@@ -45,6 +45,30 @@ const TARGET_CLOSED_PATTERN = /Target page, context or browser has been closed|T
  * frame of its own closing under a page that stays open tells it nothing.
  */
 const CLOSE_EVENT_WAIT_MS = 1000;
+
+/**
+ * Whether `cause` happened because `page` closed as a tab does rather than
+ * with the browser. Playwright can fail a call on a page that closed before
+ * it tells the page so, mostly on a busy machine, so a call that failed that
+ * way waits a moment for the page to say it closed.
+ */
+export async function closedUnder(page: Page, cause: unknown, timeoutMs: number, signal: AbortSignal): Promise<boolean> {
+  if (!page.isClosed() && !signal.aborted && TARGET_CLOSED_PATTERN.test(message(cause))) {
+    await new Promise<void>((resolve) => {
+      const done = (): void => {
+        clearTimeout(timer);
+        page.off('close', done);
+        signal.removeEventListener('abort', done);
+        resolve();
+      };
+      const timer = setTimeout(done, Math.min(Math.max(1, timeoutMs), CLOSE_EVENT_WAIT_MS));
+      page.once('close', done);
+      signal.addEventListener('abort', done, { once: true });
+    });
+  }
+
+  return page.isClosed() && page.context().browser()?.isConnected() !== false;
+}
 
 /**
  * Sets a checkbox, switch, or radio to `checked` with one click, as
@@ -61,7 +85,7 @@ const CLOSE_EVENT_WAIT_MS = 1000;
  * does after a tap. A page that closes once the click went out, as a popup
  * whose Done checkbox closes it does, cannot be read: the click counts as
  * done only when the page reported the box changing to `checked` first
- * (`reportChange`), which the surface takes as done when the tab closed as a
+ * (`watchChange`), which the surface takes as done when the tab closed as a
  * tab does. A box that cancelled the click, closed its page on mousedown,
  * or whose `change` handler set it back, those on the document and the
  * window included, and a page that closes after a read found the control
@@ -78,8 +102,12 @@ async function setChecked(target: ActionTarget, checked: boolean, operation: Con
   const element: ElementHandle<Element> =
     target.kind === 'element' ? target.element : await target.locator.elementHandle({ timeout: operation.timeoutMs });
   const verb = checked ? 'check' : 'uncheck';
+  let page: Page | undefined;
+  let watch: JSHandle<ChangeWatch | null> | undefined;
+  let settled = false;
   try {
-    const [state, page] = await Promise.all([element.isChecked(), targetPage(target)]);
+    const [state, resolvedPage] = await Promise.all([element.isChecked(), targetPage(target)]);
+    page = resolvedPage;
     if (state === checked) return;
     const radio = checked ? undefined : await radioKind(element);
     if (radio === 'native') {
@@ -87,34 +115,26 @@ async function setChecked(target: ActionTarget, checked: boolean, operation: Con
         retryable: false,
       });
     }
-    // Not awaited: the listener is in place before the click, whose own reads
-    // reach the page after it, and the report settles when the box changes.
-    const report = element.evaluate(reportChange, remaining()).catch(() => null);
+    watch = await element.evaluateHandle(watchChange, remaining());
+    // Not awaited: `watch.promise` settles when the box changes, before `window.close()` destroys the page target.
+    const report = watch
+      .evaluate((entry) => (entry === null ? null : entry.promise))
+      .then(
+        (value) => {
+          settled = true;
+          return value;
+        },
+        () => {
+          settled = true;
+          return null;
+        },
+      );
     const hint = radio === 'aria' ? '; a radio usually clears only when another radio in its group is selected' : '';
     const unchanged = (detail = ''): EngineError =>
       new EngineError('NOT_ACTIONABLE', `${verb} clicked the control but its checked state did not change${detail}${hint}`, {
         retryable: false,
       });
-    // Playwright can fail a call on a page that closed before it tells the page so, mostly on a busy machine, so a
-    // call that failed that way waits a moment for the page to say it closed. A browser that went away closes its
-    // pages too, but that says nothing of the control: its own error stands.
-    const closedUnder = async (cause: unknown): Promise<boolean> => {
-      if (!page.isClosed() && !operation.signal.aborted && TARGET_CLOSED_PATTERN.test(message(cause))) {
-        await new Promise<void>((resolve) => {
-          const done = (): void => {
-            clearTimeout(timer);
-            page.off('close', done);
-            operation.signal.removeEventListener('abort', done);
-            resolve();
-          };
-          const timer = setTimeout(done, Math.min(remaining(), CLOSE_EVENT_WAIT_MS));
-          page.once('close', done);
-          operation.signal.addEventListener('abort', done, { once: true });
-        });
-      }
-
-      return page.isClosed() && page.context().browser()?.isConnected() !== false;
-    };
+    const pageClosed = (cause: unknown): Promise<boolean> => closedUnder(resolvedPage, cause, remaining(), operation.signal);
     // A page that closed is done only if its box reported the wanted state. A click's log can name it performed
     // while nothing changed: Playwright logs that before it sends the events, and a cover that takes them, or a
     // handler that cancels the click, leaves the box as it was.
@@ -129,7 +149,7 @@ async function setChecked(target: ActionTarget, checked: boolean, operation: Con
     } catch (cause) {
       // A page that closed before the click went out, as while its box was still disabled, says nothing of a
       // change: the click's own failure says why it never went out.
-      if (dispatchedInput(cause) && await closedUnder(cause)) throw await closedFailure(cause);
+      if (dispatchedInput(cause) && await pageClosed(cause)) throw await closedFailure(cause);
       throw cause;
     }
     let firstRead = true;
@@ -143,7 +163,7 @@ async function setChecked(target: ActionTarget, checked: boolean, operation: Con
         try {
           return (await element.isChecked()) === checked;
         } catch (cause) {
-          if (await closedUnder(cause)) {
+          if (await pageClosed(cause)) {
             if (first) throw await closedFailure(cause);
             throw unchanged(' before its page closed');
           }
@@ -155,8 +175,25 @@ async function setChecked(target: ActionTarget, checked: boolean, operation: Con
       onTimeout: () => unchanged(),
     });
   } finally {
+    if (watch !== undefined) {
+      const handle = watch;
+      if (!settled && page !== undefined && !page.isClosed()) {
+        void handle
+          .evaluate((entry) => entry?.stop())
+          .catch(() => undefined)
+          .finally(() => void handle.dispose().catch(() => undefined));
+      } else {
+        void handle.dispose().catch(() => undefined);
+      }
+    }
     if (target.kind === 'locator') void element.dispose().catch(() => undefined);
   }
+}
+
+/** In-page handle for watching a native box's `change` event and cleaning up its listeners immediately. */
+interface ChangeWatch {
+  readonly promise: Promise<boolean | null>;
+  readonly stop: () => void;
 }
 
 /**
@@ -171,75 +208,80 @@ export function closedByChange(cause: unknown): boolean {
 }
 
 /**
- * Runs in the page: resolves with a native box's checked state when it
- * reports a change, or null after `ms`. The listener is on the window, or
- * the shadow root a `change` event stops at, in the bubble phase, added as
- * the change arrives, so it runs after the app's own change handlers,
- * including ones its click handlers added, and reads the state they left. A
- * handler that closes the page still lets this run, since a window closes
- * only after the event, and the answer reaches the engine before the page's
- * target goes away. A box that cancels its click fires no change. The
- * control watched is the one Playwright's follow-label retargeting checks,
- * such as the control a label names for its text, where the event fires.
- * One that is no native input fires no change the engine reads: it answers
- * null at once, holding no listener or timer.
+ * Runs in the page: watches a native box for a trusted `change` event and
+ * returns `{ promise, stop }`, or `null` when `node` does not resolve to a
+ * native input (holding no listener or timer). `promise` resolves with the
+ * box's checked state when it changes, or `null` after `ms` or when `stop()`
+ * runs. The listener is on the window, or the shadow root a `change` event
+ * stops at, in the bubble phase, added as the change arrives, so it runs after
+ * the app's own change handlers, including ones its click handlers added, and
+ * reads the state they left. A handler that closes the page still lets this
+ * run, since a window closes only after the event, and the answer reaches the
+ * engine before the page's target goes away. A box that cancels its click
+ * fires no change. Follow-label retargeting stops at `[role=switch]` as well
+ * as checkbox and radio roles, matching Chromium so a custom switch inside a
+ * `<label>` is not reported as the label's native box.
  */
-function reportChange(node: Element, ms: number): Promise<boolean | null> {
-  return new Promise((resolve) => {
-    const editable = (element: Element): boolean => element instanceof HTMLElement && element.isContentEditable;
-    let control = node;
-    if (!control.matches('input, textarea, select') && !editable(control)) {
-      control = control.closest('button, [role=button], [role=checkbox], [role=radio]') ?? control;
-    }
-    if (!control.matches('a, input, textarea, button, select, option, optgroup, [role=link], [role=button], [role=checkbox], [role=radio]') && !editable(control)) {
-      control = control.closest('label')?.control ?? control;
-    }
-    if (!(control instanceof HTMLInputElement)) {
-      resolve(null);
-      return;
-    }
-    const input = control;
-    const root = input.getRootNode();
-    const scope = root instanceof ShadowRoot ? root : window;
-    // A window already closing as the click landed closed first, as on a box
-    // that closes it on mousedown: the click still lands and fires a change,
-    // since the window closes only after the event, but not because of it. A
-    // click from script, as a hover handler's or a label handler's that
-    // cancels the engine's click, fires a change of its own that says nothing
-    // of the engine's click: every change waits for the next trusted click on
-    // the box.
-    let trusted = false;
-    let landedOpen = false;
-    const clicked = (event: Event): void => {
-      trusted = event.isTrusted;
-      landedOpen = !window.closed;
-    };
-    const done = (state: boolean | null): void => {
-      input.removeEventListener('click', clicked, true);
-      scope.removeEventListener('change', arriving, true);
-      scope.removeEventListener('change', changed);
-      clearTimeout(timer);
-      resolve(state);
-    };
-    // Only the browser's own change counts: one a click handler dispatches itself reads the box before a click it
-    // then cancels is rolled back.
-    const changed = (event: Event): void => {
-      if (event.isTrusted && event.target === input && trusted) done(landedOpen ? input.checked : null);
-    };
-    // The DOM copies a target's listener list at the start of each phase on it, so a bubble listener added as the
-    // change arrives runs after every listener added before then, such as one a click handler adds to undo the box
-    // and close the page. It is removed first: adding a listener already there keeps its place, which a change that
-    // a second click sets off inside the first would leave ahead of a listener that click's handler adds. One a
-    // change handler adds during this same event still runs after it.
-    const arriving = (event: Event): void => {
-      if (!event.isTrusted || event.target !== input) return;
-      scope.removeEventListener('change', changed);
-      scope.addEventListener('change', changed);
-    };
-    input.addEventListener('click', clicked, true);
-    scope.addEventListener('change', arriving, true);
-    const timer = setTimeout(() => done(null), ms);
+function watchChange(node: Element, ms: number): ChangeWatch | null {
+  const editable = (element: Element): boolean => element instanceof HTMLElement && element.isContentEditable;
+  let control = node;
+  if (!control.matches('input, textarea, select') && !editable(control)) {
+    control = control.closest('button, [role=button], [role=checkbox], [role=switch], [role=radio]') ?? control;
+  }
+  if (!control.matches('a, input, textarea, button, select, option, optgroup, [role=link], [role=button], [role=checkbox], [role=switch], [role=radio]') && !editable(control)) {
+    control = control.closest('label')?.control ?? control;
+  }
+  if (!(control instanceof HTMLInputElement)) return null;
+  const input = control;
+  const root = input.getRootNode();
+  const scope = root instanceof ShadowRoot ? root : window;
+  // A window already closing as the click landed closed first, as on a box
+  // that closes it on mousedown: the click still lands and fires a change,
+  // since the window closes only after the event, but not because of it. A
+  // click from script, as a hover handler's or a label handler's that
+  // cancels the engine's click, fires a change of its own that says nothing
+  // of the engine's click: every change waits for the next trusted click on
+  // the box.
+  let trusted = false;
+  let landedOpen = false;
+  let finished = false;
+  let resolve!: (state: boolean | null) => void;
+  const promise = new Promise<boolean | null>((r) => {
+    resolve = r;
   });
+  const clicked = (event: Event): void => {
+    trusted = event.isTrusted;
+    landedOpen = !window.closed;
+  };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const done = (state: boolean | null): void => {
+    if (finished) return;
+    finished = true;
+    input.removeEventListener('click', clicked, true);
+    scope.removeEventListener('change', arriving, true);
+    scope.removeEventListener('change', changed);
+    clearTimeout(timer);
+    resolve(state);
+  };
+  // Only the browser's own change counts: one a click handler dispatches itself reads the box before a click it
+  // then cancels is rolled back.
+  const changed = (event: Event): void => {
+    if (event.isTrusted && event.target === input && trusted) done(landedOpen ? input.checked : null);
+  };
+  // The DOM copies a target's listener list at the start of each phase on it, so a bubble listener added as the
+  // change arrives runs after every listener added before then, such as one a click handler adds to undo the box
+  // and close the page. It is removed first: adding a listener already there keeps its place, which a change that
+  // a second click sets off inside the first would leave ahead of a listener that click's handler adds. One a
+  // change handler adds during this same event still runs after it.
+  const arriving = (event: Event): void => {
+    if (!event.isTrusted || event.target !== input) return;
+    scope.removeEventListener('change', changed);
+    scope.addEventListener('change', changed);
+  };
+  input.addEventListener('click', clicked, true);
+  scope.addEventListener('change', arriving, true);
+  timer = setTimeout(() => done(null), ms);
+  return { promise, stop: () => done(null) };
 }
 
 /**

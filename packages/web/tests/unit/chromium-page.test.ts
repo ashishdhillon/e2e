@@ -13,7 +13,7 @@ import { classifyCdpActionError } from '../../src/chromium/errors.ts';
 import { launchChromium, type LaunchedChromium } from '../../src/chromium/launch.ts';
 import { locate } from '../../src/chromium/locate.ts';
 import { CdpPage } from '../../src/chromium/page.ts';
-import { CdpRefRegistry, measureCdpViewportIntersection as measureViewportIntersection, observePage, walkFrames, type ReadSettings } from '../../src/chromium/read.ts';
+import { CdpRefRegistry, measureCdpViewportIntersection as measureViewportIntersection, observePage, ROOT_NODE_ID, walkFrames, type ReadSettings } from '../../src/chromium/read.ts';
 import { frameNode, selectorNode } from '../../src/locators.ts';
 
 const MAIN = `<!doctype html><html><head><title>Chromium page</title></head><body>
@@ -54,6 +54,7 @@ const PAGES: Readonly<Record<string, string>> = {
     new MutationObserver(() => scrollBy(0, 40)).observe(document.documentElement, { childList: true });
   </script></body>`,
   '/plain': '<!doctype html><body><p>Plain</p></body>',
+  '/check-watch': `<!doctype html><body><label><input id="ok" type="checkbox">OK</label><label><input id="refuse" type="checkbox" onclick="event.preventDefault()">Refuse</label></body>`,
   '/typing': '<!doctype html><body><input id="t" autofocus></body>',
   // The page hides its password field from its own DOM queries.
   '/hostile-query': `<!doctype html><body style="margin:0"><input type="password" value="secret" style="position:absolute;left:0;top:0;width:200px;height:100px;border:0;padding:0;background:rgb(255,0,0);color:rgb(255,0,0)"><script>
@@ -573,6 +574,74 @@ describe('CdpPage regressions on real Chromium', () => {
       await expect.poll(() => own.mouse.holds('left'), { timeout: 3_000 }).toBe(false);
       expect(releases).toBe(1);
       expect(await own.evaluateMainWorld<number>(own.mainFrame, 'globalThis.ups')).toBe(1);
+    } finally {
+      await own.close();
+    }
+  });
+
+  it('fails a viewport swipe as a closed tab when the tab closes as the swipe reads the viewport', async () => {
+    const own = await tab('/plain');
+    const { sessionId } = own.session;
+    const { targetId } = own;
+    const sent: string[] = [];
+    try {
+      const send = own.session.send.bind(own.session) as (method: string, params?: unknown) => Promise<unknown>;
+      own.session.send = ((method: string, params?: unknown) => {
+        sent.push(method);
+        const reply = send(method, params);
+        if (!method.startsWith('Runtime.')) return reply;
+        // The browser's word that the tab closed arrives with the reply, before the swipe resumes.
+        return reply.then((answer) => {
+          browser.connection.detachSession(sessionId);
+          browser.connection.root.emit('Target.detachedFromTarget', { sessionId, targetId });
+          return answer;
+        });
+      }) as typeof own.session.send;
+      await expect(performOnNode(own, registry, { id: ROOT_NODE_ID, revision: '0' }, { kind: 'swipe', direction: 'down', distance: 0.5, durationMs: 200 }, call())).rejects.toMatchObject({ code: 'INVALID_STATE' });
+      expect(sent.filter((method) => method.startsWith('Input.'))).toEqual([]);
+    } finally {
+      await browser.connection.root.send('Target.closeTarget', { targetId });
+    }
+  });
+
+  it('caches Runtime.addBinding per session and removes reportChecked listeners immediately after check/uncheck', async () => {
+    const own = await tab('/check-watch');
+    const sent: string[] = [];
+    const send = own.session.send.bind(own.session) as (method: string, params?: unknown) => Promise<unknown>;
+    own.session.send = ((method: string, params?: unknown) => {
+      sent.push(method);
+      return send(method, params);
+    }) as typeof own.session.send;
+    const windowChangeListeners = async (): Promise<number> => {
+      const { result } = await own.session.send('Runtime.evaluate', { expression: 'window', contextId: await own.ensureIsolatedWorld(own.mainFrame) });
+      if (result.objectId === undefined) throw new Error('missing window objectId');
+      try {
+        const { listeners } = await own.session.send('DOMDebugger.getEventListeners', { objectId: result.objectId });
+        return listeners.filter((l) => l.type === 'change').length;
+      } finally {
+        own.releaseObject(own.session, result.objectId);
+      }
+    };
+    try {
+      const baseline = await windowChangeListeners();
+      const [ok] = await nodesOn(own, role('checkbox', 'OK'));
+      await performOnNode(own, registry, ok!.ref, { kind: 'check' }, call());
+      await performOnNode(own, registry, ok!.ref, { kind: 'uncheck' }, call());
+      expect(await windowChangeListeners()).toBe(baseline);
+
+      // A cancelled check with a long timeout must tear down its page-side listeners right away rather than waiting for timeout.
+      const [refuse] = await nodesOn(own, role('checkbox', 'Refuse'));
+      const cancel = new AbortController();
+      setTimeout(() => cancel.abort(new Error('cancelled')), 80);
+      await expect(performOnNode(own, registry, refuse!.ref, { kind: 'check' }, { ...call(10_000), signal: cancel.signal })).rejects.toThrow();
+      expect(await windowChangeListeners()).toBe(baseline);
+
+      // Navigating on the same session must still work without re-calling Runtime.addBinding.
+      await own.navigate(`${origin}/check-watch`, { timeoutMs: 10_000, waitUntil: 'load' });
+      const [afterNav] = await nodesOn(own, role('checkbox', 'OK'));
+      await performOnNode(own, registry, afterNav!.ref, { kind: 'check' }, call());
+      expect(await windowChangeListeners()).toBe(baseline);
+      expect(sent.filter((method) => method === 'Runtime.addBinding')).toHaveLength(1);
     } finally {
       await own.close();
     }

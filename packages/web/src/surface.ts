@@ -53,7 +53,7 @@ import {
 } from '@e2e-dev/core/engine';
 import type { AppOpenOptions } from '@e2e-dev/core';
 import { unreachableReason } from '@e2e-dev/dom';
-import { classifyActionError, classifyInputError, closedByChange, dispatchLocatorAction, dispatchPointerAction } from './actions.ts';
+import { classifyActionError, classifyInputError, closedByChange, closedUnder, dispatchLocatorAction, dispatchPointerAction } from './actions.ts';
 import { BrowserConnection, isBrowserName, type BrowserName } from './browser-connection.ts';
 import { grantedPermissions, grantPermissions } from './permissions.ts';
 import { pressCharacter, pressCharacterOn, requireCharacterPress } from './press-character.ts';
@@ -991,7 +991,13 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
   performAt(point: ViewportPoint, action: PointerAction, operation: EngineCall): Promise<void> {
     return this.acted(operation, this.guard(operation, `${action.kind} at point`, (currentOperation) => this.onTab(currentOperation, async (tab) => {
       tab.requireObservation();
-      return dispatchPointerAction(tab.page, point, action, currentOperation.signal);
+      try {
+        await dispatchPointerAction(tab.page, point, action, currentOperation.signal);
+      } catch (cause) {
+        // The input went out and its own tab closed: closing was what it did.
+        if (!isClassified(cause) && !currentOperation.signal.aborted && await closedUnder(tab.page, cause, currentOperation.timeoutMs, currentOperation.signal) && tab.closed()) return;
+        throw cause;
+      }
     }), classifyInputError));
   }
 

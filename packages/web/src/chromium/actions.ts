@@ -20,6 +20,7 @@ import {
   pollCondition,
   sleep,
   TestError,
+  type CallFailureTranslation,
   type Deadline,
   type EngineActions,
   type EngineCall,
@@ -34,6 +35,7 @@ import {
   type ViewportPoint,
 } from '@e2e-dev/core/engine';
 import { actionableTarget, confirmUnderPointer, op, requireEditableFocus, waitReady, whole, type ActionableTarget, type Box, type NodeTarget } from './actionability.ts';
+import type { Session } from './cdp/connection.ts';
 import type { MouseButton } from './cdp/input.ts';
 import { classifyCdpActionError, classifyCdpInputError, isPreMutationDetached, isStaleProtocolError, lostFocus, notActionable, stale } from './errors.ts';
 import { nextFrame, reportChecked, type NodeOps } from './in-page/node-ops.ts';
@@ -75,6 +77,35 @@ function gesture(budget: CallBudget): { readonly signal: AbortSignal; readonly c
   return { signal: budget.call.signal, check: () => budget.check() };
 }
 
+/**
+ * A budget for input to one tab. The tab can close while the call awaits a
+ * read: the pipe hands over a reply and the tab's detach in one chunk, so the
+ * call resumes on a closed tab and its first input is refused before it goes
+ * out. Marked sent, that refusal would read as an input that closed its own
+ * tab, which a caller counts as done. The first input on a closed tab fails
+ * as a closed tab instead. A later one still counts as sent, since an
+ * earlier input can have closed the tab.
+ */
+class TabBudget extends CallBudget {
+  constructor(
+    private readonly page: CdpPage,
+    call: EngineCall,
+    label: string,
+    translate: CallFailureTranslation,
+  ) {
+    super(call, label, translate);
+  }
+
+  override send<T>(input: () => Promise<T>): Promise<T> {
+    if (!this.sent && this.page.isClosed()) {
+      this.check();
+      throw new EngineError('INVALID_STATE', `${this.label}: the tab closed before the input went out`, { retryable: false });
+    }
+
+    return super.send(input);
+  }
+}
+
 /** Confirms a single-match located ref still uniquely names the same element before acting on it. */
 async function verifyUnique(page: CdpPage, registry: CdpRefRegistry, home: RefHome, deadline: Deadline, signal: AbortSignal): Promise<void> {
   const { unique } = home;
@@ -101,7 +132,7 @@ async function verifyUnique(page: CdpPage, registry: CdpRefRegistry, home: RefHo
  * paths.
  */
 export function performOnNode(page: CdpPage, registry: CdpRefRegistry, ref: NodeRef, action: LocatorAction, call: EngineCall, options?: { readonly remote?: boolean }): Promise<void> {
-  const budget = new CallBudget(call, action.kind, (cause, _label, committed) => classifyCdpActionError(cause, action, committed));
+  const budget = new TabBudget(page, call, action.kind, (cause, _label, committed) => classifyCdpActionError(cause, action, committed));
   return budget.run(async () => {
     if (action.kind === 'swipe' && ref.id === ROOT_NODE_ID) return swipeViewport(page, budget, action);
     const home = registry.lookup(ref);
@@ -203,7 +234,7 @@ function act(step: Step, action: LocatorAction): Promise<void> {
 /** One pointer action at a point in the page's viewport, with nothing resolved behind it: the page decides what the gesture lands on, as it does for a person. */
 export function performAtPoint(page: CdpPage, point: ViewportPoint, action: PointerAction, call: EngineCall): Promise<void> {
   const label = `${action.kind} at point`;
-  const budget = new CallBudget(call, label, classifyCdpInputError);
+  const budget = new TabBudget(page, call, label, classifyCdpInputError);
   return budget.run(async () => {
     const at = whole(point);
     switch (action.kind) {
@@ -233,7 +264,7 @@ export function performAtPoint(page: CdpPage, point: ViewportPoint, action: Poin
  * the page and deletes it first.
  */
 export function dispatchTypeText(page: CdpPage, { text, replace }: EngineTypeOptions, call: EngineCall): Promise<void> {
-  const budget = new CallBudget(call, 'keyboard.type', classifyCdpInputError);
+  const budget = new TabBudget(page, call, 'keyboard.type', classifyCdpInputError);
   return budget.run(async () => {
     const objectGroup = newObjectGroup();
     const focused = await requireEditableFocus(page, objectGroup);
@@ -252,7 +283,7 @@ export function dispatchTypeText(page: CdpPage, { text, replace }: EngineTypeOpt
 
 /** Sends one key, its modifiers held, to whatever holds focus. */
 export function pressKey(page: CdpPage, { key, modifiers = [] }: EnginePressOptions, call: EngineCall): Promise<void> {
-  const budget = new CallBudget(call, 'keyboard.press', classifyCdpInputError);
+  const budget = new TabBudget(page, call, 'keyboard.press', classifyCdpInputError);
   return budget.run(() => budget.send(() => page.keyboard.press(chord(key, modifiers), gesture(budget))));
 }
 
@@ -338,6 +369,22 @@ async function fill(step: Step, value: string): Promise<void> {
 /** The binding every check reports through, with the id of its own watch: a binding stays in its world once added. */
 const CHECKED_BINDING = '__e2e_checked';
 
+/** Sessions that already registered `CHECKED_BINDING` for `WORLD_NAME`: one registration covers reloads and future isolated worlds on that session. */
+const checkedBindings = new WeakMap<Session, Promise<void>>();
+
+/** Registers `CHECKED_BINDING` once per CDP session, deduplicating concurrent callers and clearing failed attempts. */
+function ensureCheckedBinding(session: Session): Promise<void> {
+  let pending = checkedBindings.get(session);
+  if (pending === undefined) {
+    pending = session.send('Runtime.addBinding', { name: CHECKED_BINDING, executionContextName: WORLD_NAME }).catch((cause: unknown) => {
+      if (checkedBindings.get(session) === pending) checkedBindings.delete(session);
+      throw cause;
+    });
+    checkedBindings.set(session, pending);
+  }
+  return pending;
+}
+
 /** How many checks this process watched: each reports with an id of its own. */
 let watches = 0;
 
@@ -345,7 +392,8 @@ let watches = 0;
  * Watches the native box `control` for a change to `want` until `stop`: the
  * page reports it through a binding only the engine's isolated world has. A
  * report sent before the change closes the tab arrives before the browser
- * detaches the tab's session.
+ * detaches the tab's session. Calling `stop` unsubscribes on Node and removes
+ * the page-side listeners and timer immediately when the page is still open.
  */
 async function watchChecked(control: Step, want: boolean): Promise<{ readonly reported: () => boolean; readonly stop: () => void }> {
   const { page, frameId } = control;
@@ -354,17 +402,43 @@ async function watchChecked(control: Step, want: boolean): Promise<{ readonly re
   const { session } = frame;
   const id = String(++watches);
   let reported = false;
-  const stop = session.on('Runtime.bindingCalled', (event) => {
+  let cleanupId: string | undefined;
+  let stopped = false;
+  const unsubscribe = session.on('Runtime.bindingCalled', (event) => {
     if (event.name === CHECKED_BINDING && event.payload === id) reported = true;
   });
+  const stop = (): void => {
+    if (stopped) return;
+    stopped = true;
+    unsubscribe();
+    if (cleanupId === undefined) return;
+    const handle = cleanupId;
+    cleanupId = undefined;
+    if (page.isClosed()) return;
+    if (reported) {
+      page.releaseObject(session, handle);
+      return;
+    }
+    void session.send('Runtime.callFunctionOn', {
+      objectId: handle,
+      functionDeclaration: 'function() { this(); }',
+      returnByValue: true,
+    }).catch(() => undefined).finally(() => page.releaseObject(session, handle));
+  };
   const objectGroup = newObjectGroup();
   try {
-    await session.send('Runtime.addBinding', { name: CHECKED_BINDING, executionContextName: WORLD_NAME });
+    await ensureCheckedBinding(session);
     const executionContextId = await page.ensureIsolatedWorld(frameId);
     const backendNodeId = await page.backendNodeOf(frameId, await page.resolveRegistryId(frameId, control.registryId, objectGroup));
     const { object } = await session.send('DOM.resolveNode', { backendNodeId, executionContextId, objectGroup });
     if (object.objectId === undefined) throw stale(`node ${control.registryId} is no longer in the page`);
-    await page.callFunction(frameId, reportChecked.toString(), [{ objectId: object.objectId }, { value: CHECKED_BINDING }, { value: id }, { value: want }, { value: Math.max(1, control.deadline.remaining()) }], { world: 'isolated' });
+    const cleanup = await page.callFunction(
+      frameId,
+      reportChecked.toString(),
+      [{ objectId: object.objectId }, { value: CHECKED_BINDING }, { value: id }, { value: want }, { value: Math.max(1, control.deadline.remaining()) }],
+      { world: 'isolated', returnByValue: false },
+    );
+    cleanupId = cleanup.objectId;
   } catch (cause) {
     stop();
     throw cause;

@@ -10,7 +10,22 @@ import { web, type BrowserName } from '../../src/index.ts';
 import { closeRemoteChrome, launchRemoteChrome, type RemoteChrome } from '../helpers/cdp-host.ts';
 
 const ROUTES: Readonly<Record<string, string>> = {
-  '/opener': `<!doctype html><button onclick="window.open('/popup', '_blank')">Open</button><button onclick="window.open('/covered', '_blank')">Open covered</button><button onclick="window.open('/disabled', '_blank')">Open disabled</button>`,
+  '/opener': `<!doctype html><button onclick="window.open('/popup', '_blank')">Open</button><button onclick="window.open('/covered', '_blank')">Open covered</button><button onclick="window.open('/disabled', '_blank')">Open disabled</button><button onclick="window.open('/pointer', '_blank')">Open pointer</button>`,
+  '/pointer': `<!doctype html><style>body{margin:0}button{display:block;width:100px;height:40px}</style><button onclick="window.close()">Close</button><button onmousedown="window.close()">Close on press</button>`,
+  '/cleanup': `<!doctype html><script>
+    const active = new Set();
+    window.changeListeners = () => active.size;
+    const origAdd = window.addEventListener.bind(window);
+    const origRemove = window.removeEventListener.bind(window);
+    window.addEventListener = function(type, listener, options) {
+      if (type === 'change') active.add(listener);
+      return origAdd(type, listener, options);
+    };
+    window.removeEventListener = function(type, listener, options) {
+      if (type === 'change') active.delete(listener);
+      return origRemove(type, listener, options);
+    };
+  </script><label><input type="checkbox" onclick="event.preventDefault(); setTimeout(() => this.remove(), 50)">Detaches</label>`,
   // The box shows a cover once the pointer reaches it, so the click waits for the cover to go. Playwright's click
   // lands on the cover, which it blocks and retries, its log already naming the click as performed. The tab then
   // closes on its own while the click waits.
@@ -33,19 +48,15 @@ interface Failure {
  * before its popup tab closed. Chromium runs on the engine's own protocol
  * client, which reports what the click waited for. Firefox and WebKit run on
  * Playwright, whose log names a click a cover blocks as performed, so there
- * it fails as a click that changed nothing. Playwright also takes a switch a
- * label holds for the label's box, where the engine's own client takes it
- * for a control of its own, whose state the click never changes.
+ * it fails as a click that changed nothing.
  */
-const BROWSERS: readonly { readonly name: BrowserName; readonly installed: boolean; readonly covered: Failure; readonly disabled: Failure; readonly reportsClose: boolean; readonly pressClosed: Failure; readonly switchIsBox: boolean }[] = [
+const BROWSERS: readonly { readonly name: BrowserName; readonly installed: boolean; readonly covered: Failure; readonly disabled: Failure; readonly reportsClose: boolean }[] = [
   {
     name: 'chromium',
     installed: true,
     covered: { code: 'APP_NOT_OPEN', message: expect.stringMatching(/waited to take the action: another element \(div#cover\) would receive the click/) },
     disabled: { code: 'APP_NOT_OPEN', message: expect.stringMatching(/waited to take the action: (it is|the control its label names is) disabled/) },
     reportsClose: true,
-    pressClosed: { code: 'ACTION_FAILED' },
-    switchIsBox: false,
   },
   {
     name: 'firefox',
@@ -55,8 +66,6 @@ const BROWSERS: readonly { readonly name: BrowserName; readonly installed: boole
     // FIXME: Playwright's Firefox drops the answer the page sends as its change closes it, so a check that closes its
     // popup fails there.
     reportsClose: false,
-    pressClosed: { code: 'ACTION_FAILED' },
-    switchIsBox: true,
   },
   {
     name: 'webkit',
@@ -64,13 +73,10 @@ const BROWSERS: readonly { readonly name: BrowserName; readonly installed: boole
     covered: { code: 'ACTION_FAILED' },
     disabled: { message: expect.stringMatching(/element is not enabled/) },
     reportsClose: true,
-    // FIXME: Playwright's WebKit fails the click itself on a page closed on mousedown, as an engine failure.
-    pressClosed: { code: 'ENGINE_FAILURE' },
-    switchIsBox: true,
   },
 ];
 
-describe.each(BROWSERS)('a popup tab a checkbox closes, in $name', ({ name, installed, covered, disabled, reportsClose, pressClosed, switchIsBox }) => {
+describe.each(BROWSERS)('a popup tab a checkbox closes, in $name', ({ name, installed, covered, disabled, reportsClose }) => {
   const server = createServer((request, response) => {
     const html = ROUTES[request.url ?? '/'];
     response.writeHead(html === undefined ? 404 : 200, { 'content-type': 'text/html' });
@@ -103,12 +109,27 @@ describe.each(BROWSERS)('a popup tab a checkbox closes, in $name', ({ name, inst
     }
   });
 
-  it.skipIf(!installed || !reportsClose)('checks a switch a label holds whose box closes its popup tab only where the switch reads as that box', async () => {
+  it.skipIf(!installed)('fails a check on a switch inside a label when the label box closes its popup tab', async () => {
     await using session = await launch(prepared);
     await session.screen.navigate('/opener');
     const popup = await session.waitForScreen(() => session.screen.getByRole('button', 'Open').click());
-    const checked = popup.getByRole('switch', 'Switch done').check();
-    await (switchIsBox ? expect(checked).resolves.toBeUndefined() : expect(checked).rejects.toMatchObject({ code: 'ACTION_FAILED' }));
+    await expect(popup.getByRole('switch', 'Switch done').check()).rejects.toMatchObject({ code: 'ACTION_FAILED' });
+  });
+
+  it.skipIf(!installed)('treats a mouse click at a point that closes its own popup tab, on the click or on the press, as done', async () => {
+    await using session = await launch(prepared);
+    await session.screen.navigate('/opener');
+    for (const point of [{ x: 50, y: 20 }, { x: 50, y: 60 }]) {
+      const popup = await session.waitForScreen(() => session.screen.getByRole('button', 'Open pointer').click());
+      await expect(popup.tapAt(point), `${point.y}`).resolves.toBeUndefined();
+    }
+  });
+
+  it.skipIf(!installed || name === 'chromium')('removes change listeners immediately when check fails before change fires', async () => {
+    await using session = await launch(prepared);
+    await session.screen.navigate('/cleanup');
+    await expect(session.screen.getByRole('checkbox', 'Detaches').check({ timeout: 5_000 })).rejects.toMatchObject({ code: 'ACTION_FAILED' });
+    await expect(session.screen.evaluate(() => (window as unknown as { changeListeners: () => number }).changeListeners())).resolves.toBe(0);
   });
 
   it.skipIf(!installed)('fails a check through a label that cancels its click, clicks the box from script, sets it back, and closes its popup tab', async () => {
@@ -130,7 +151,7 @@ describe.each(BROWSERS)('a popup tab a checkbox closes, in $name', ({ name, inst
     await session.screen.navigate('/opener');
     for (const box of ['Refuse now', 'Revert', 'Close on press', 'Revert on window']) {
       const popup = await session.waitForScreen(() => session.screen.getByRole('button', 'Open').click());
-      await expect(popup.getByRole('checkbox', box).check(), box).rejects.toMatchObject(box === 'Close on press' ? pressClosed : { code: 'ACTION_FAILED' });
+      await expect(popup.getByRole('checkbox', box).check(), box).rejects.toMatchObject({ code: 'ACTION_FAILED' });
     }
   });
 
