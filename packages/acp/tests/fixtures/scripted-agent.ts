@@ -29,6 +29,7 @@ import {
   RequestError,
   type McpServer,
   type RequestPermissionResponse,
+  type SessionConfigOption,
   type Usage,
 } from '@agentclientprotocol/sdk/unstable';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
@@ -209,6 +210,7 @@ let screen = '';
 let turn = 0;
 let cancelRequested = false;
 let cancelled: (() => void) | undefined;
+let sessionConfigOptions: SessionConfigOption[] = [];
 
 agent()
   .onRequest(methods.agent.initialize, () =>
@@ -237,33 +239,34 @@ agent()
     const { tools } = await mcp.listTools();
     log({ session: { cwd: params.cwd, server: server.name, meta: params._meta ?? null, tools: tools.map((tool) => tool.name), descriptions: Object.fromEntries(tools.map((tool) => [tool.name, tool.description])), schemas: Object.fromEntries(tools.map((tool) => [tool.name, tool.inputSchema])), readOnly: tools.filter((tool) => tool.annotations?.readOnlyHint === true).map((tool) => tool.name), closedWorld: tools.filter((tool) => tool.annotations?.openWorldHint === false).map((tool) => tool.name) } });
     const model = process.env['ACP_CURRENT_MODEL'] ?? 'fast';
+    sessionConfigOptions = [
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        currentValue: model,
+        options: model === '' ? [] : [
+          { value: 'fast', name: 'Fast' },
+          { value: 'slow', name: 'Slow' },
+        ],
+      },
+      ...(process.env['ACP_NO_EFFORT'] === '1' ? [] : [{
+        id: 'reasoning_effort',
+        name: 'Reasoning effort',
+        category: 'thought_level' as const,
+        type: 'select' as const,
+        currentValue: 'medium',
+        options: [
+          { value: 'low', name: 'Low' },
+          { value: 'medium', name: 'Medium' },
+          { value: 'high', name: 'High' },
+        ],
+      }]),
+    ];
     return {
       sessionId: 's1',
-      configOptions: [
-        {
-          id: 'model',
-          name: 'Model',
-          category: 'model',
-          type: 'select',
-          currentValue: model,
-          options: model === '' ? [] : [
-            { value: 'fast', name: 'Fast' },
-            { value: 'slow', name: 'Slow' },
-          ],
-        },
-        ...(process.env['ACP_NO_EFFORT'] === '1' ? [] : [{
-          id: 'reasoning_effort',
-          name: 'Reasoning effort',
-          category: 'thought_level' as const,
-          type: 'select' as const,
-          currentValue: 'medium',
-          options: [
-            { value: 'low', name: 'Low' },
-            { value: 'medium', name: 'Medium' },
-            { value: 'high', name: 'High' },
-          ],
-        }]),
-      ],
+      configOptions: sessionConfigOptions,
       modes: {
         currentModeId: 'default',
         availableModes: [
@@ -279,24 +282,46 @@ agent()
   })
   .onRequest(methods.agent.session.setConfigOption, ({ params }) => {
     log({ config: { [params.configId]: params.value } });
-    if (params.configId === 'model' && params.value === 'slow' && process.env['ACP_SLOW_EFFORTS'] === '1') {
-      return {
-        configOptions: [
-          {
-            id: 'reasoning_effort',
-            name: 'Reasoning effort',
-            category: 'thought_level' as const,
-            type: 'select' as const,
-            currentValue: 'high',
-            options: [
-              { value: 'high', name: 'High' },
-              { value: 'xhigh', name: 'Extra High' },
-            ],
-          },
-        ],
-      };
+    if (params.configId === 'model' && params.value === 'slow' && process.env['ACP_SLOW_EFFORTS'] === 'none') {
+      sessionConfigOptions = [];
+      return { configOptions: sessionConfigOptions };
     }
-    return { configOptions: [] };
+    if (params.configId === 'model' && params.value === 'slow' && process.env['ACP_SLOW_EFFORTS'] === '1') {
+      sessionConfigOptions = [
+        ...sessionConfigOptions.filter((option) => option.id !== 'reasoning_effort'),
+        {
+          id: 'reasoning_effort',
+          name: 'Reasoning effort',
+          category: 'thought_level' as const,
+          type: 'select' as const,
+          currentValue: 'high',
+          options: [
+            { value: 'high', name: 'High' },
+            { value: 'xhigh', name: 'Extra High' },
+          ],
+        },
+      ];
+    }
+    if (params.configId === 'reasoning_effort' && process.env['ACP_EFFORT_MODE'] === '1') {
+      sessionConfigOptions = [
+        ...sessionConfigOptions.filter((option) => option.id !== 'mode'),
+        {
+          id: 'mode',
+          name: 'Mode',
+          category: 'mode' as const,
+          type: 'select' as const,
+          currentValue: 'default',
+          options: [
+            { value: 'default', name: 'Default' },
+            { value: 'effort-mode', name: 'Effort Mode' },
+          ],
+        },
+      ];
+    }
+    sessionConfigOptions = sessionConfigOptions.map((option) =>
+      option.id === params.configId && option.type === 'select' ? { ...option, currentValue: String(params.value) } : option,
+    );
+    return { configOptions: sessionConfigOptions };
   })
   .onRequest(methods.agent.authenticate, () => ({}))
   .onRequest(methods.agent.session.close, () => {

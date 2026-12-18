@@ -413,6 +413,7 @@ variable in `env` to select a CLI model alias.
 | Option | What it does |
 | --- | --- |
 | `model` | Select an exact ID from the agent's ACP session options. `devin()` accepts CLI model names and aliases. Omit it to let the agent choose. |
+| `effort` | Select a reasoning effort value offered by the agent's `thought_level` option, applied after `model`. Omit it to let the agent choose. |
 | `args` | Pass arguments to the command in `acp()`. With `devin()` and `antigravity()`, pass global CLI arguments before `acp`. |
 | `env` | Add or override environment variables for the agent process. |
 | `system` | Append instructions to the agent's rules for its first step. |

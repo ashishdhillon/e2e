@@ -55,10 +55,20 @@ describe('ACP session errors', () => {
     expect(session.modelId).toBeUndefined();
   });
 
-  it('sets thought_level after model using updated configOptions', async () => {
-    const { log } = await run({ model: 'slow', effort: 'xhigh', env: { ACP_SLOW_EFFORTS: '1' } });
-    const configs = log.flatMap((entry) => ('config' in entry ? [entry['config']] : []));
-    expect(configs).toEqual([{ model: 'slow' }, { reasoning_effort: 'xhigh' }]);
+  it('sets thought_level after model and selects mode from updated configOptions', async () => {
+    const { env, log } = scriptedAgent([]);
+    const launch: AgentLaunch = {
+      command: process.execPath,
+      args: [AGENT],
+      model: 'slow',
+      effort: 'xhigh',
+      mode: 'effort-mode',
+      env: { ...env, ACP_SLOW_EFFORTS: '1', ACP_EFFORT_MODE: '1' },
+    };
+    const session = await startSession(launch, tools, new AbortController().signal, vi.fn());
+    cleanups.push(() => session.close());
+    const configs = log().flatMap((entry) => ('config' in entry ? [entry['config']] : []));
+    expect(configs).toEqual([{ model: 'slow' }, { reasoning_effort: 'xhigh' }, { mode: 'effort-mode' }]);
   });
 
   it('rejects an unknown reasoning effort with offered values', async () => {
@@ -69,9 +79,13 @@ describe('ACP session errors', () => {
     });
   });
 
-  it('rejects reasoning effort when the agent offers no thought_level option', async () => {
-    const launch = { command: process.execPath, args: [AGENT], effort: 'high', env: { ACP_NO_EFFORT: '1' } };
-    await expect(startSession(launch, tools, new AbortController().signal, vi.fn())).rejects.toMatchObject({
+  it.each([
+    { name: 'initially', launch: { effort: 'high', env: { ACP_NO_EFFORT: '1' } } },
+    { name: 'after model selection returns empty configOptions', launch: { model: 'slow', effort: 'high', env: { ACP_SLOW_EFFORTS: 'none' } } },
+  ])('rejects reasoning effort when no thought_level option is offered $name', async ({ launch }) => {
+    await expect(
+      startSession({ command: process.execPath, args: [AGENT], ...launch }, tools, new AbortController().signal, vi.fn()),
+    ).rejects.toMatchObject({
       code: 'INVALID_CONFIG',
       message: 'the agent does not offer reasoning effort high',
     });

@@ -223,34 +223,21 @@ export async function startSession(
       }),
     );
     sessionId = session.sessionId;
-    let configOptions = session.configOptions;
+    let configOptions = session.configOptions ?? undefined;
     const modelOption = configOptions?.find((option) => option.category === 'model' || option.id === 'model');
     if (launch.model !== undefined) {
-      const offered = modelOption === undefined ? [] : selectValues(modelOption);
-      if (modelOption === undefined || !offered.includes(launch.model)) {
-        throw new ConfigurationError(
-          'INVALID_CONFIG',
-          `the agent does not offer model ${launch.model}${offered.length === 0 ? '' : `; it offers ${offered.join(', ')}`}`,
-        );
-      }
-      const updated = await startup(agent.request(methods.agent.session.setConfigOption, { sessionId, configId: modelOption.id, value: launch.model }));
-      if (updated.configOptions !== undefined && updated.configOptions.length > 0) configOptions = updated.configOptions;
+      configOptions = await startup(setSelectOption(agent, sessionId, modelOption, 'model', launch.model, methods));
       modelId = launch.model;
     } else if (modelOption?.type === 'select' && modelOption.currentValue !== '') {
       modelId = String(modelOption.currentValue);
     }
     if (launch.effort !== undefined) {
       const effortOption = configOptions?.find((option) => option.category === 'thought_level');
-      const offered = effortOption === undefined ? [] : selectValues(effortOption);
-      if (effortOption === undefined || !offered.includes(launch.effort)) {
-        throw new ConfigurationError(
-          'INVALID_CONFIG',
-          `the agent does not offer reasoning effort ${launch.effort}${offered.length === 0 ? '' : `; it offers ${offered.join(', ')}`}`,
-        );
-      }
-      await startup(agent.request(methods.agent.session.setConfigOption, { sessionId, configId: effortOption.id, value: launch.effort }));
+      configOptions = await startup(setSelectOption(agent, sessionId, effortOption, 'reasoning effort', launch.effort, methods));
     }
-    if (launch.mode !== undefined) await startup(selectMode(agent, session, launch.mode, methods));
+    if (launch.mode !== undefined) {
+      await startup(selectMode(agent, session, configOptions, launch.mode, methods));
+    }
   } catch (error) {
     teardown();
     if (isAuthRequired(error) && (launch.isSignInError?.(error)
@@ -358,8 +345,34 @@ function signedOut(launch: AgentLaunch, cause: unknown): Error {
   return new Error(`the agent is not signed in: ${launch.signIn ?? 'sign in with the agent CLI or configure its credentials. See https://e2e.com/docs/subscriptions#use-your-coding-agent'}`, { cause });
 }
 
-async function selectMode(agent: ClientContext, session: NewSessionResponse, mode: string, methods: AcpMethods): Promise<void> {
-  const option = session.configOptions?.find((entry) => entry.category === 'mode');
+/** Selects `value` for one ACP select config option and returns the agent's updated config options. */
+async function setSelectOption(
+  agent: ClientContext,
+  sessionId: string,
+  option: SessionConfigOption | undefined,
+  label: string,
+  value: string,
+  methods: AcpMethods,
+): Promise<SessionConfigOption[]> {
+  const offered = option === undefined ? [] : selectValues(option);
+  if (option === undefined || !offered.includes(value)) {
+    throw new ConfigurationError(
+      'INVALID_CONFIG',
+      `the agent does not offer ${label} ${value}${offered.length === 0 ? '' : `; it offers ${offered.join(', ')}`}`,
+    );
+  }
+  const updated = await agent.request(methods.agent.session.setConfigOption, { sessionId, configId: option.id, value });
+  return updated.configOptions;
+}
+
+async function selectMode(
+  agent: ClientContext,
+  session: NewSessionResponse,
+  configOptions: readonly SessionConfigOption[] | undefined,
+  mode: string,
+  methods: AcpMethods,
+): Promise<void> {
+  const option = configOptions?.find((entry) => entry.category === 'mode');
   if (option !== undefined && selectValues(option).includes(mode)) {
     await agent.request(methods.agent.session.setConfigOption, { sessionId: session.sessionId, configId: option.id, value: mode });
   } else if (session.modes?.availableModes.some((entry) => entry.id === mode) === true) {

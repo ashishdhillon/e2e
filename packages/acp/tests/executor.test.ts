@@ -18,7 +18,7 @@ describe('acp', () => {
   });
 
   it('acts through ctx.actions and passes on complete_step', async () => {
-    const { executor, log } = scripted([[{ call: 'type', args: { target: 'n1', value: 'Buy milk' } }, { call: 'tap', args: { target: 'n2' } }, pass]], { model: 'slow' });
+    const { executor, log } = scripted([[{ call: 'type', args: { target: 'n1', value: 'Buy milk' } }, { call: 'tap', args: { target: 'n2' } }, pass]], { model: 'slow', effort: 'high' });
     const step = context();
     cleanups.push(step.end);
     const verdict = await executor.runStep(step.ctx);
@@ -30,6 +30,7 @@ describe('acp', () => {
     ]);
     const entries = log();
     expect(entries).toContainEqual({ config: { model: 'slow' } });
+    expect(entries).toContainEqual({ config: { reasoning_effort: 'high' } });
     const session = entries.find((entry) => 'session' in entry)?.['session'] as { tools: string[] };
     // The built-in agent's tools for the target's verbs, plus complete_step.
     expect(session.tools.toSorted()).toEqual(['complete_step', 'navigate', 'observe', 'screenshot', 'tap', 'tap_at', 'type', 'type_at']);
