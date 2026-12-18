@@ -1610,7 +1610,8 @@ so does the focused field.
   target clear of it.
 - On iOS, a tap on an app control fails with `ACTION_FAILED` if the tap
   point falls on the keyboard, including the Globe and Dictate buttons.
-  This also applies to `screen.tapAt()` and `locator.tap({ position })`.
+  `screen.tapAt()` and `locator.tap({ position })` also fail if iOS reports
+  a visible keyboard but can't tell where it is.
   Call `await screen.keyboard.dismiss()` or scroll the target above the
   keyboard. To tap a keyboard key, locate the key itself.
 

@@ -218,9 +218,17 @@ export function keyboardBand(
 ): Rect | undefined {
   if (fact?.kind === 'absent' || ((fact?.kind === 'visibility-only' || fact?.kind === 'tree-rejected') && fact.visible === false)) return undefined;
   const screen = viewport ?? screenOf(nodes);
-  if (fact?.kind === 'visible' || fact?.kind === 'derived') return withDock(fact.frame, screen);
   const drawn = drawnKeyboardRects(nodes);
   const boards = screen === undefined ? drawn : onScreenRects(drawn, screen);
+  if (fact?.kind === 'visible' || fact?.kind === 'derived') {
+    const frame = withDock(fact.frame, screen);
+    // XCTest can report just the keys. Include the strip touching their top edge without bridging a gap to a floating keyboard.
+    let top = frame.y;
+    for (const rect of boards) {
+      if (rect.y + rect.height >= frame.y && rect.x < frame.x + frame.width && rect.x + rect.width > frame.x) top = Math.min(top, rect.y);
+    }
+    return { ...frame, y: top, height: frame.height + frame.y - top };
+  }
   if (boards.length === 0) return undefined;
   let left = Infinity;
   let right = -Infinity;
@@ -849,9 +857,9 @@ function keyboardSide(
       const candidate = raw[sibling] as RawNode;
       if (sibling <= position || candidate.keyboardOwned === false || candidate.identifier !== undefined || candidate.role !== undefined) continue;
       const rect = candidate.rect;
-      if (kindOf(candidate) === 'button' && rect !== undefined && rect.y >= band.y && Math.abs(rect.y + rect.height - (band.y + band.height)) <= 1) {
-        side.add(sibling);
-      }
+      if (kindOf(candidate) !== 'button' || rect === undefined || rect.width > MAX_DOCK_GAP || rect.height > MAX_DOCK_GAP) continue;
+      const atCorner = rect.x - band.x <= rect.width || band.x + band.width - (rect.x + rect.width) <= rect.width;
+      if (atCorner && rect.y >= band.y && Math.abs(rect.y + rect.height - (band.y + band.height)) <= 1) side.add(sibling);
     }
   });
   return side;

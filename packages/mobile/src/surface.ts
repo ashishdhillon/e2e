@@ -2497,6 +2497,9 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       const raw = await this.tapSnapshot(operation, input);
       const band = keyboardBand(raw.nodes ?? [], raw.keyboard, raw.viewport);
       if (band !== undefined && contains(band, point)) throw notActionable(KEYBOARD_COVER);
+      if (band === undefined && keyboardShowing(raw)) {
+        throw notActionable('The soft keyboard is up but its bounds are unknown. Call screen.keyboard.dismiss() before tapping a point');
+      }
     }
     await this.command(label, (client) => pointerInteraction(client, point, action, settle, gestureStabilization(operation), input).catch(async (cause: unknown) => {
       if (action.kind !== 'swipeTo') throw staleOr(cause, label, this.where);

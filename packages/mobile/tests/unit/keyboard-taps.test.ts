@@ -56,7 +56,7 @@ describe('keyboard tap safety', () => {
     const nodes = [
       { index: 0, type: 'Window', rect: { x: 0, y: 0, width: 402, height: 874 } },
       { index: 1, parentIndex: 0, type: 'Keyboard', rect: keyboard.frame },
-      { index: 2, parentIndex: 0, ref: 'e3', type: 'Button', identifier: 'submit', label: 'Submit', rect: { x: 20, y: 830, width: 362, height: 44 } },
+      { index: 2, parentIndex: 0, ref: 'e3', type: 'Button', label: 'Submit', rect: { x: 20, y: 830, width: 362, height: 44 } },
     ];
     h.fake.respond('capture.snapshot', () => ({ ...onboarding, nodes, keyboard }));
     const button = await observed(h, 'Submit');
@@ -86,11 +86,20 @@ describe('keyboard tap safety', () => {
     await openHandle(h);
     await observed(h, 'About');
     h.fake.respond('capture.snapshot', () => ({ ...onboarding, keyboard }));
+    await expect(h.handle.performAt!({ x: 40, y: 575 }, { kind: 'tap' }, testCall())).rejects.toMatchObject(blocked);
     await expect(h.handle.performAt!({ x: 25, y: 620 }, { kind: 'longPress' }, operation())).rejects.toMatchObject(blocked);
     await expect(h.handle.performAt!({ x: 40, y: 835 }, { kind: 'doubleTap' }, testCall())).rejects.toMatchObject(blocked);
     await expect(h.handle.performAt!({ x: 350, y: 835 }, { kind: 'tap' }, testCall())).rejects.toMatchObject(blocked);
     expect(h.fake.methods()).not.toContain('interactions.press');
     expect(h.fake.methods()).not.toContain('interactions.longPress');
+  });
+
+  it('refuses a point when iOS reports a visible keyboard without bounds', async () => {
+    const h = harness();
+    await openHandle(h);
+    h.fake.respond('capture.snapshot', () => ({ ...SETTINGS_SNAPSHOT, keyboard: { kind: 'visibility-only', visible: true } }));
+    await expect(h.handle.performAt!({ x: 350, y: 835 }, { kind: 'tap' }, testCall())).rejects.toMatchObject(blocked);
+    expect(h.fake.methods()).not.toContain('interactions.press');
   });
 
   it('uses the new ref once a moving keyboard settles and never repeats a press', async () => {
