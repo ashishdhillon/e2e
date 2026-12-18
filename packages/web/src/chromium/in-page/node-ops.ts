@@ -1230,6 +1230,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
   const rawTagName = Object.getOwnPropertyDescriptor(Element.prototype, 'tagName')?.get;
   const rawFirstElementChild = Object.getOwnPropertyDescriptor(Element.prototype, 'firstElementChild')?.get;
   const rawNextElementSibling = Object.getOwnPropertyDescriptor(Element.prototype, 'nextElementSibling')?.get;
+  const rawPreviousElementSibling = Object.getOwnPropertyDescriptor(Element.prototype, 'previousElementSibling')?.get;
   const rawShadowRoot = Object.getOwnPropertyDescriptor(Element.prototype, 'shadowRoot')?.get;
   const rawGetAttribute = Element.prototype.getAttribute;
   const rawHasAttribute = Element.prototype.hasAttribute;
@@ -1238,9 +1239,11 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
   const rawClosest = Element.prototype.closest;
   const firstElChild = (node: QueryRoot | Element): Element | null => (node.nodeType === 1 && rawFirstElementChild !== undefined ? rawFirstElementChild.call(node as Element) : node.firstElementChild);
   const nextElSibling = (el: Element): Element | null => (rawNextElementSibling !== undefined ? rawNextElementSibling.call(el) : el.nextElementSibling);
+  const prevElSibling = (el: Element): Element | null => (rawPreviousElementSibling !== undefined ? rawPreviousElementSibling.call(el) : el.previousElementSibling);
   // Walk to Node.prototype through Element.prototype so pages that delete `window.Node` still resolve the native getter.
   const nodeProto: unknown = Object.getPrototypeOf(Element.prototype);
   const rawNodeName = nodeProto !== null && typeof nodeProto === 'object' ? Object.getOwnPropertyDescriptor(nodeProto, 'nodeName')?.get : undefined;
+  const rawParentNode = nodeProto !== null && typeof nodeProto === 'object' ? Object.getOwnPropertyDescriptor(nodeProto, 'parentNode')?.get : undefined;
   const rawParentElement = nodeProto !== null && typeof nodeProto === 'object' ? Object.getOwnPropertyDescriptor(nodeProto, 'parentElement')?.get : undefined;
   const rawFirstChild = nodeProto !== null && typeof nodeProto === 'object' ? Object.getOwnPropertyDescriptor(nodeProto, 'firstChild')?.get : undefined;
   const rawNextSibling = nodeProto !== null && typeof nodeProto === 'object' ? Object.getOwnPropertyDescriptor(nodeProto, 'nextSibling')?.get : undefined;
@@ -1253,6 +1256,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
   const rawMatches = Element.prototype.matches;
   const tagOf = (el: Element): string => (rawTagName !== undefined ? rawTagName.call(el) : el.tagName);
   const nodeNameOf = (node: Node): string => (rawNodeName !== undefined ? rawNodeName.call(node) : node.nodeName);
+  const parentNodeOf = (node: Node): ParentNode | null => (rawParentNode !== undefined ? rawParentNode.call(node) : node.parentNode);
   const parentElOf = (node: Node): HTMLElement | null => (rawParentElement !== undefined ? rawParentElement.call(node) : node.parentElement);
   const firstChildOf = (node: Node): ChildNode | null => (rawFirstChild !== undefined ? rawFirstChild.call(node) : node.firstChild);
   const nextSiblingOf = (node: Node): ChildNode | null => (rawNextSibling !== undefined ? rawNextSibling.call(node) : node.nextSibling);
@@ -1518,7 +1522,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
     return { compounds, combinators };
   };
   const parentOf = (element: Element): Element | null => {
-    const parent = element.parentNode;
+    const parent = parentNodeOf(element);
     if (parent === null) return null;
     if (parent.nodeType === 1) return parent as Element;
     return parent.nodeType === 11 ? ((parent as Partial<ShadowRoot>).host ?? null) : null;
@@ -1939,11 +1943,11 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
         return parent !== null && matchesFrom(parent, compounds, combinators, at - 1, scope, limit, allowLimit, queryRoot, light);
       }
       case '+': {
-        const previous = element.previousElementSibling;
+        const previous = prevElSibling(element);
         return previous !== null && matchesFrom(previous, compounds, combinators, at - 1, scope, limit, allowLimit, queryRoot, light);
       }
       case '~': {
-        for (let previous = element.previousElementSibling; previous !== null; previous = previous.previousElementSibling) {
+        for (let previous = prevElSibling(element); previous !== null; previous = prevElSibling(previous)) {
           if (matchesFrom(previous, compounds, combinators, at - 1, scope, limit, allowLimit, queryRoot, light)) return true;
         }
         return false;
@@ -2395,7 +2399,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
           const scopeAttr = getAttr(el, 'scope')?.toLowerCase();
           if (scopeAttr === 'row' || scopeAttr === 'rowgroup') return 'rowheader';
           if (scopeAttr === 'col' || scopeAttr === 'colgroup') return 'columnheader';
-          const previous = el.previousElementSibling;
+          const previous = prevElSibling(el);
           const next = nextElSibling(el);
           if (previous === null && next === null) {
             const tr = parentElOf(el);

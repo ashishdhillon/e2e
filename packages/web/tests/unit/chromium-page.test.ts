@@ -1147,7 +1147,8 @@ describe('CdpPage regressions on real Chromium', () => {
           '<form id="sf" aria-label="Shadowed" style="height:80px;overflow-y:auto">'
           + '<input name="id"><input name="title"><input name="children"><input name="action">'
           + '<input name="firstElementChild"><input name="firstElementChild">'
-          + '<button type="button" id="go" onclick="this.dataset.hit=\\'ok\\'">Go</button>'
+          + '<input name="parentNode"><input name="previousElementSibling"><input name="previousElementSibling">'
+          + '<p>Lead</p><button type="button" id="go" onclick="this.dataset.hit=\\'ok\\'">Go</button><span id="sib">Sib</span>'
           + '<div style="height:300px"></div></form>'
           + '<div style="position:relative;width:120px;height:40px;margin-top:16px">'
           + '<button id="covered" style="width:120px;height:40px">Covered</button>'
@@ -1157,7 +1158,8 @@ describe('CdpPage regressions on real Chromium', () => {
       const reg = new CdpRefRegistry();
       const settings: ReadSettings = { testIdAttribute: 'data-testid', site: undefined, base64Transfer: true };
       const formRef = (await locate(own, selectorNode('#sf'), { registry: reg, settings, deadline: Date.now() + 5_000, signal: new AbortController().signal })).nodes[0]!.ref;
-      const btnRef = (await locate(own, selectorNode('#go'), { registry: reg, settings, deadline: Date.now() + 5_000, signal: new AbortController().signal })).nodes[0]!.ref;
+      const btnRef = (await locate(own, selectorNode('role=button[name="Go"]'), { registry: reg, settings, deadline: Date.now() + 5_000, signal: new AbortController().signal })).nodes[0]!.ref;
+      expect((await locate(own, selectorNode('p ~ span'), { registry: reg, settings, deadline: Date.now() + 5_000, signal: new AbortController().signal })).nodes).toHaveLength(1);
       await performOnNode(own, reg, formRef, { kind: 'scrollTo', edge: 'bottom' }, call());
       expect(await own.evaluateMainWorld<number>(own.mainFrame, `document.querySelector('#sf').scrollTop`)).toBeGreaterThan(100);
       await performOnNode(own, reg, btnRef, { kind: 'tap' }, call());
