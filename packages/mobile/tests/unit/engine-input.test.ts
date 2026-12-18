@@ -573,6 +573,7 @@ describe('deterministic actions', () => {
     expect(h.fake.lastArgs('interactions.fill')).toEqual({ ref: '@e7', text: 'blue' });
     await h.handle.back!(test());
     expect(h.fake.lastArgs('command.back')).toEqual({});
+    h.fake.respond('capture.snapshot', () => ({ ...SETTINGS_SNAPSHOT, keyboard: { kind: 'absent' } }));
     await h.handle.performAt!({ x: 10, y: 20 }, { kind: 'tap' }, test());
     expect(h.fake.lastArgs('interactions.press')).toEqual({ x: 10, y: 20 });
     await h.handle.performAt!({ x: 10, y: 20 }, { kind: 'doubleTap' }, test());

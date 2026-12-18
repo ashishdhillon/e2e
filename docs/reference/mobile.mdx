@@ -1618,10 +1618,13 @@ need a fresh accessibility snapshot to check the keyboard, even for exact
 coordinates. The engine takes one snapshot before sending the tap. Waiting
 for another could leave a different control under the point.
 
-- The tap fails with `ACTION_FAILED` if the keyboard covers the point, was
-  moving when the point was read or checked, or has unknown bounds. A sparse
-  snapshot also stops the tap. Let the screen settle, then read the coordinates
-  again or repeat the locator action.
+- The tap fails with `ACTION_FAILED` if the keyboard covers the point or
+  the snapshot is sparse, lacks keyboard visibility information, or shows a
+  keyboard without bounds.
+- If the keyboard was moving when you read the target or checked the point,
+  the tap also fails with `ACTION_FAILED`. Repeating the same coordinates
+  won't clear the error. Let the screen settle, then read the target again
+  with `locator.boundingBox()` or repeat the locator action.
 - `ENGINE_FAILURE` means the iOS runner couldn't produce a usable snapshot,
   for example because the viewport was invalid. No tap is sent. Check the
   target again before retrying. If the error persists, coordinate taps stay

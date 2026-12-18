@@ -275,6 +275,7 @@ describe('observation', () => {
   it.each(INPUTS)('ends %s, hung on %s, at its budget as possibly committed', async (_entry, method, call) => {
     const h = harness();
     await openHandle(h);
+    h.fake.respond('capture.snapshot', () => ({ ...SETTINGS_SNAPSHOT, keyboard: { kind: 'absent' } }));
     vi.useFakeTimers();
     try {
       h.fake.respond(method, () => new Promise(() => undefined));
@@ -319,6 +320,7 @@ describe('observation', () => {
     const about = await observed(h, 'About');
     const op = { ...operation(), origin: 'test' as const, timeoutMs: 2_000 };
     await expect(h.handle.perform!(about.ref, { kind: 'longPress', durationMs: 3_000 }, op)).rejects.toMatchObject({ code: 'NOT_ACTIONABLE' });
+    h.fake.respond('capture.snapshot', () => ({ ...SETTINGS_SNAPSHOT, keyboard: { kind: 'absent' } }));
     await expect(h.handle.performAt!({ x: 10, y: 10 }, { kind: 'longPress', durationMs: 3_000 }, op)).rejects.toMatchObject({ code: 'NOT_ACTIONABLE' });
     expect(h.fake.methods()).not.toContain('interactions.longPress');
   });
