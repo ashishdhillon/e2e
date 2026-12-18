@@ -108,6 +108,19 @@ jobs:
         run: pnpm typecheck
         env:
           TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
+      - name: Detect public API changes
+        if: ${{ github.event_name == 'pull_request' && inputs.agent-device-version == '' }}
+        run: node scripts/public-api/detect.ts --base HEAD^1 --out "$RUNNER_TEMP/public-api.json"
+        env:
+          TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
+      - name: Upload public API result
+        if: ${{ github.event_name == 'pull_request' && inputs.agent-device-version == '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: public-api
+          path: ${{ runner.temp }}/public-api.json
+          if-no-files-found: ignore
+          retention-days: 1
       - name: Error code reference
         if: ${{ inputs.agent-device-version == '' }}
         run: pnpm docs:check-errors

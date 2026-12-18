@@ -1,8 +1,8 @@
 name: pr-triage
 
-# Applies size and team labels, checks community PR policy, and drops a stale
-# Ready for Human Review label. The markers run with no permissions. This
-# workflow reads the PR from GitHub and checks out only the default branch.
+# Applies size, area, and team labels, checks community PR policy, and drops
+# stale review labels. The markers run with no permissions. This workflow reads
+# the PR from GitHub and checks out only the default branch.
 on:
   workflow_run:
     workflows: [pr-pushed, pr-updated]
@@ -41,6 +41,7 @@ jobs:
           # Cone mode includes .github/team.txt and scripts/docs-languages.ts.
           sparse-checkout: |
             scripts/github
+            scripts/pr-area
             scripts/pr-policy
             scripts/pr-size
             scripts/workflow-run
@@ -54,17 +55,26 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: node scripts/workflow-run/pull-request.ts
-      - name: Drop the review label
+      - name: Drop stale review labels
         if: ${{ steps.pr.outputs.number }}
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ steps.pr.outputs.number }}
           PUSHED: ${{ github.event.workflow_run.name == 'pr-pushed' }}
         run: |
-          pr_status=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq '[.draft, any(.labels[]; .name == "Ready for Human Review"), any(.labels[]; .name == "needs:maintainer-decision")] | @tsv')
-          read -r draft ready decision <<< "$pr_status"
+          pr_status=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq '[.draft, any(.labels[]; .name == "Ready for Human Review"), any(.labels[]; .name == "needs:maintainer-decision"), any(.labels[]; .name == "needs:compliance"), any(.labels[]; .name == "e2e bot approved")] | @tsv')
+          read -r draft ready decision compliance bot_approved <<< "$pr_status"
+          # Bot approval vouches for the reviewed commit; drop it on push.
+          if [ "$PUSHED" = true ] && [ "$bot_approved" = true ]; then
+            if ! out=$(gh api --method DELETE "repos/$GITHUB_REPOSITORY/issues/$PR/labels/e2e%20bot%20approved" --silent 2>&1); then
+              grep -q 'HTTP 404' <<< "$out" || { echo "$out" >&2; exit 1; }
+            fi
+          fi
+          # Keep Ready for Human Review across rebases/pushes; drop it here only
+          # on draft or explicit blocker labels (review-label.yml handles CI
+          # failures, conflicts, and maintainer change requests).
           if [ "$ready" != true ]; then exit 0; fi
-          if [ "$PUSHED" != true ] && [ "$draft" != true ] && [ "$decision" != true ]; then exit 0; fi
+          if [ "$draft" != true ] && [ "$decision" != true ] && [ "$compliance" != true ]; then exit 0; fi
           # The review sweep can remove the label after the read.
           if ! out=$(gh api --method DELETE "repos/$GITHUB_REPOSITORY/issues/$PR/labels/Ready%20for%20Human%20Review" --silent 2>&1); then
             grep -q 'HTTP 404' <<< "$out" || { echo "$out" >&2; exit 1; }
@@ -75,6 +85,12 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           TRIAGE_PULL_REQUEST: ${{ steps.pr.outputs.snapshot }}
         run: node scripts/pr-size/label.ts
+      - name: Label the PR areas
+        if: ${{ !cancelled() && steps.pr.outputs.number && github.event.workflow_run.name == 'pr-pushed' }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          TRIAGE_PULL_REQUEST: ${{ steps.pr.outputs.snapshot }}
+        run: node scripts/pr-area/label.ts
       - name: Label team PRs
         if: ${{ !cancelled() && steps.pr.outputs.number && github.event.workflow_run.name == 'pr-pushed' }}
         env:

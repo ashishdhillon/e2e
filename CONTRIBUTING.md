@@ -124,11 +124,11 @@ with what is missing, when all of these hold:
   or reply with why it does not apply, then resolve it. A thread someone else
   opened does not count if you resolved it without replying.
 
-The label vouches for one commit. A push, a merge conflict, a maintainer's
-review that requests changes, a move back to draft, or the
-`needs:maintainer-decision` label removes it; comment `/ready` again
-once the PR is back in shape. Do not ask for the label while review feedback
-is still open.
+A merge conflict, a failing CI check, a maintainer's review that requests
+changes, a move back to draft, or the `needs:compliance` or
+`needs:maintainer-decision` label removes it; plain comments and clean rebases
+do not. Comment `/ready` again once the PR is back in shape. Do not ask for
+the label while review feedback is still open.
 
 ## The contract
 

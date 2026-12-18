@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, it, mock } from 'node:test';
-import { graphql, markerComment, removeLabel, rest, setMarkerComment, type Comment } from './client.ts';
+import { ensureLabel, graphql, issueLabels, markerComment, pullRequestFiles, removeLabel, rest, setMarkerComment, type Comment } from './client.ts';
 
 interface Call {
   url: URL;
@@ -108,6 +108,38 @@ describe('GitHub client', () => {
     assert.deepEqual(requests(calls), [['DELETE', '/repos/e2e-inc/e2e/issues/9/labels/Ready%20for%20Human%20Review']]);
     stubFetch(() => ({ status: 500, json: { message: 'boom' } }));
     await assert.rejects(removeLabel(9, 'x'), /500/);
+  });
+
+  it('ensureLabel creates a missing label, patches an existing one, and rethrows other errors', async () => {
+    const spec = { name: 'area:web', color: '1d76db', description: 'Web engine' };
+    const created = stubFetch(() => ({ status: 201, json: spec }));
+    await ensureLabel(spec);
+    assert.deepEqual(requests(created), [['POST', '/repos/e2e-inc/e2e/labels']]);
+
+    const updated = stubFetch((call) => (call.method === 'POST' ? { status: 422, json: { message: 'exists' } } : { status: 200, json: spec }));
+    await ensureLabel(spec);
+    assert.deepEqual(requests(updated), [
+      ['POST', '/repos/e2e-inc/e2e/labels'],
+      ['PATCH', '/repos/e2e-inc/e2e/labels/area%3Aweb'],
+    ]);
+
+    stubFetch(() => ({ status: 500, json: { message: 'boom' } }));
+    await assert.rejects(ensureLabel(spec), /500/);
+  });
+
+  it('issueLabels and pullRequestFiles paginate until a short page', async () => {
+    const full = Array.from({ length: 100 }, (_, index) => ({ name: `l${index}`, filename: `f${index}.ts`, additions: 1, deletions: 0 }));
+    const labelsCalls = stubFetch((call) => ({ json: call.url.searchParams.get('page') === '1' ? full : [{ name: 'last' }] }));
+    const labels = await issueLabels(9);
+    assert.equal(labels.length, 101);
+    assert.equal(labels[100], 'last');
+    assert.equal(labelsCalls.length, 2);
+
+    const filesCalls = stubFetch((call) => ({ json: call.url.searchParams.get('page') === '1' ? full : [{ filename: 'last.ts', additions: 2, deletions: 1 }] }));
+    const files = await pullRequestFiles(9);
+    assert.equal(files.length, 101);
+    assert.equal(files[100]?.filename, 'last.ts');
+    assert.equal(filesCalls.length, 2);
   });
 
   it('markerComment pages past full pages without a match and ignores markers from others', async () => {

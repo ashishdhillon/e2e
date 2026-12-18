@@ -63,12 +63,48 @@ export async function addLabel(number: number, label: string): Promise<void> {
   await rest(`/issues/${number}/labels`, { method: 'POST', body: { labels: [label] } });
 }
 
+export interface LabelSpec {
+  readonly name: string;
+  readonly color: string;
+  readonly description: string;
+}
+
+/** Creates a repository label, or updates its color and description when it already exists. */
+export async function ensureLabel({ name, color, description }: LabelSpec): Promise<void> {
+  try {
+    await rest('/labels', { method: 'POST', body: { name, color, description } });
+  } catch (error) {
+    if (!String(error).includes(': 422 ')) throw error;
+    await rest(`/labels/${encodeURIComponent(name)}`, { method: 'PATCH', body: { color, description } });
+  }
+}
+
 /** Removes a label, ignoring one that is not there. */
 export async function removeLabel(number: number, label: string): Promise<void> {
   try {
     await rest(`/issues/${number}/labels/${encodeURIComponent(label)}`, { method: 'DELETE' });
   } catch (error) {
     if (!String(error).includes(': 404 ')) throw error;
+  }
+}
+
+/** Every label currently on an issue or pull request. */
+export async function issueLabels(number: number): Promise<string[]> {
+  const all: string[] = [];
+  for (let page = 1; ; page++) {
+    const batch = (await rest(`/issues/${number}/labels?per_page=100&page=${page}`)) as { name: string }[];
+    all.push(...batch.map(({ name }) => name));
+    if (batch.length < 100) return all;
+  }
+}
+
+/** Every changed file on a pull request (GitHub lists at most 3,000). */
+export async function pullRequestFiles<T = { filename: string; additions: number; deletions: number }>(number: number): Promise<T[]> {
+  const all: T[] = [];
+  for (let page = 1; ; page++) {
+    const batch = (await rest(`/pulls/${number}/files?per_page=100&page=${page}`)) as T[];
+    all.push(...batch);
+    if (batch.length < 100) return all;
   }
 }
 

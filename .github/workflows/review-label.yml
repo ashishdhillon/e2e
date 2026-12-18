@@ -1,14 +1,15 @@
 name: review-label
 
-# Sweeps stale Ready for Human Review labels when main moves or a review
-# requests changes. pr-triage handles pushes and metadata changes on each PR.
-# review-verdict marks the review without needing a write token on a fork.
-# The sweep reads current PR state and checks out only the default branch.
+# Sweeps stale Ready for Human Review labels when main moves, a review
+# requests changes, or a CI workflow fails. pr-triage handles draft and
+# blocker label changes on each PR. review-verdict marks change requests
+# without needing a write token on a fork. The sweep reads current PR state
+# and checks out only the default branch.
 on:
   push:
     branches: [main]
   workflow_run:
-    workflows: [review-verdict]
+    workflows: [review-verdict, spec, benchmark, mobile, docs]
     types: [completed]
   workflow_dispatch:
     inputs:
@@ -24,8 +25,15 @@ permissions:
 jobs:
   sweep:
     # review-verdict skips its only job unless the review requests changes.
-    # Any other conclusion sweeps live state. Pushes to main also sweep.
-    if: ${{ github.event_name != 'workflow_run' || github.event.workflow_run.conclusion != 'skipped' }}
+    # CI workflows trigger a sweep only when they end in a definite failure.
+    # Pushes to main and manual dispatches always sweep live state.
+    if: >-
+      ${{ github.event_name != 'workflow_run'
+          || (github.event.workflow_run.name == 'review-verdict'
+              && github.event.workflow_run.conclusion != 'skipped')
+          || (github.event.workflow_run.name != 'review-verdict'
+              && github.event.workflow_run.event == 'pull_request'
+              && contains(fromJSON('["failure", "timed_out", "startup_failure", "action_required"]'), github.event.workflow_run.conclusion)) }}
     concurrency:
       group: ${{ github.workflow }}-sweep
     runs-on: ubuntu-24.04

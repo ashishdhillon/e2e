@@ -17,8 +17,6 @@ export const READY_MARKER = '<!-- review-ready -->';
 
 const GUIDELINES = 'https://github.com/e2e-inc/e2e/blob/main/CONTRIBUTING.md#ready-for-human-review';
 
-const COMPLIANCE_LABEL = 'needs:compliance';
-
 // Anything else, a value GitHub adds later included, counts as failing.
 const PASSED = new Set(['SUCCESS', 'NEUTRAL', 'SKIPPED']);
 const PENDING = new Set(['PENDING', 'EXPECTED']);
@@ -93,7 +91,6 @@ function linked(items: { url: string | null }[]): string {
 export function readyBlockers(pr: Candidate): string[] {
   const blockers = staleReasons(pr);
   if (pr.mergeable === 'UNKNOWN') blockers.push(`GitHub is still computing whether it merges cleanly; comment \`${READY_COMMAND}\` again in a minute`);
-  if (pr.labels.includes(COMPLIANCE_LABEL)) blockers.push(`the \`${COMPLIANCE_LABEL}\` label is still on`);
   blockers.push(...ciBlockers(pr));
   // A review thread is never cleared by the author alone and unseen: it has to
   // be resolved, and one somebody else opened needs the author's reply before
