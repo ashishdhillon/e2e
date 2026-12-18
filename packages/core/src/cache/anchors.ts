@@ -27,7 +27,7 @@ import { INTERACTIVE_ROLES, type RedactedNode } from '../agent/observation.ts';
 import { describeTarget } from '../agent/actions.ts';
 import { CLOCK_TIME, DAY_MONTH_DATE, ISO_DATE, MONTH_DAY_DATE } from '../internal/dates.ts';
 import { bound, collapseText } from '../internal/text.ts';
-import { maskRecordIds } from './route.ts';
+import { maskRecordIds, sameRoute } from './route.ts';
 import { descriptorTiers, fieldsEqual, tierView, type DescriptorField, type DescriptorTier } from './relocate.ts';
 import {
   MAX_TRACE_ANCHORS,
@@ -47,6 +47,8 @@ export interface StepDelta {
 
 /** The recorded delta a replay checks, as a trace carries it. */
 export interface RecordedDelta {
+  readonly startPath?: string;
+  readonly endPath?: string;
   readonly endAnchors?: readonly TraceTargetDescriptor[];
   readonly goneAnchors?: readonly TraceTargetDescriptor[];
 }
@@ -154,17 +156,24 @@ function recurringAnchors(fresh: readonly AnchorNode[], previous: readonly Trace
   if (!routeMoved && !fresh.some(({ key, descriptor }) => keys.has(key) && ANNOUNCEMENT_ROLES.has(descriptor.role ?? ''))) return fresh;
   // A heading alone cannot replace the only message about what happened.
   if (previous.some(isProgress) && !fresh.some(({ descriptor }) => isProgress(descriptor))) return fresh;
-  const keepMessages = !routeMoved || previous.some((anchor) => {
-    if (!isMessage(anchor, routeMoved)) return false;
+  const directory = routeMoved && fresh.some(({ key, descriptor }) =>
+    keys.has(key) && descriptor.role === 'heading' && anchorTexts(descriptor).some((text) => /^(?:customers|contacts|members|people|users)$/i.test(text)),
+  );
+  const replacedMessage = routeMoved && previous.some((anchor) => {
+    if (!isMessage(anchor, directory)) return false;
     const oldKey = anchorKey(anchor);
     return !fresh.some(({ key }) => key === oldKey);
   });
-  return fresh.filter(({ key, descriptor }) => keys.has(key) || isOutcome(descriptor, routeMoved) || (keepMessages && isMessage(descriptor, routeMoved)));
+  return fresh.filter(({ key, descriptor }) =>
+    keys.has(key) || isOutcome(descriptor, routeMoved) ||
+    (routeMoved ? replacedMessage && isMessage(descriptor, directory) : isPlainText(descriptor)),
+  );
 }
 
 /** Keep plain messages even when neither wording uses a known progress term. */
-function isMessage(anchor: TraceTargetDescriptor, routeMoved: boolean): boolean {
-  return isPlainText(anchor) && (!routeMoved || anchorTexts(anchor).some((value) => /\S\s+\S/.test(value)));
+function isMessage(anchor: TraceTargetDescriptor, directory: boolean): boolean {
+  if (!isPlainText(anchor) || !anchorTexts(anchor).some((value) => /\S\s+\S/.test(value))) return false;
+  return !directory || !anchorTexts(anchor).every((value) => /^\p{Lu}[\p{L}'-]*(?: \p{Lu}[\p{L}'-]*)*$/u.test(value));
 }
 
 /** A list row can change between visits, even when it contains several words. */
@@ -262,10 +271,10 @@ function deltaSide(
   }
   const all = [...announcements, ...progress, ...structural, ...leaves, ...containers];
   const withCounts = all.filter(({ descriptor }) => isAlert(descriptor) || !isTextVolatile(descriptor));
-  const stable = withCounts.filter(({ descriptor }) => isAlert(descriptor) || !hasCount(descriptor) || !countIsData(descriptor) || isProgress(descriptor));
+  const stable = withCounts.filter(({ descriptor }) => isAlert(descriptor) || !hasCount(descriptor) || !countIsData(descriptor) || (routeMoved && isProgress(descriptor)));
   // An acknowledgment on the same screen can precede the actual balance update.
   if (routeMoved) {
-    const keep = ({ descriptor }: AnchorNode) => !anchorTexts(descriptor).some(isDisplayData) || isOutcome(descriptor, routeMoved);
+    const keep = ({ descriptor }: AnchorNode) => !isDisplayOnly(descriptor) || isOutcome(descriptor, true);
     return { all, stable: stable.filter(keep), withCounts: withCounts.filter(keep) };
   }
   return { all, stable, withCounts };
@@ -293,6 +302,21 @@ const VOLATILE_TEXT: readonly RegExp[] = [
 /** Dynamic display data. Keep amounts and record numbers exact in alerts. */
 function isDisplayData(value: string): boolean {
   return /\p{Sc}\s*\d|\d\s*(?:\p{Sc}|%)|^#\d+$/u.test(value) || maskRecordIds(value) !== value;
+}
+
+const DISPLAY_NUMBER = /(?<=\p{Sc}\s?)\d+(?:[.,]\d+)*|\d+(?:[.,]\d+)*(?=\s*(?:\p{Sc}|%))/gu;
+
+/** Keep the wording around a changing amount or record id. */
+function displayText(text: string): string {
+  return maskRecordIds(text).replace(DISPLAY_NUMBER, ':value');
+}
+
+/** A standalone value adds no evidence when another anchor identifies the screen. */
+function isDisplayOnly(anchor: TraceTargetDescriptor): boolean {
+  const texts = anchorTexts(anchor);
+  return texts.length > 0 && texts.every((text) =>
+    /^#\d+$/.test(text) || /^(?:\p{Sc}\s*:value|:value\s*\p{Sc}|:value\s*%(?:\s*\(?off\)?)?|(?:order|receipt|invoice|ticket)(?: #?|#|-):id)$/iu.test(displayText(text)),
+  );
 }
 
 const PROGRESS_TEXT = /\b(?:completed?|finished|done|ready|succeeded|failed)\b|\d\s*%\s*(?:progress|processed|imported|uploaded|downloaded|synced|migrated)\b/i;
@@ -395,7 +419,11 @@ const VOLATILE_SPANS: readonly RegExp[] = VOLATILE_TEXT.map((pattern) => new Reg
  * a replay must neither miss nor mistake for one the recording never saw.
  */
 function alertShape(anchor: TraceTargetDescriptor): TraceTargetDescriptor {
-  const mask = (text: string) => VOLATILE_SPANS.reduce((masked, span) => masked.replace(span, '#'), text);
+  return mapLabels(anchor, (text) => VOLATILE_SPANS.reduce((masked, span) => masked.replace(span, '#'), text));
+}
+
+/** Mask labels only. Values and control states still have to match exactly. */
+function mapLabels(anchor: TraceTargetDescriptor, mask: (text: string) => string): TraceTargetDescriptor {
   return {
     ...anchor,
     ...(anchor.name === undefined ? {} : { name: mask(anchor.name) }),
@@ -432,7 +460,8 @@ export function deltaMismatch(
 ): DeltaMismatch | undefined {
   const live = projectAnchors(nodes);
   const appeared = delta.endAnchors ?? [];
-  const missing = appeared.filter((anchor) => !appearedIn(anchor, live));
+  const moved = delta.startPath !== undefined && delta.endPath !== undefined && !sameRoute(delta.startPath, delta.endPath, 'exact');
+  const missing = appeared.filter((anchor) => !appearedIn(anchor, live, moved));
   const present = (delta.goneAnchors ?? []).filter((anchor) => anchorIn(anchor, live));
   const before = projectAnchors(beforeNodes).filter((anchor) => isAlert(anchor.descriptor));
   const unrecordedAlerts = live
@@ -501,8 +530,8 @@ function anchorIn(anchor: TraceTargetDescriptor, nodes: readonly AnchorNode[]): 
 }
 
 /** Whether an anchor that appeared is on screen, on any tier: a minted test id matches any node of its shape. */
-function appearedIn(anchor: TraceTargetDescriptor, nodes: readonly AnchorNode[]): boolean {
-  return anchorOnTiers(anchor, nodes, () => true);
+function appearedIn(anchor: TraceTargetDescriptor, nodes: readonly AnchorNode[], destination = false): boolean {
+  return anchorOnTiers(anchor, nodes, () => true, destination);
 }
 
 /**
@@ -515,9 +544,14 @@ function anchorOnTiers(
   anchor: TraceTargetDescriptor,
   nodes: readonly AnchorNode[],
   tried: (tier: DescriptorTier) => boolean,
+  destination = false,
 ): boolean {
   const states = statesKey(anchor.states);
-  const shape = isAlert(anchor) ? alertShape : (descriptor: TraceTargetDescriptor) => descriptor;
+  const maskDisplay = destination && anchorTexts(anchor).some(isDisplayData) && !isOutcome(anchor, true);
+  const shape = (descriptor: TraceTargetDescriptor) => {
+    if (isAlert(anchor)) return alertShape(descriptor);
+    return maskDisplay ? mapLabels(descriptor, displayText) : descriptor;
+  };
   return descriptorTiers(anchor).some(
     (tier) =>
       tried(tier) &&

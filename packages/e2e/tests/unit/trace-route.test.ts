@@ -87,6 +87,36 @@ describe('route identity', () => {
   });
 });
 
+describe('mobile cache routes', () => {
+  it.each([
+    ['Order #4821', 'Order #4822'],
+    ['Receipt 4821', 'Receipt 9052'],
+    ['View INV-2041', 'View INV-87'],
+    ['Order-1024-Edit', 'Order-1025-Edit'],
+    ['INV-12345678-1234-4234-8234-123456789012', 'INV-8374a7a7-a64a-422d-9183-4350756c7f07'],
+    ['order_12345678-1234-4234-8234-123456789012_view', 'order_87654321-4321-4321-8321-210987654321_view'],
+    ['Key omk_7Qx9Lm2Pz4Rt8Wv1', 'Key omk_1Ab2Cd3Ef4Gh5Ij'],
+  ])('matches %s and %s in one app', (first, next) => {
+    expect(sameRoute(`com.acme.app / ${first}`, `com.acme.app / ${next}`)).toBe(true);
+  });
+
+  it.each([
+    ['com.acme4821.app / Order #1', 'com.acme4822.app / Order #1'],
+    ['com.acme.app / Order #1', 'com.acme.app / Invoice #2'],
+    ['com.acme.app / INV-42', 'com.acme.app / REF-42'],
+    ['com.acme.app / Order-1024-Edit', 'com.acme.app / Order-1024-View'],
+    ['com.acme.app / Step #100', 'com.acme.app / Step #101'],
+    ['com.acme.app / STEP-100', 'com.acme.app / STEP-101'],
+    ['com.acme.app / CheckoutStep100', 'com.acme.app / CheckoutStep101'],
+    ['com.acme.app / Key omk_7Qx9Lm2Pz4Rt8Wv1', 'com.acme.app / Key abc_7Qx9Lm2Pz4Rt8Wv1'],
+    ['com.acme.app / Order #1 / Page #3', 'com.acme.app / Order #2 / Page #4'],
+    ['com.acme.app / 404', 'com.acme.app / 500'],
+    ['Order #4821', 'Order #4822'],
+  ])('distinguishes %s from %s', (first, next) => {
+    expect(sameRoute(first, next)).toBe(false);
+  });
+});
+
 describe('appLocation', () => {
   it('keeps a location on the app origin as its path, so another deployment of the app reads alike', () => {
     expect(appLocation('https://pr-12.preview.test/shop?x=1#top', 'https://pr-12.preview.test')).toBe('/shop?x=1#top');

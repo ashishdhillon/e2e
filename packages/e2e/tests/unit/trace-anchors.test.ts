@@ -220,9 +220,9 @@ describe('describeDelta', () => {
     expect(describeDelta(nodes([heading]), nodes([...imported.values(), node('n', { text: 'Imported records' })]), true).appeared).toEqual([
       { text: 'Imported records' },
     ]);
-    const before = nodes([heading, node('c0', { text: '41 items' })]);
-    const after = nodes([heading, node('c1', { text: '42 items' }), node('n', { text: 'Item added' })]);
-    expect(describeDelta(before, after, false)).toEqual({ appeared: [{ text: 'Item added' }], gone: [{ text: '41 items' }] });
+    const before = nodes([heading, node('c0', { text: '41 items done' })]);
+    const after = nodes([heading, node('c1', { text: '42 items done' }), node('n', { text: 'Item added' })]);
+    expect(describeDelta(before, after, false)).toEqual({ appeared: [{ text: 'Item added' }], gone: [{ text: '41 items done' }] });
   });
 
   it('treats CJK counts across counters, particles, copulas, and nouns as counts', () => {
@@ -343,6 +343,166 @@ describe('describeDelta', () => {
     expect(delta.gone).toContainEqual({ text: 'Standard' });
     expect(deltaMismatch(recorded, start, start)).toBeDefined();
     expect(deltaMismatch(recorded, nodes([heading, ...picker, ...summary, deliveryState('Express')]), start)).toBeDefined();
+  });
+});
+
+describe('dynamic screen anchors', () => {
+  const receipt = { role: 'heading', name: 'Receipt' };
+  const screen = (...fields: Omit<SemanticNode, 'ref'>[]) => nodes(fields.map((value, index) => node(String(index), value)));
+
+  it('keeps the only evidence and distinguishes other numbers and labels', () => {
+    expect(describeDelta(screen(), screen({ text: '$19.99' }), false).appeared).toEqual([{ text: '$19.99' }]);
+    const labels = ['v1.2.3', 'Step 2', 'Page-2', '100 points', 'Price in $'].map((text) => ({ text }));
+    expect(describeDelta(screen(), screen(...labels, receipt), true).appeared).toEqual([receipt, ...labels]);
+  });
+
+  it('requires the recorded wizard stage even when the next button is present', () => {
+    const next = { role: 'button', name: 'Next' };
+    const title = { role: 'heading', name: 'Step #100' };
+    const { appeared: endAnchors } = describeDelta(screen(), screen(title, next), true);
+    const wrong = screen({ ...title, name: 'Step #101' }, next);
+    expect(deltaMismatch({ endAnchors }, wrong, screen())?.missing).toEqual([title]);
+  });
+
+  it('ranks destination controls ahead of list text without displacing announcements or reordering same-screen effects', () => {
+    const rows = Array.from({ length: MAX_TRACE_ANCHORS }, (_, i) => ({ text: `Customer ${i}` }));
+    const controls = [receipt, { role: 'button', name: 'Back' }, { role: 'tab', name: 'Orders' }, { testId: 'receipt-panel' }];
+    const status = { role: 'status', text: 'Paid' };
+    const end = screen(...rows, ...controls, status);
+    expect(describeDelta(screen(), end, true).appeared).toEqual([status, ...controls, ...rows].slice(0, MAX_TRACE_ANCHORS));
+    expect(describeDelta(screen(), end, false).appeared).toEqual([status, ...rows].slice(0, MAX_TRACE_ANCHORS));
+  });
+
+  it('finds recurring anchors before the cap and records fresh test IDs and removals', () => {
+    const start = screen({ role: 'button', name: 'Pay' });
+    const rows = Array.from({ length: MAX_TRACE_ANCHORS }, (_, i) => ({ text: `Customer ${i}` }));
+    const end = screen(...rows, { ...receipt, testId: 'new' }, { text: 'Thank you' });
+    const previous = [{ ...receipt, testId: 'old' }, { text: 'Thank you' }, { text: 'Alice' }];
+    expect(describeDelta(start, end, true, previous)).toEqual({
+      appeared: [{ ...receipt, testId: 'new' }, { text: 'Thank you' }],
+      gone: [{ role: 'button', name: 'Pay' }],
+    });
+  });
+
+  it('preserves new alerts and control state when another anchor recurs', () => {
+    const alert = { role: 'alert', text: 'Refund $10' };
+    const toggle = { role: 'switch', name: 'Send copy' };
+    const end = screen(receipt, alert, { ...toggle, states: { checked: true } }, { text: 'Bob' });
+    const { appeared: endAnchors } = describeDelta(screen(), end, false, [receipt, { text: 'Alice' }]);
+    expect(endAnchors).toEqual([alert, receipt, { ...toggle, states: ['checked'] }, { text: 'Bob' }]);
+    const changed = screen(receipt, { ...alert, text: 'Refund $100' }, toggle, { text: 'Bob' });
+    expect(deltaMismatch({ endAnchors }, changed, screen())?.missing).toEqual([alert, { ...toggle, states: ['checked'] }]);
+  });
+
+  it('matches a recurring alert by its shape before dropping changing names', () => {
+    const alert = { role: 'alert', text: 'Saved 3 seconds ago' };
+    const live = { ...alert, text: 'Saved 5 seconds ago' };
+    const amount = { text: '$14.99' };
+    const end = screen(live, { role: 'listitem', text: 'Bob' }, amount);
+    expect(describeDelta(screen(), end, false).appeared).toEqual([live, { role: 'listitem', text: 'Bob' }, amount]);
+    const { appeared: endAnchors } = describeDelta(screen(), end, false, [alert, { role: 'listitem', text: 'Alice' }]);
+    expect(endAnchors).toEqual([live, amount]);
+    expect(deltaMismatch({ endAnchors }, screen(alert, { role: 'listitem', text: 'Carol' }, amount), screen())).toBeUndefined();
+    expect(deltaMismatch({ endAnchors }, screen({ ...alert, text: 'Save failed' }, amount), screen())?.missing).toEqual([live]);
+  });
+
+  it.each(['Saved $10', '$10', 'Saved for Bob'])('requires the save result %s even when typing succeeds', (text) => {
+    const amount = { role: 'textbox', name: 'Amount' };
+    const filled = { ...amount, value: '$10' };
+    const start = screen(amount);
+    const end = screen(filled, { text });
+    for (const previous of [undefined, [filled, { text: 'Saved for Alice' }]]) {
+      const { appeared: endAnchors, gone: goneAnchors } = describeDelta(start, end, false, previous);
+      expect(deltaMismatch({ endAnchors, goneAnchors }, screen(filled), start)?.missing).toEqual([{ text }]);
+    }
+  });
+
+  it.each(['100% finished', '42% imported', '(100%)'])('requires the import result %s alongside a heading', (text) => {
+    const title = { role: 'heading', name: 'Import' };
+    const result = { text };
+    for (const moved of [false, true]) {
+      for (const previous of [undefined, [title, { text: 'Import complete' }]]) {
+        const { appeared: endAnchors } = describeDelta(screen(), screen(title, result), moved, previous);
+        expect(deltaMismatch({ endAnchors }, screen(title, { text: '20% finished' }), screen())?.missing).toEqual([result]);
+      }
+    }
+  });
+
+  it.each(['100% complete', 'Your files are in the library'])('keeps "%s" alongside a full screen of controls', (text) => {
+    const controls = Array.from({ length: MAX_TRACE_ANCHORS }, (_, i) => ({ role: 'button', name: `Action ${i}` }));
+    const result = { text };
+    const end = screen(result, ...controls);
+    for (const previous of [undefined, [...controls.slice(1), { text: 'Import finished' }]]) {
+      const { appeared: endAnchors } = describeDelta(screen(), end, true, previous);
+      expect(deltaMismatch({ endAnchors }, screen({ text: '20% complete' }, ...controls), screen())?.missing).toEqual([result]);
+    }
+  });
+
+  it('keeps a selected tab and makes room for the result by replacing a different control', () => {
+    const buttons = Array.from({ length: MAX_TRACE_ANCHORS - 1 }, (_, i) => ({ role: 'button', name: `Action ${i}` }));
+    const tab = { role: 'tab', name: 'Files', states: { selected: true } };
+    const result = { text: 'Your files are in the library' };
+    const intro = { text: 'Manage your files' };
+    const { appeared: endAnchors } = describeDelta(screen(), screen(intro, result, ...buttons, tab), true);
+    expect(endAnchors).toHaveLength(MAX_TRACE_ANCHORS);
+    expect(deltaMismatch({ endAnchors }, screen(intro, { text: 'Importing files' }, ...buttons, tab), screen())?.missing).toEqual([result]);
+    expect(deltaMismatch({ endAnchors }, screen(intro, result, ...buttons), screen())?.missing).toEqual([{ ...tab, states: ['selected'] }]);
+  });
+
+  it.each(['All records are ready', 'Your files are in the library'])('keeps "%s" when only the import heading recurs', (text) => {
+    const title = { role: 'heading', name: 'Import' };
+    const result = { text };
+    const previous = [title, { text: 'All records are available' }];
+    const { appeared: endAnchors } = describeDelta(screen(), screen(title, result), true, previous);
+    expect(deltaMismatch({ endAnchors }, screen(title), screen())?.missing).toEqual([result]);
+  });
+
+  it('still drops changing list entries with multiple words', () => {
+    const title = { role: 'heading', name: 'Customers' };
+    const previous = [title, { role: 'listitem', text: 'First customer Alice' }];
+    const end = screen(title, { role: 'listitem', text: 'First customer Bob' });
+    expect(describeDelta(screen(), end, true, previous).appeared).toEqual([title]);
+  });
+
+  it.each([['Balance $20', 'Balance $15'], ['Saved', 'Success']])('requires %s alongside a recurring acknowledgment', (text, old) => {
+    const status = { role: 'status', text: 'Request received' };
+    const result = { text };
+    const start = screen({ text: 'Balance $10' });
+    for (const previous of [undefined, [status, { text: old }]]) {
+      const { appeared: endAnchors } = describeDelta(start, screen(status, result), false, previous);
+      expect(deltaMismatch({ endAnchors }, screen(status), start)?.missing).toEqual([result]);
+    }
+  });
+
+  it('checks both sides of a changed control even with prices in its name and value', () => {
+    const box = { role: 'checkbox', name: 'Include $10 donation' };
+    const amount = { role: 'textbox', name: 'Amount' };
+    const saved = { role: 'status', text: 'Saved' };
+    const start = screen(box, amount);
+    const end = screen({ ...box, states: { checked: true } }, { ...amount, value: '$10' }, saved);
+    const { appeared: endAnchors, gone: goneAnchors } = describeDelta(start, end, false, [saved]);
+    expect(endAnchors).toEqual([saved, { ...box, states: ['checked'] }, { ...amount, value: '$10' }]);
+    expect(goneAnchors).toEqual([box, amount]);
+    const broken = screen(box, { ...amount, value: '$1' }, saved);
+    expect(deltaMismatch({ endAnchors, goneAnchors }, broken, start)?.missing).toHaveLength(2);
+  });
+
+  it('rejects a stale count even if the import control disappears and a status appears', () => {
+    const empty = { text: '0 records imported' };
+    const start = screen({ role: 'button', name: 'Import' }, empty);
+    const saved = { role: 'status', text: 'Saved' };
+    const result = { text: '3 records imported' };
+    const { appeared: endAnchors, gone: goneAnchors } = describeDelta(start, screen(saved, result), false);
+    expect(deltaMismatch({ endAnchors, goneAnchors }, screen(saved, empty), start)?.missing).toEqual([result]);
+  });
+
+  it.each(['4 records imported', '4 records imported (100%)'])('checks a same-screen result after confirmation: %s', (text) => {
+    const title = { role: 'heading', name: 'Results' };
+    const start = screen({ role: 'button', name: 'Import' });
+    const end = screen(title, { text });
+    const { appeared: endAnchors } = describeDelta(start, end, false, [title, { text: '3 records imported' }]);
+    const broken = screen(title, { text: '0 records imported' });
+    expect(deltaMismatch({ endAnchors }, broken, start)?.missing).toEqual([{ text }]);
   });
 });
 

@@ -184,12 +184,9 @@ across preview URLs that share an `app.identity` and `app.environment`.
 - An unexpected alert that didn't happen during recording stops the replay.
 - Replay can ignore dates, durations, and generated IDs when another UI
   change confirms the result. After navigation, it can also ignore changing
-  prices and percentages. A message like `100% finished` takes priority
-  over destination controls. On the same screen, a new balance or a count
-  like `3 records imported` must still match even if a status also appears.
-- If the agent confirms the result without acting, replay can check the
-  destination and its recurring heading even when the first customer changes.
-  On the same screen, a typed value alone can't replace a save confirmation.
+  prices and percentages while checking the surrounding result text.
+  On the same screen, a new balance or a count like `3 records imported`
+  must still match even if a status also appears.
 - Unnamed controls are matched by their position inside their named row,
   list item, or group. If a test ID changes, e2e falls back to role and name
   when that match is unambiguous.

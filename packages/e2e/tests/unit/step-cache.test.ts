@@ -579,23 +579,23 @@ describe('StepTraceSession', () => {
       { ref: { id: 'customer', revision: 'r1' }, role: 'text', text: name },
     ];
     const recorded = fakeContext(async () => ({ status: 'miss' }));
-    const first = recordingSession(recorded, ['/pricing', '/customers'], [[], list('Alice')]);
+    const first = recordingSession(recorded, ['/pricing', '/customers'], [[], list('Alice Smith')]);
     await first.begin();
     first.record({ name: 'navigate', url: '/customers' });
     await first.conclude('passed', 'opened customers');
-    expect(stagedTrace(recorded).endAnchors).toEqual([heading, { role: 'text', text: 'Alice' }]);
+    expect(stagedTrace(recorded).endAnchors).toEqual([heading, { role: 'text', text: 'Alice Smith' }]);
 
     const healed = entryContext(stagedTrace(recorded));
-    const second = recordingSession(healed, ['/pricing', '/customers', '/customers'], [[], list('Bob')]);
+    const second = recordingSession(healed, ['/pricing', '/customers', '/customers'], [[], list('Bob Jones')]);
     expect(await second.begin()).toBeUndefined();
     expect(second.replayedPrefix?.stopReason).toBe('end-mismatch');
     await second.conclude('passed', 'customers already open');
     expect(stagedTrace(healed).endAnchors).toEqual([heading]);
 
-    const third = recordingSession(entryContext(stagedTrace(healed)), ['/pricing', '/customers'], [[], list('Carol')]);
+    const third = recordingSession(entryContext(stagedTrace(healed)), ['/pricing', '/customers'], [[], list('Carol Lee')]);
     expect(await third.begin()).toMatchObject({ status: 'passed' });
     expect(third.cacheInfo?.mode).toBe('self-finalized');
-    const wrong = recordingSession(entryContext(stagedTrace(healed)), ['/pricing', '/customers'], [[], list('Carol').slice(1)]);
+    const wrong = recordingSession(entryContext(stagedTrace(healed)), ['/pricing', '/customers'], [[], list('Carol Lee').slice(1)]);
     expect(await wrong.begin()).toBeUndefined();
     expect(wrong.replayedPrefix?.stopReason).toBe('end-mismatch');
   });
