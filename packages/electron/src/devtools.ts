@@ -7,6 +7,7 @@
 import { decodeJsonTransfer, encodeJsonTransfer, READER_INIT_SCRIPTS, readSemanticsFunction, REGISTRY_KEY, type JsonTransfer, type RawObservedNode, type SemanticMode } from '@e2e-dev/dom';
 import type { Session } from './cdp/connection.ts';
 import { stale } from './errors.ts';
+import { viewportIntersection } from './in-page/in-view.ts';
 import { activeUnder, nodeOp, queryAll, type NodeOps } from './in-page/node-ops.ts';
 import { thrown, WORLD_NAME, type PageTarget } from './page.ts';
 import { DomSnapshot } from './snapshot.ts';
@@ -14,6 +15,7 @@ import { DomSnapshot } from './snapshot.ts';
 // The function itself is the receiver. Its arguments cross the protocol as data.
 const CALL = 'function (...args) { return this(...args); }';
 const NODE_OP = nodeOp.toString();
+const VIEWPORT_INTERSECTION = viewportIntersection.toString();
 const ACTIVE_UNDER = activeUnder.toString();
 
 /** What one read of a document asks of the reader. */
@@ -123,26 +125,36 @@ export class DevTools {
     }
   }
 
-  /**
-   * Runs one of `NodeOps` on a node in the isolated world and returns its
-   * JSON result. The node is resolved fresh from its backend id, so a node
-   * the document dropped fails as stale.
-   */
-  callOn<K extends keyof NodeOps>(page: PageTarget, backendNodeId: number, name: K, ...args: Parameters<NodeOps[K]>): Promise<ReturnType<NodeOps[K]>> {
+  /** Resolves `backendNodeId` in the isolated world and calls a cached page script on it, returning its JSON result. */
+  private callScript<T>(page: PageTarget, backendNodeId: number, source: string, args: readonly unknown[] = []): Promise<T> {
     return this.inWorld(page, async (session, executionContextId, objectGroup) => {
       const { object } = await session.send('DOM.resolveNode', { backendNodeId, executionContextId, objectGroup });
       if (object.objectId === undefined) throw stale(`node ${backendNodeId} is no longer in the window`);
       const { result, exceptionDetails } = await session.send('Runtime.callFunctionOn', {
-        objectId: await page.script(NODE_OP, executionContextId),
+        objectId: await page.script(source, executionContextId),
         functionDeclaration: CALL,
         objectGroup,
-        arguments: [{ objectId: object.objectId }, { value: name }, { value: args }],
+        arguments: [{ objectId: object.objectId }, ...args.map((value) => ({ value }))],
         returnByValue: true,
         awaitPromise: true,
       });
       if (exceptionDetails !== undefined) throw new Error(thrown(exceptionDetails));
       return result.value;
     });
+  }
+
+  /**
+   * Runs one of `NodeOps` on a node in the isolated world and returns its
+   * JSON result. The node is resolved fresh from its backend id, so a node
+   * the document dropped fails as stale.
+   */
+  callOn<K extends keyof NodeOps>(page: PageTarget, backendNodeId: number, name: K, ...args: Parameters<NodeOps[K]>): Promise<ReturnType<NodeOps[K]>> {
+    return this.callScript(page, backendNodeId, NODE_OP, [name, args]);
+  }
+
+  /** Measures how much of a node's box is visible inside the window and its clipping ancestors. */
+  viewportIntersection(page: PageTarget, backendNodeId: number): Promise<{ readonly intersects: boolean; readonly ratio: number }> {
+    return this.callScript(page, backendNodeId, VIEWPORT_INTERSECTION);
   }
 
   /**

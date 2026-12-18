@@ -290,4 +290,90 @@ describe('toBeInViewport on Electron', () => {
       });
     }
   });
+
+  it('clips by body only when html has non-visible overflow or either element has containment', async () => {
+    await session.screen.evaluate(() => {
+      const button = document.createElement('button');
+      button.id = 'body-probe';
+      button.textContent = 'BodyProbe';
+      button.style.cssText = 'position:relative;left:150px;width:40px;height:20px;padding:0;border:0;display:block';
+      document.body.prepend(button);
+      document.body.style.cssText = 'margin:0;width:100px;height:40px;overflow:hidden';
+      return null;
+    });
+    try {
+      const probe = session.screen.getByRole('button', 'BodyProbe');
+      // Default html overflow: visible lets body's overflow propagate to the viewport.
+      await expect(probe).toBeInViewport({ ratio: 1 });
+
+      // Non-visible overflow on html stops propagation, so body clips at its own box.
+      await session.screen.evaluate(() => {
+        document.documentElement.style.overflow = 'hidden';
+        return null;
+      });
+      await expectOutOfView(probe);
+
+      // Containment on html also stops propagation.
+      await session.screen.evaluate(() => {
+        document.documentElement.style.overflow = '';
+        document.documentElement.style.contain = 'layout';
+        return null;
+      });
+      await expectOutOfView(probe);
+
+      // Paint containment on body stops propagation and clips body itself even without overflow.
+      await session.screen.evaluate(() => {
+        document.documentElement.style.contain = '';
+        document.body.style.overflow = '';
+        document.body.style.contain = 'paint';
+        return null;
+      });
+      await expectOutOfView(probe);
+    } finally {
+      await session.screen.evaluate(() => {
+        document.getElementById('body-probe')?.remove();
+        document.documentElement.style.cssText = '';
+        document.body.style.cssText = '';
+        return null;
+      });
+    }
+  });
+
+  it('clips by documentElement only under paint containment, inside its borders', async () => {
+    await session.screen.evaluate(() => {
+      const inside = document.createElement('button');
+      inside.id = 'root-in';
+      inside.textContent = 'RootIn';
+      inside.style.cssText = 'position:relative;left:50px;width:30px;height:20px;padding:0;border:0;display:block';
+      const outside = document.createElement('button');
+      outside.id = 'root-out';
+      outside.textContent = 'RootOut';
+      outside.style.cssText = 'position:relative;left:105px;width:30px;height:20px;padding:0;border:0;display:block';
+      document.body.prepend(outside);
+      document.body.prepend(inside);
+      document.documentElement.style.cssText = 'width:100px;height:60px;overflow:hidden';
+      return null;
+    });
+    try {
+      const inside = session.screen.getByRole('button', 'RootIn');
+      const outside = session.screen.getByRole('button', 'RootOut');
+      // Root overflow propagates to the viewport, so documentElement does not clip at 100px.
+      await expect(outside).toBeInViewport({ ratio: 1 });
+
+      // Paint containment on documentElement clips at its own padding box inside its borders.
+      await session.screen.evaluate(() => {
+        document.documentElement.style.cssText = 'width:100px;height:60px;border:10px solid;contain:paint';
+        return null;
+      });
+      await expect(inside).toBeInViewport({ ratio: 1 });
+      await expectOutOfView(outside);
+    } finally {
+      await session.screen.evaluate(() => {
+        document.getElementById('root-in')?.remove();
+        document.getElementById('root-out')?.remove();
+        document.documentElement.style.cssText = '';
+        return null;
+      });
+    }
+  });
 });

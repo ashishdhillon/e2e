@@ -685,7 +685,7 @@ export class ElectronSurface {
 
   async measureViewportIntersection(ref: NodeRef, operation: EngineCall): Promise<ViewportIntersection> {
     const { window, node } = this.windowList.bind(ref, operation.screenId);
-    return await withBudget(operation, 'measure viewport intersection', async () => this.devtools.callOn(window.page, await this.devtools.backendNodeOf(window.page, node), 'viewportIntersection'));
+    return await withBudget(operation, 'measure viewport intersection', async () => this.devtools.viewportIntersection(window.page, await this.devtools.backendNodeOf(window.page, node)));
   }
 
   // --- history ---
