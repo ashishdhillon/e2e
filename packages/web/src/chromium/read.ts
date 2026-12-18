@@ -251,8 +251,22 @@ const PAGE_READ = `function (options, selectors, base64, enterFrames, textPatter
   const registryKey = ${JSON.stringify(REGISTRY_KEY)};
   const nodeProto = Object.getPrototypeOf(Element.prototype);
   const getNodeName = nodeProto ? Object.getOwnPropertyDescriptor(nodeProto, 'nodeName')?.get : undefined;
+  const getOwnerDocument = nodeProto ? Object.getOwnPropertyDescriptor(nodeProto, 'ownerDocument')?.get : undefined;
+  const getFirstChild = nodeProto ? Object.getOwnPropertyDescriptor(nodeProto, 'firstChild')?.get : undefined;
+  const getNextSibling = nodeProto ? Object.getOwnPropertyDescriptor(nodeProto, 'nextSibling')?.get : undefined;
+  const getFirstElementChild = Object.getOwnPropertyDescriptor(Element.prototype, 'firstElementChild')?.get;
+  const getNextElementSibling = Object.getOwnPropertyDescriptor(Element.prototype, 'nextElementSibling')?.get;
+  const getShadowRoot = Object.getOwnPropertyDescriptor(Element.prototype, 'shadowRoot')?.get;
+  const rawGetAttribute = Element.prototype.getAttribute;
   const getRootNodeFn = nodeProto ? Object.getOwnPropertyDescriptor(nodeProto, 'getRootNode')?.value : undefined;
   const nodeNameOf = (node) => (getNodeName ? getNodeName.call(node) : node.nodeName);
+  const ownerDocOf = (node) => (getOwnerDocument ? getOwnerDocument.call(node) : node.ownerDocument);
+  const firstChildOf = (node) => (getFirstChild ? getFirstChild.call(node) : node.firstChild);
+  const nextSiblingOf = (node) => (getNextSibling ? getNextSibling.call(node) : node.nextSibling);
+  const firstElChild = (el) => (el.nodeType === 1 && getFirstElementChild ? getFirstElementChild.call(el) : el.firstElementChild);
+  const nextElSibling = (el) => (getNextElementSibling ? getNextElementSibling.call(el) : el.nextElementSibling);
+  const openShadowOf = (el) => (getShadowRoot ? getShadowRoot.call(el) : el.shadowRoot);
+  const getAttr = (el, attr) => rawGetAttribute.call(el, attr);
   const rootNodeOf = (node) => (typeof getRootNodeFn === 'function' ? getRootNodeFn.call(node) : node.getRootNode());
   const normalizeText = (text) => text.replace(/[\\u200b\\u00ad]/g, '').trim().replace(/\\s+/g, ' ');
   const domTexts = new Map();
@@ -261,7 +275,7 @@ const PAGE_READ = `function (options, selectors, base64, enterFrames, textPatter
     if (full !== undefined) return full;
     full = '';
     const name = nodeNameOf(root);
-    const head = root.ownerDocument.head;
+    const head = ownerDocOf(root).head;
     if (name === 'SCRIPT' || name === 'NOSCRIPT' || name === 'STYLE' || (head !== null && head.contains(root))) {
       domTexts.set(root, full);
       return full;
@@ -269,11 +283,12 @@ const PAGE_READ = `function (options, selectors, base64, enterFrames, textPatter
     if (name === 'INPUT' && (root.type === 'submit' || root.type === 'button' || root.type === 'reset')) {
       full = root.value;
     } else {
-      for (let child = root.firstChild; child !== null; child = child.nextSibling) {
+      for (let child = firstChildOf(root); child !== null; child = nextSiblingOf(child)) {
         if (child.nodeType === 3) full += child.nodeValue || '';
         else if (child.nodeType === 1) full += domTextOf(child);
       }
-      if (root.shadowRoot) full += domTextOf(root.shadowRoot);
+      const open = root.nodeType === 1 ? openShadowOf(root) : null;
+      if (open) full += domTextOf(open);
     }
     domTexts.set(root, full);
     return full;
@@ -335,7 +350,7 @@ const PAGE_READ = `function (options, selectors, base64, enterFrames, textPatter
     const tests = textPatterns.map(compilePageText);
     const skipForText = (element) => {
       const name = nodeNameOf(element);
-      const head = element.ownerDocument.head;
+      const head = ownerDocOf(element).head;
       return name === 'SCRIPT' || name === 'NOSCRIPT' || name === 'STYLE' || (head !== null && head.contains(element));
     };
     textMatches = textPatterns.map(() => []);
@@ -349,7 +364,7 @@ const PAGE_READ = `function (options, selectors, base64, enterFrames, textPatter
               if (!textPatterns[index].innermost && tests[index](full)) textMatches[index].push(id);
             }
           }
-          const shadow = element.shadowRoot ?? closedRoots?.get(element) ?? null;
+          const shadow = openShadowOf(element) ?? closedRoots?.get(element) ?? null;
           if (shadow !== null) visit(shadow);
         }
       };
@@ -361,17 +376,18 @@ const PAGE_READ = `function (options, selectors, base64, enterFrames, textPatter
       const results = textMatches[index];
       const walkText = (root) => {
         let anyChild = false;
-        for (let child = root.firstElementChild; child !== null; child = child.nextElementSibling) {
+        for (let child = firstElChild(root); child !== null; child = nextElSibling(child)) {
           if (walkText(child)) anyChild = true;
         }
-        if (root.shadowRoot) {
-          for (let child = root.shadowRoot.firstElementChild; child !== null; child = child.nextElementSibling) {
+        const open = openShadowOf(root);
+        if (open) {
+          for (let child = open.firstElementChild; child !== null; child = nextElSibling(child)) {
             if (walkText(child)) anyChild = true;
           }
         }
         const closed = closedRoots?.get(root);
         if (closed) {
-          for (let child = closed.firstElementChild; child !== null; child = child.nextElementSibling) {
+          for (let child = closed.firstElementChild; child !== null; child = nextElSibling(child)) {
             walkText(child);
           }
         }
@@ -393,10 +409,10 @@ const PAGE_READ = `function (options, selectors, base64, enterFrames, textPatter
       if (labelledByElements && labelledByElements.length > 0) {
         return Array.from(labelledByElements, (target) => domTextOf(target));
       }
-      const labelledBy = element.getAttribute('aria-labelledby');
+      const labelledBy = getAttr(element, 'aria-labelledby');
       if (labelledBy !== null && labelledBy.trim() !== '') {
         const root = rootNodeOf(element);
-        const byId = typeof root.getElementById === 'function' ? root : element.ownerDocument;
+        const byId = typeof root.getElementById === 'function' ? root : ownerDocOf(element);
         const parts = [];
         for (const token of labelledBy.trim().split(/\\s+/)) {
           const target = byId.getElementById(token);
@@ -404,7 +420,7 @@ const PAGE_READ = `function (options, selectors, base64, enterFrames, textPatter
         }
         if (parts.length > 0) return parts;
       }
-      const ariaLabel = element.getAttribute('aria-label');
+      const ariaLabel = getAttr(element, 'aria-label');
       if (ariaLabel !== null && ariaLabel.trim() !== '') return [ariaLabel];
       const associated = element.labels;
       if (associated && associated.length > 0) {
