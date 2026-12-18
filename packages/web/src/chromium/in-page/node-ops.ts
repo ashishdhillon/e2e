@@ -13,12 +13,32 @@ export interface WantedOption {
 /** Where a scroll into view puts the element along both axes. */
 export type ScrollAlign = 'start' | 'center' | 'end';
 
+/** Box geometry snapshot carried across an isolated-world animation classification check. */
+export interface StabilitySnapshot {
+  readonly own: { readonly x: number; readonly y: number; readonly width: number; readonly height: number } | null;
+  readonly point: { readonly x: number; readonly y: number } | null;
+  readonly left: number;
+  readonly top: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+/** Committed animation fingerprint `(ancestorDepth, startTime)` checked against the isolated world. */
+export type AnimationFingerprint = readonly [depth: number, startTime: number];
+
+/** Deferred animation check returned after frame 1 when committed active animations exist and the box held still. */
+export interface PendingAnimationCheck {
+  readonly fingerprints: readonly AnimationFingerprint[];
+  readonly snapshot: StabilitySnapshot;
+}
+
 /** Result of `probeActionable`: the viewport point and the element's own box (null when drawn only by a label), or why it cannot be acted on yet. */
 type ActionableProbe =
   | {
       readonly ok: true;
       readonly point: { readonly x: number; readonly y: number };
       readonly ownBox: { readonly x: number; readonly y: number; readonly width: number; readonly height: number } | null;
+      readonly checkAnimations?: PendingAnimationCheck;
     }
   | { readonly ok: false; readonly reason: string; readonly covered?: true; readonly final?: true };
 
@@ -99,7 +119,11 @@ export interface NodeOps {
    * through. Compare the bounding rect and aim point across a frame, or
    * two rendered frames after scrolling, animation, or a layout change.
    */
-  stableBox(): Promise<{ readonly box: { readonly x: number; readonly y: number; readonly width: number; readonly height: number } | null; readonly moving: boolean }>;
+  stableBox(deferPaintOnly?: boolean): Promise<{ readonly box: { readonly x: number; readonly y: number; readonly width: number; readonly height: number } | null; readonly moving: boolean; readonly checkAnimations?: PendingAnimationCheck }>;
+  /** Completes the second-frame stability check when the isolated world reports a potentially geometric animation. */
+  confirmStableSecondFrame(before: StabilitySnapshot): Promise<{ readonly box: { readonly x: number; readonly y: number; readonly width: number; readonly height: number } | null; readonly moving: boolean }>;
+  /** Completes the second-frame actionability check when the isolated world reports a potentially geometric animation. */
+  confirmActionableSecondFrame(enabled: boolean, before: StabilitySnapshot): Promise<ActionableProbe>;
   /**
    * Scrolls the element to the viewport's centre unless its whole box is in
    * view already. Whether the element lays out a box, one of no size
@@ -123,7 +147,7 @@ export interface NodeOps {
    * after something covered it), waits for a stable box, re-checks enabled,
    * clips to the document viewport, and hit-tests in one call.
    */
-  probeActionable(enabled: boolean, align?: ScrollAlign): Promise<ActionableProbe>;
+  probeActionable(enabled: boolean, align?: ScrollAlign | null, deferPaintOnly?: boolean): Promise<ActionableProbe>;
   /** A wheel needs a hit point but does not press the element. */
   swipeBox(align?: ScrollAlign): ActionableProbe;
   /** Runs `setValue`, else `selectContents` + `insertText`, in one call. */
@@ -693,6 +717,105 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     if (!hit.ok) return { ok: false, reason: hit.reason, covered: true };
     return { ok: true, point: centre, ownBox: ops.box() };
   };
+  const readStabilityBox = (element: Element): StabilitySnapshot | null => {
+    // An element with display: contents lays out no box of its own: a pointer aims at its content's.
+    const ownBox = ops.box() ?? contentsBox(element);
+    if (!isClippedHiddenCheckbox(element)) {
+      if (ownBox === null) return null;
+      const { left, top, width, height } = element.getBoundingClientRect();
+      return { own: ownBox, point: null, left, top, width, height };
+    }
+    // Keep the input's own box when a hit at its center already activates the input or its wrapping label.
+    if (ownBox !== null && ownPointReachable(element, ownBox)) {
+      const { left, top, width, height } = element.getBoundingClientRect();
+      return { own: ownBox, point: null, left, top, width, height };
+    }
+    const fallback = labelFallback(element);
+    if (fallback !== null) {
+      const { left, top, width, height } = fallback.label.getBoundingClientRect();
+      return { own: null, point: fallback.point, left, top, width, height };
+    }
+    if (ownBox === null) return null;
+    const { left, top, width, height } = element.getBoundingClientRect();
+    return { own: ownBox, point: null, left, top, width, height };
+  };
+  const fingerprintAnimations = (element: Element, collect: boolean): { readonly count: number; readonly allCommitted: boolean; readonly fingerprints: readonly AnimationFingerprint[] } => {
+    let count = 0;
+    let allCommitted = collect;
+    const fingerprints: AnimationFingerprint[] = [];
+    let depth = 0;
+    for (let at: Element | null = element; at !== null; at = flatParent(at), depth += 1) {
+      const list = at.getAnimations?.();
+      if (list === undefined) continue;
+      for (const animation of list) {
+        if (!animation.pending && animation.playState !== 'running') continue;
+        count += 1;
+        if (!allCommitted) continue;
+        try {
+          const start = animation.startTime;
+          if (animation.pending || typeof start !== 'number' || !Number.isFinite(start)) {
+            allCommitted = false;
+          } else {
+            fingerprints.push([depth, start]);
+          }
+        } catch {
+          allCommitted = false;
+        }
+      }
+    }
+    return { count, allCommitted, fingerprints };
+  };
+  const sameFingerprints = (a: readonly AnimationFingerprint[], b: readonly AnimationFingerprint[]): boolean => {
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i += 1) {
+      if (a[i]![0] !== b[i]![0] || a[i]![1] !== b[i]![1]) return false;
+    }
+    return true;
+  };
+  // A newly started animation reports identical geometry across frames until the compositor commits its startTime (`pending` clears).
+  // Animations on an inactive timeline (such as `animation-timeline: scroll()` with no scroll range) stay pending until the timeline activates.
+  const hasPendingAnimation = (element: Element): boolean => {
+    if (document.visibilityState === 'hidden') return false;
+    for (let at: Element | null = element; at !== null; at = flatParent(at)) {
+      if (at.getAnimations?.().some((animation) => animation.playState === 'running' && animation.pending && animation.timeline !== null && animation.timeline.currentTime !== null)) return true;
+    }
+    return false;
+  };
+  // Background tabs and offscreen cross-origin frames may never render.
+  const awaitFrame = (): Promise<boolean> => {
+    if (document.visibilityState === 'hidden') return Promise.resolve(false);
+    return new Promise<boolean>((resolve) => {
+      const clock: { builtins: Pick<Window, 'setTimeout' | 'clearTimeout' | 'requestAnimationFrame' | 'cancelAnimationFrame'> } | undefined = Reflect.get(window, '__pwClock');
+      const native = clock?.builtins ?? window;
+      const timer = native.setTimeout(() => {
+        native.cancelAnimationFrame(request);
+        resolve(false);
+      }, 100);
+      const request = native.requestAnimationFrame(() => {
+        native.clearTimeout(timer);
+        resolve(true);
+      });
+    });
+  };
+  // A wrapped link's first line can move while its bounding rectangle holds.
+  const stabilityBoxChanged = (before: StabilitySnapshot | null, after: StabilitySnapshot | null): boolean =>
+    before === null || after === null ||
+    before.left !== after.left ||
+    before.top !== after.top ||
+    before.width !== after.width ||
+    before.height !== after.height ||
+    before.own?.x !== after.own?.x ||
+    before.own?.y !== after.own?.y ||
+    before.own?.width !== after.own?.width ||
+    before.own?.height !== after.own?.height ||
+    before.point?.x !== after.point?.x ||
+    before.point?.y !== after.point?.y;
+  const boxOfSnapshot = (snapshot: StabilitySnapshot): { readonly x: number; readonly y: number; readonly width: number; readonly height: number } => {
+    if (snapshot.own !== null) return snapshot.own;
+    const aimX = snapshot.point?.x ?? Math.round(snapshot.left + snapshot.width / 2);
+    const aimY = snapshot.point?.y ?? Math.round(snapshot.top + snapshot.height / 2);
+    return { x: aimX - 0.5, y: aimY - 0.5, width: 1, height: 1 };
+  };
   const ops: NodeOps = {
     isVisible() {
       return owner?.isConnected === true && visible(owner);
@@ -931,94 +1054,60 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     box() {
       return firstArea(Array.from(live().getClientRects()));
     },
-    async stableBox() {
+    async stableBox(deferPaintOnly = false) {
       const element = live();
       // Picked again in each frame: a checkbox can lay out a box of its own as it scrolls in, and its label can hide or leave.
-      const read = () => {
-        // An element with display: contents lays out no box of its own: a pointer aims at its content's.
-        const ownBox = ops.box() ?? contentsBox(element);
-        if (!isClippedHiddenCheckbox(element)) {
-          if (ownBox === null) return null;
-          const { left, top, width, height } = element.getBoundingClientRect();
-          return { own: ownBox, point: null, left, top, width, height };
-        }
-        // Keep the input's own box when a hit at its center already activates the input or its wrapping label.
-        if (ownBox !== null && ownPointReachable(element, ownBox)) {
-          const { left, top, width, height } = element.getBoundingClientRect();
-          return { own: ownBox, point: null, left, top, width, height };
-        }
-        const fallback = labelFallback(element);
-        if (fallback !== null) {
-          const { left, top, width, height } = fallback.label.getBoundingClientRect();
-          return { own: null, point: fallback.point, left, top, width, height };
-        }
-        if (ownBox === null) return null;
-        const { left, top, width, height } = element.getBoundingClientRect();
-        return { own: ownBox, point: null, left, top, width, height };
-      };
-      const initial = read();
+      const initial = readStabilityBox(element);
       if (initial === null) return { box: null, moving: false };
-      // A transition can show its starting position twice while waiting for its first rendered frame.
-      const animated = (): boolean => {
-        for (let at: Element | null = element; at !== null; at = flatParent(at)) {
-          if (at.getAnimations?.().some((animation) => animation.pending || animation.playState === 'running')) return true;
-        }
-        return false;
-      };
-      // A newly started animation reports identical geometry across frames until the compositor commits its startTime (`pending` clears).
-      // Animations on an inactive timeline (such as `animation-timeline: scroll()` with no scroll range) stay pending until the timeline activates.
-      const pendingAnimation = (): boolean => {
-        if (document.visibilityState === 'hidden') return false;
-        for (let at: Element | null = element; at !== null; at = flatParent(at)) {
-          if (at.getAnimations?.().some((animation) => animation.playState === 'running' && animation.pending && animation.timeline !== null && animation.timeline.currentTime !== null)) return true;
-        }
-        return false;
-      };
-      const needsTwoFrames = scrolled || initial.own === null || animated();
-      // Background tabs and offscreen cross-origin frames may never render.
-      const frame = (): Promise<boolean> => {
-        if (document.visibilityState === 'hidden') return Promise.resolve(false);
-        return new Promise<boolean>((resolve) => {
-          const clock: { builtins: Pick<Window, 'setTimeout' | 'clearTimeout' | 'requestAnimationFrame' | 'cancelAnimationFrame'> } | undefined = Reflect.get(window, '__pwClock');
-          const native = clock?.builtins ?? window;
-          const timer = native.setTimeout(() => {
-            native.cancelAnimationFrame(request);
-            resolve(false);
-          }, 100);
-          const request = native.requestAnimationFrame(() => {
-            native.clearTimeout(timer);
-            resolve(true);
-          });
-        });
-      };
-      // A wrapped link's first line can move while its bounding rectangle holds.
-      const changed = (before: ReturnType<typeof read>, after: ReturnType<typeof read>): boolean =>
-        before === null || after === null ||
-        before.left !== after.left ||
-        before.top !== after.top ||
-        before.width !== after.width ||
-        before.height !== after.height ||
-        before.own?.x !== after.own?.x ||
-        before.own?.y !== after.own?.y ||
-        before.own?.width !== after.own?.width ||
-        before.own?.height !== after.own?.height ||
-        before.point?.x !== after.point?.x ||
-        before.point?.y !== after.point?.y;
-      await frame();
-      let after = read();
+      const initialAnims = fingerprintAnimations(element, deferPaintOnly);
+      await awaitFrame();
+      let after = readStabilityBox(element);
       let moving = false;
-      if (needsTwoFrames || changed(initial, after) || animated()) {
-        const before = after;
-        const hadPending = pendingAnimation();
-        const rendered = await frame();
-        after = read();
-        moving = changed(before, after) || (rendered && (hadPending || pendingAnimation()));
+      const afterAnims = fingerprintAnimations(element, deferPaintOnly && initialAnims.allCommitted);
+      const hasAnyAnim = initialAnims.count > 0 || afterAnims.count > 0;
+      const canDefer =
+        deferPaintOnly &&
+        hasAnyAnim &&
+        after !== null &&
+        !scrolled &&
+        initial.own !== null &&
+        !stabilityBoxChanged(initial, after) &&
+        initialAnims.allCommitted &&
+        afterAnims.allCommitted &&
+        initialAnims.count === afterAnims.count &&
+        sameFingerprints(initialAnims.fingerprints, afterAnims.fingerprints);
+      if (after !== null && canDefer) {
+        return {
+          box: boxOfSnapshot(after),
+          moving: false,
+          checkAnimations: { fingerprints: afterAnims.fingerprints, snapshot: after },
+        };
       }
-      if (after === null) return { box: null, moving: false };
-      if (after.own !== null) return { box: after.own, moving };
-      const aimX = after.point?.x ?? Math.round(after.left + after.width / 2);
-      const aimY = after.point?.y ?? Math.round(after.top + after.height / 2);
-      return { box: { x: aimX - 0.5, y: aimY - 0.5, width: 1, height: 1 }, moving };
+      if (scrolled || initial.own === null || hasAnyAnim || stabilityBoxChanged(initial, after)) {
+        const before = after;
+        const hadPending = hasPendingAnimation(element);
+        const rendered = await awaitFrame();
+        after = readStabilityBox(element);
+        moving = stabilityBoxChanged(before, after) || (rendered && (hadPending || hasPendingAnimation(element)));
+      }
+      return { box: after === null ? null : boxOfSnapshot(after), moving };
+    },
+    async confirmStableSecondFrame(before) {
+      const element = live();
+      const hadPending = hasPendingAnimation(element);
+      const rendered = await awaitFrame();
+      const after = readStabilityBox(element);
+      const moving = stabilityBoxChanged(before, after) || (rendered && (hadPending || hasPendingAnimation(element)));
+      return { box: after === null ? null : boxOfSnapshot(after), moving };
+    },
+    async confirmActionableSecondFrame(enabled, before) {
+      const { box, moving } = await ops.confirmStableSecondFrame(before);
+      if (box === null) return { ok: false, reason: 'it has no box on screen (hidden, or empty)' };
+      if (moving) return { ok: false, reason: 'it is still moving' };
+      modalState = undefined;
+      const settledState = ops.checkEnabled(enabled);
+      if (!settledState.ok) return { ok: false, reason: settledState.reason };
+      return aim(box);
     },
     scrollIntoViewIfNeeded(label = false) {
       const element = live();
@@ -1085,19 +1174,28 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       if (active === active.ownerDocument.body || active === active.ownerDocument.documentElement) return false;
       return !(active instanceof HTMLSelectElement || active instanceof HTMLButtonElement || active instanceof HTMLAnchorElement || active instanceof SVGAElement);
     },
-    async probeActionable(enabled, align) {
+    async probeActionable(enabled, align, deferPaintOnly = false) {
       const ready = ops.checkEnabled(enabled);
       if (!ready.ok) return { ok: false, reason: ready.reason };
-      if (align !== undefined) ops.scrollIntoView(align);
+      if (align !== undefined && align !== null) ops.scrollIntoView(align);
       else ops.scrollIntoViewIfNeeded(true);
-      const { box, moving } = await ops.stableBox();
+      const { box, moving, checkAnimations } = await ops.stableBox(deferPaintOnly);
       if (box === null) return { ok: false, reason: 'it has no box on screen (hidden, or empty)' };
       if (moving) return { ok: false, reason: 'it is still moving' };
       // Checked again once the box holds still: an app can disable or block the element as it scrolls in or settles.
       modalState = undefined;
       const settledState = ops.checkEnabled(enabled);
-      if (!settledState.ok) return { ok: false, reason: settledState.reason };
-      return aim(box);
+      if (!settledState.ok) {
+        if (checkAnimations !== undefined) return ops.confirmActionableSecondFrame(enabled, checkAnimations.snapshot);
+        return { ok: false, reason: settledState.reason };
+      }
+      const aimed = aim(box);
+      if (!aimed.ok) {
+        if (checkAnimations !== undefined) return ops.confirmActionableSecondFrame(enabled, checkAnimations.snapshot);
+        return aimed;
+      }
+      if (checkAnimations === undefined) return aimed;
+      return { ...aimed, checkAnimations };
     },
     swipeBox(align) {
       const ready = ops.checkEnabled(false);

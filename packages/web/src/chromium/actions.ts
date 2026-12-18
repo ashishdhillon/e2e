@@ -289,7 +289,17 @@ async function scrollIntoView(step: Step): Promise<void> {
     signal: step.call.signal,
     negated: false,
     evaluate: async () => {
-      const { box, moving } = await op(step, 'stableBox');
+      let stability = await op(step, 'stableBox', !step.remote);
+      if (stability.box !== null && !stability.moving && stability.checkAnimations !== undefined) {
+        const { fingerprints, snapshot } = stability.checkAnimations;
+        if (await step.page.hasGeometricAnimation(step.frameId, step.registryId, {
+          fingerprints,
+          rect: { left: snapshot.left, top: snapshot.top, width: snapshot.width, height: snapshot.height },
+        })) {
+          stability = await op(step, 'confirmStableSecondFrame', snapshot);
+        }
+      }
+      const { box, moving } = stability;
       // A box of no size (an empty element) still has a place to scroll to.
       if (box === null) {
         reason = noBox;
@@ -615,7 +625,7 @@ async function attach(budget: CallBudget, input: { page: CdpPage; frameId: strin
 async function dragTo(step: Step, action: ActionOf<'dragTo'>): Promise<void> {
   const { page, budget, registry } = step;
   const otherHome = registry.lookup(action.target);
-  const other: NodeTarget = { page, frameId: otherHome.frameId, registryId: otherHome.registryId, call: step.call, deadline: step.deadline };
+  const other: NodeTarget = { page, frameId: otherHome.frameId, registryId: otherHome.registryId, call: step.call, deadline: step.deadline, remote: step.remote };
   const target = async (): Promise<ActionableTarget> => {
     try {
       await verifyUnique(page, registry, otherHome, step.deadline, step.call.signal);

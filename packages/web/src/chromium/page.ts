@@ -16,7 +16,7 @@ import { ProtocolError, type Connection, type Session } from './cdp/connection.t
 import { HeldInput, Keyboard, Mouse, type DragProbe } from './cdp/input.ts';
 import { isNavigationRaceError, PageScriptError, PRE_MUTATION_DETACHED, stale } from './errors.ts';
 import { CLOCK_INIT_SCRIPT, clockControl } from './in-page/clock.ts';
-import { nodeOp, type NodeOps, type Readiness, type ScrollAlign } from './in-page/node-ops.ts';
+import { nodeOp, type AnimationFingerprint, type NodeOps, type Readiness, type ScrollAlign } from './in-page/node-ops.ts';
 
 /** The isolated world the engine's own reads run in, apart from the app's globals. */
 const WORLD_NAME = '__e2e_web__';
@@ -94,14 +94,12 @@ const CALL_REGISTRY_OP = `function (id, op, args) {
   if (!element?.isConnected) throw new Error(${JSON.stringify(PRE_MUTATION_DETACHED)});
   return this(element, op, args);
 }`;
-/** Optional `checkEnabled` then `hitTest` on a reader id, in one call: the page runs nothing between the two. */
+/** `checkEnabled(checkEnabled)` then `hitTest` on a reader id, in one call: the page runs nothing between the two. */
 const CALL_PRESSABLE = `function (id, x, y, checkEnabled) {
   const element = globalThis[Symbol.for(${JSON.stringify(REGISTRY_KEY)})]?.get(id)?.deref();
   if (!element?.isConnected) throw new Error('Node is detached: it is no longer in the document');
-  if (checkEnabled) {
-    const enabled = this(element, 'checkEnabled', [true]);
-    if (!enabled.ok) return enabled;
-  }
+  const state = this(element, 'checkEnabled', [checkEnabled]);
+  if (!state.ok) return state;
   return this(element, 'hitTest', [x, y]);
 }`;
 
@@ -164,9 +162,7 @@ const FRAME_BOX = `function (x, y, hitTest, scrollAlign) {
     let zoom = zoomOf(style);
     // The transforms around the iframe, outermost last: [a, b, c, d] maps (px, py) to (a * px + c * py, b * px + d * py).
     let around = [1, 0, 0, 1];
-    let animated = this.getAnimations?.().some((animation) => animation.pending || animation.playState === 'running') ?? false;
     for (let at = above(this); at !== null; at = above(at)) {
-      if (!animated && (at.getAnimations?.().some((animation) => animation.pending || animation.playState === 'running') ?? false)) animated = true;
       const atStyle = getComputedStyle(at);
       zoom *= zoomOf(atStyle);
       const outer = matrixOf(atStyle);
@@ -194,7 +190,6 @@ const FRAME_BOX = `function (x, y, hitTest, scrollAlign) {
     return {
       point: { x: left + inner.x, y: top + inner.y },
       box: { left: bounds.left, top: bounds.top, width: bounds.width, height: bounds.height },
-      animated,
     };
   };
   const checkHit = (point) => {
@@ -229,8 +224,91 @@ const FRAME_BOX = `function (x, y, hitTest, scrollAlign) {
       measured = measure();
     }
   }
-  const { point, box, animated } = measured;
-  return { ...point, hit: hitTest ? checkHit(point) : true, box, animated };
+  const { point, box } = measured;
+  return { ...point, hit: hitTest ? checkHit(point) : true, box };
+}`;
+
+/**
+ * Isolated-world classifier: returns `true` if `this` or any flat ancestor has
+ * an active or pending animation whose keyframes touch any property outside a
+ * strict paint-only allowlist (or cannot be inspected cleanly). When `expected`
+ * is passed (deferred `stableBox`), also verifies that the element's bounding
+ * rect is unchanged and that every active animation matches the exact
+ * `(ancestorDepth, startTime)` fingerprint snapshot taken on frame 1. Running
+ * in the engine's isolated world keeps all Web Animations and Object built-ins
+ * immune to main-world prototype overrides, including after reconnecting to a
+ * loaded page.
+ */
+const HAS_GEOMETRIC_ANIMATION = `function (expected) {
+  const PAINT_ONLY_PROPS = Object.assign(Object.create(null), {
+    color: 1,
+    backgroundColor: 1, 'background-color': 1,
+    backgroundPosition: 1, 'background-position': 1,
+    backgroundPositionX: 1, 'background-position-x': 1,
+    backgroundPositionY: 1, 'background-position-y': 1,
+    backgroundSize: 1, 'background-size': 1,
+    borderColor: 1, 'border-color': 1,
+    borderTopColor: 1, 'border-top-color': 1,
+    borderRightColor: 1, 'border-right-color': 1,
+    borderBottomColor: 1, 'border-bottom-color': 1,
+    borderLeftColor: 1, 'border-left-color': 1,
+    borderBlockColor: 1, 'border-block-color': 1,
+    borderInlineColor: 1, 'border-inline-color': 1,
+    outlineColor: 1, 'outline-color': 1,
+    boxShadow: 1, 'box-shadow': 1,
+    textShadow: 1, 'text-shadow': 1,
+    textDecorationColor: 1, 'text-decoration-color': 1,
+    caretColor: 1, 'caret-color': 1,
+    accentColor: 1, 'accent-color': 1,
+    fillOpacity: 1, 'fill-opacity': 1,
+    strokeOpacity: 1, 'stroke-opacity': 1,
+    stopColor: 1, 'stop-color': 1,
+    stopOpacity: 1, 'stop-opacity': 1,
+  });
+  const above = (el) => el.assignedSlot ?? el.parentElement ?? (el.getRootNode().host ?? null);
+  const isPaintOnly = (animation) => {
+    const effect = animation.effect;
+    if (effect === null || effect === undefined || typeof effect.getKeyframes !== 'function') return false;
+    const keyframes = effect.getKeyframes();
+    if (!Array.isArray(keyframes) || keyframes.length === 0) return false;
+    let sawProp = false;
+    for (const frame of keyframes) {
+      if (frame === null || typeof frame !== 'object') return false;
+      for (const prop of Object.getOwnPropertyNames(frame)) {
+        if (prop === 'offset' || prop === 'computedOffset' || prop === 'easing' || prop === 'composite') continue;
+        sawProp = true;
+        if (!Object.prototype.hasOwnProperty.call(PAINT_ONLY_PROPS, prop)) return false;
+      }
+    }
+    return sawProp;
+  };
+  if (expected !== null) {
+    const rect = this.getBoundingClientRect();
+    if (rect.left !== expected.rect.left || rect.top !== expected.rect.top || rect.width !== expected.rect.width || rect.height !== expected.rect.height) {
+      return true;
+    }
+  }
+  const actual = [];
+  let depth = 0;
+  for (let at = this; at !== null; at = above(at), depth += 1) {
+    const list = at.getAnimations?.();
+    if (!Array.isArray(list)) continue;
+    for (const animation of list) {
+      if (!animation.pending && animation.playState !== 'running') continue;
+      if (!isPaintOnly(animation)) return true;
+      if (expected !== null) {
+        const start = animation.startTime;
+        if (animation.pending || typeof start !== 'number' || !Number.isFinite(start)) return true;
+        actual.push([depth, start]);
+      }
+    }
+  }
+  if (expected === null) return false;
+  if (actual.length !== expected.fingerprints.length) return true;
+  for (let i = 0; i < actual.length; i += 1) {
+    if (actual[i][0] !== expected.fingerprints[i][0] || actual[i][1] !== expected.fingerprints[i][1]) return true;
+  }
+  return false;
 }`;
 
 /** One frame of the page, in its own document or an out-of-process one. */
@@ -1120,6 +1198,61 @@ export class CdpPage {
     return (await frame.session.send('DOM.describeNode', { objectId })).node.backendNodeId;
   }
 
+  /**
+   * Whether the element `backendNodeId` names (or any flat ancestor) has a
+   * potentially geometric active animation, classified in the isolated world.
+   * Fails safe (`true`) on any protocol error or snapshot mismatch.
+   */
+  private async hasGeometricAnimationOnObject(
+    frameId: string,
+    isolatedObjectId: string,
+    expected: { readonly fingerprints: readonly AnimationFingerprint[]; readonly rect: { readonly left: number; readonly top: number; readonly width: number; readonly height: number } } | null,
+  ): Promise<boolean> {
+    try {
+      const frame = this.live(frameId);
+      const answer = await frame.session.send('Runtime.callFunctionOn', {
+        objectId: isolatedObjectId,
+        functionDeclaration: HAS_GEOMETRIC_ANIMATION,
+        arguments: [{ value: expected }],
+        returnByValue: true,
+      });
+      if (answer.exceptionDetails !== undefined) return true;
+      return answer.result.value !== false;
+    } catch {
+      return true;
+    }
+  }
+
+  /**
+   * Whether the element `registryId` names (or any flat ancestor) has a
+   * potentially geometric active animation, classified in the isolated world.
+   * Verifies the element's bounding rect and `(ancestorDepth, startTime)`
+   * fingerprints still match the frame-1 snapshot, failing safe (`true`) on
+   * any mismatch or protocol error.
+   */
+  async hasGeometricAnimation(
+    frameId: string,
+    registryId: string,
+    expected: { readonly fingerprints: readonly AnimationFingerprint[]; readonly rect: { readonly left: number; readonly top: number; readonly width: number; readonly height: number } },
+  ): Promise<boolean> {
+    const objectGroup = newObjectGroup();
+    try {
+      const frame = this.live(frameId);
+      const [objectId, executionContextId] = await Promise.all([
+        this.resolveRegistryId(frameId, registryId, objectGroup),
+        this.ensureIsolatedWorld(frameId),
+      ]);
+      const backendNodeId = await this.backendNodeOf(frameId, objectId);
+      const { object } = await frame.session.send('DOM.resolveNode', { backendNodeId, executionContextId, objectGroup });
+      if (object.objectId === undefined) return true;
+      return await this.hasGeometricAnimationOnObject(frameId, object.objectId, expected);
+    } catch {
+      return true;
+    } finally {
+      this.releaseGroup(frameId, objectGroup);
+    }
+  }
+
   /** Releases one handle; never throws. */
   releaseObject(session: Session, objectId: string): void {
     void session.send('Runtime.releaseObject', { objectId }).catch(() => undefined);
@@ -1145,6 +1278,7 @@ export class CdpPage {
     frameId: string,
     point?: { readonly x: number; readonly y: number },
     scrollAlign?: ScrollAlign,
+    checkAnimated = false,
   ): Promise<{
     readonly x: number;
     readonly y: number;
@@ -1154,7 +1288,7 @@ export class CdpPage {
     readonly ancestorFrameIds: readonly string[];
   } | undefined> {
     const start = point ?? { x: 0, y: 0 };
-    let at = start;
+    let at: { readonly x: number; readonly y: number } = start;
     let hit = true;
     let animated = false;
     const boxes: { readonly left: number; readonly top: number; readonly width: number; readonly height: number }[] = [];
@@ -1167,17 +1301,38 @@ export class CdpPage {
       ancestorFrameIds.push(parent.frameId);
       const objectGroup = newObjectGroup();
       try {
-        const { backendNodeId } = await parent.session.send('DOM.getFrameOwner', { frameId: frame.frameId });
-        const owner = await this.resolveBackendNode(parent.frameId, backendNodeId, objectGroup);
-        const box = await this.callOn<{
-          x: number;
-          y: number;
-          hit: boolean;
-          box: { left: number; top: number; width: number; height: number };
-          animated: boolean;
-        }>(parent.frameId, owner, FRAME_BOX, [at.x, at.y, point !== undefined, scrollAlign ?? null]);
+        const inspectAnim: boolean = checkAnimated && !animated;
+        const [{ backendNodeId }, isolatedWorldId]: [{ backendNodeId: number }, number | undefined] = await Promise.all([
+          parent.session.send('DOM.getFrameOwner', { frameId: frame.frameId }),
+          inspectAnim ? this.ensureIsolatedWorld(parent.frameId).catch(() => undefined) : Promise.resolve(undefined),
+        ]);
+        const [owner, isolatedOwner]: [string, string | undefined] = await Promise.all([
+          this.resolveBackendNode(parent.frameId, backendNodeId, objectGroup),
+          isolatedWorldId === undefined
+            ? Promise.resolve(undefined)
+            : parent.session
+              .send('DOM.resolveNode', { backendNodeId, executionContextId: isolatedWorldId, objectGroup })
+              .then(({ object }) => object.objectId, () => undefined),
+        ]);
+        // Classify animations first on this FIFO session so FRAME_BOX measures geometry and hit-test strictly after classification.
+        const [ownerAnimated, box]: [
+          boolean,
+          { x: number; y: number; hit: boolean; box: { left: number; top: number; width: number; height: number } },
+        ] = await Promise.all([
+          inspectAnim
+            ? (isolatedOwner === undefined
+              ? Promise.resolve(true)
+              : this.hasGeometricAnimationOnObject(parent.frameId, isolatedOwner, null))
+            : Promise.resolve(false),
+          this.callOn<{
+            x: number;
+            y: number;
+            hit: boolean;
+            box: { left: number; top: number; width: number; height: number };
+          }>(parent.frameId, owner, FRAME_BOX, [at.x, at.y, point !== undefined, scrollAlign ?? null]),
+        ]);
         hit &&= box.hit;
-        animated ||= box.animated;
+        animated ||= ownerAnimated;
         boxes.push(box.box);
         at = { x: box.x, y: box.y };
       } catch (cause) {

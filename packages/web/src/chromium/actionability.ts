@@ -26,6 +26,8 @@ export interface NodeTarget {
   readonly registryId: string;
   readonly call: EngineCall;
   readonly deadline: Deadline;
+  /** True when the browser runs over a remote CDP link where extra round trips outweigh saving one 60 Hz frame. */
+  readonly remote?: boolean;
 }
 
 /** Where a pointer action goes: the point in the page's viewport, the same point in the viewport of the element's own document, and the element's own box there (null when only a label draws it). */
@@ -112,9 +114,9 @@ interface PlacedPoint {
  * there reaches through every iframe on the way. Stale when a frame on the
  * way went away.
  */
-async function toPage(page: CdpPage, frameId: string, point: ViewportPoint, scrollAlign?: ScrollAlign): Promise<PlacedPoint> {
+async function toPage(page: CdpPage, frameId: string, point: ViewportPoint, scrollAlign?: ScrollAlign, checkAnimated = false): Promise<PlacedPoint> {
   if (frameId === page.mainFrame) return { point, hit: true, boxes: [], animated: false, ancestorFrameIds: [] };
-  const offset = await page.frameOffset(frameId, point, scrollAlign);
+  const offset = await page.frameOffset(frameId, point, scrollAlign, checkAnimated);
   if (offset === undefined) throw stale('the frame the element is in went away');
   return {
     point: { x: point.x + offset.x, y: point.y + offset.y },
@@ -163,13 +165,51 @@ export async function actionableTarget(target: NodeTarget, enabled: boolean | 's
     const align = covered ? RETRY_ALIGNS[retries++ % RETRY_ALIGNS.length] : undefined;
     covered = false;
     const alignment = align === undefined ? [] as const : [align] as const;
-    const check = enabled === 'swipe' ? op(target, 'swipeBox', ...alignment) : op(target, 'probeActionable', enabled, ...alignment);
-    const checked = await beforeDeadline(target, check);
+    const deferPaintOnly = target.remote !== true;
+    const check = enabled === 'swipe'
+      ? op(target, 'swipeBox', ...alignment)
+      : op(target, 'probeActionable', enabled, align, deferPaintOnly);
+    let checked = await beforeDeadline(target, check);
     if (checked === ENDED || target.call.signal.aborted) return reason;
     if (!checked.ok) {
       if (checked.final) throw notActionable(`the element cannot take the action: ${checked.reason}`);
       covered = checked.covered === true;
       return checked.reason;
+    }
+    if (enabled !== 'swipe' && checked.checkAnimations !== undefined) {
+      const { fingerprints, snapshot } = checked.checkAnimations;
+      const geometric = await beforeDeadline(
+        target,
+        target.page.hasGeometricAnimation(target.frameId, target.registryId, {
+          fingerprints,
+          rect: { left: snapshot.left, top: snapshot.top, width: snapshot.width, height: snapshot.height },
+        }),
+      );
+      if (geometric === ENDED || target.call.signal.aborted) return reason;
+      let needsSecondFrame = geometric;
+      if (!needsSecondFrame) {
+        // Re-confirm enabled and hit-test after the isolated-world check so an overlay arriving mid-classification cannot take a resting click.
+        const aimPoint = target.frameId === target.page.mainFrame ? whole(checked.point) : checked.point;
+        const pressable = await beforeDeadline(
+          target,
+          target.page.checkPressable(target.frameId, target.registryId, aimPoint.x, aimPoint.y, enabled),
+        );
+        if (pressable === ENDED || target.call.signal.aborted) return reason;
+        if (!pressable.ok) {
+          if (pressable.final === true) throw notActionable(`the element cannot take the action: ${pressable.reason}`);
+          needsSecondFrame = true;
+        }
+      }
+      if (needsSecondFrame) {
+        const second = await beforeDeadline(target, op(target, 'confirmActionableSecondFrame', enabled, snapshot));
+        if (second === ENDED || target.call.signal.aborted) return reason;
+        if (!second.ok) {
+          if (second.final) throw notActionable(`the element cannot take the action: ${second.reason}`);
+          covered = second.covered === true;
+          return second.reason;
+        }
+        checked = second;
+      }
     }
     if (target.frameId === target.page.mainFrame) {
       return { point: whole(checked.point), local: checked.point, ownBox: checked.ownBox };
@@ -177,12 +217,12 @@ export async function actionableTarget(target: NodeTarget, enabled: boolean | 's
     const scrollUncoveredFrame = async (): Promise<string> => {
       const frameAlign: ScrollAlign = frameRetries === 0 ? 'center' : RETRY_ALIGNS[(frameRetries - 1) % RETRY_ALIGNS.length]!;
       frameRetries += 1;
-      await beforeDeadline(target, toPage(target.page, target.frameId, checked.point, frameAlign));
+      await beforeDeadline(target, toPage(target.page, target.frameId, checked.point, frameAlign, false));
       frameScrolled = true;
       return 'the frame it is in is hidden, or something covers the frame there';
     };
     // The frames on the way are measured over the protocol: one that does not answer must not outlast the wait.
-    const first = await beforeDeadline(target, toPage(target.page, target.frameId, checked.point));
+    const first = await beforeDeadline(target, toPage(target.page, target.frameId, checked.point, undefined, enabled !== 'swipe'));
     if (first === ENDED || target.call.signal.aborted) return reason;
     if (!first.hit) return scrollUncoveredFrame();
     if (enabled === 'swipe') {
@@ -191,7 +231,7 @@ export async function actionableTarget(target: NodeTarget, enabled: boolean | 's
     const framesToTick = [...first.ancestorFrameIds, target.frameId];
     const ticked = await beforeDeadline(target, waitFrames(target.page, framesToTick));
     if (ticked === ENDED || target.call.signal.aborted) return reason;
-    const second = await beforeDeadline(target, toPage(target.page, target.frameId, checked.point));
+    const second = await beforeDeadline(target, toPage(target.page, target.frameId, checked.point, undefined, true));
     if (second === ENDED || target.call.signal.aborted) return reason;
     if (!second.hit) return scrollUncoveredFrame();
     const justScrolled = frameScrolled;
