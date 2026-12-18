@@ -219,7 +219,7 @@ const CANDIDATE_SCOPED_QUERY = `function (ids, selectors) {
 
 /** Whether a selector inside `filter({ has / hasNot })` or `within` depends on each candidate element as its scope. */
 function needsCandidateScope(selector: string): boolean {
-  if (selector.includes(':scope') || selector.includes('>>') || selector.includes(':nth-match(') || /:(?:left-of|right-of|above|below|near)\(/i.test(selector)) return true;
+  if (/:scope(?![a-z0-9_-])/i.test(selector) || selector.includes('>>') || /:nth-match\(/i.test(selector) || /:(?:left-of|right-of|above|below|near)\(/i.test(selector)) return true;
   // Every XPath or text= expression depends on its scope element when scoped (`queryXPath` / `queryText` includes the candidate itself).
   const trimmed = selector.trim();
   if (/^(?:xpath=|text(?::light)?=|["']|\/\/|\.\.|(?:\(+\s*\/))/i.test(trimmed) || /^\.(?:\.|\/|$)/.test(trimmed)) return true;
@@ -1230,7 +1230,7 @@ export async function locate(page: CdpPage, requested: LocatorExpression, option
     const matched = rewrote || narrowPlan !== undefined ? rawMatched : locatorOrder(rawMatched);
     // A node-cap truncation cannot recover by retrying; fail fast with the limit instead of timing out after 30 s.
     if (read.truncatedByLimit) {
-      throw new EngineError('ENGINE_FAILURE', `the locator matched more than ${MAX_LOCATE_NODES} elements; narrow the query to at most ${MAX_LOCATE_NODES} candidates`, { retryable: false });
+      throw new EngineError('ENGINE_FAILURE', `the locator collected more than ${MAX_LOCATE_NODES} candidate elements; narrow the query to at most ${MAX_LOCATE_NODES} candidates`, { retryable: false });
     }
     // A read cut short by a frame changing under the read can recover on retry.
     if (read.truncated) {

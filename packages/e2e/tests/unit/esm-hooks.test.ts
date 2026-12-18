@@ -259,6 +259,13 @@ describe('fresh module graphs', () => {
     expect(resolveFrom(fromGraph('e2e.config.ts'), '#sub', { exports }).resolution.url).toBe(`${url('internal/sub.ts')}?v=1&e2e-graph=module-3`);
   });
 
+  it('adds the graph once alongside a user-written graph parameter', () => {
+    const parent = fromGraph('e2e.config.ts');
+    const child = resolveFrom(parent, './lib/helper.ts?e2e-graph=a%20b').resolution.url;
+    expect(child).toBe(`${url('lib/helper.ts')}?e2e-graph=a%20b&e2e-graph=module-3`);
+    expect(resolveFrom(parent, child).resolution.url).toBe(child);
+  });
+
   it.each([
     ['a package by name', (): string => fromGraph('e2e.config.ts'), '@e2e-dev/web', { '@e2e-dev/web': 'file:///app/packages/web/dist/index.js' }],
     ['a file under node_modules, and what it imports', (): string => fromGraph('node_modules/dep/index.ts'), './helper.ts', {}],

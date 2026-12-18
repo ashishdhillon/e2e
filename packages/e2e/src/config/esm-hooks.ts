@@ -175,8 +175,7 @@ function inFreshLoad(parentURL: string | undefined, resolution: Resolution, key:
   if (registrars.has(childFile)) addRegistrar(parentFile);
   if (key === undefined) return resolution;
   if (!firstLoads.has(childFile)) firstLoads.set(childFile, key);
-  // An existing query parameter is user data. Preserve it in the resolved URL.
-  if (!registrars.has(childFile) || firstLoads.get(childFile) === key || child.searchParams.has(FRESH_PARAM)) return resolution;
+  if (!registrars.has(childFile) || firstLoads.get(childFile) === key || writtenIn(resolution.url)?.key !== undefined) return resolution;
   return { ...resolution, url: appendQuery(child, FRESH_PARAM, key) };
 }
 
@@ -383,7 +382,7 @@ function withFormat(resolution: Resolution): Resolution {
 function inGraph(how: Reach, graph: string | null, resolution: Resolution): Resolution {
   if (graph === null || how === 'package' || !resolution.url.startsWith('file:')) return resolution;
   const file = new URL(resolution.url);
-  if (!isProjectFile(file) || file.searchParams.has(GRAPH_PARAM)) return resolution;
+  if (!isProjectFile(file) || writtenIn(resolution.url)?.graph !== undefined) return resolution;
   return { ...resolution, url: appendQuery(file, GRAPH_PARAM, graph) };
 }
 

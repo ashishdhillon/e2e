@@ -69,7 +69,11 @@ export interface MobileOptions<Platform extends MobilePlatform = MobilePlatform>
    * device at once. `E2E_DEVICE` in the environment (`e2e run --device`)
    * names one local device in place of this option. Omitted, the pool is every booted device
    * of the platform at `provision` that no other agent-device session holds, as
-   * many as the run has slots. A paired iPhone or iPad that is reachable (USB or network) counts as booted and
+   * many as the run has slots. In CI (`CI=true`), `provision` fails with
+   * `INVALID_CONFIG` listing the booted devices when more free booted devices
+   * match than this run's slots (`min(workers, runnable work units)` — fewer
+   * runnable work units, such as a single-unit run, `--last-failed` retry, or
+   * standalone `launch()`, need fewer slots than `workers`). A paired iPhone or iPad that is reachable (USB or network) counts as booted and
    * joins the pool. With none booted, agent-device boots a shut-down one: on
    * iOS an iPhone over an iPad over an Apple TV, on Android a phone or tablet
    * over a TV, then the newest OS, then name order (a stopped Android emulator

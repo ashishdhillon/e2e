@@ -955,7 +955,7 @@ describe('web engine lifecycle', () => {
       expect(await token()).toBe('abc');
       const state = await handle.storage!.get(operation());
       expect(state.data.type).toBe('application/json');
-      expect(JSON.parse(await state.data.text())).toMatchObject({ format: 'playwright-storage-state', version: 1 });
+      expect(JSON.parse(await state.data.text())).toMatchObject({ format: 'playwright-storage-state', version: 2 });
 
       await handle.reset(operation());
       await handle.navigate({ url: `${app.url}/state` }, operation());
@@ -993,7 +993,7 @@ describe('web engine lifecycle', () => {
         await expect(handle.storage!.set(malformed(state), operation())).rejects.toMatchObject({ code: 'SESSION_INVALID' });
       }
       // The refused write left the context as it was: its storage still reads, and the app still shows what it set.
-      expect(JSON.parse(await (await handle.storage!.get(operation())).data.text())).toMatchObject({ format: 'playwright-storage-state', version: 1 });
+      expect(JSON.parse(await (await handle.storage!.get(operation())).data.text())).toMatchObject({ format: 'playwright-storage-state', version: 2 });
       await handle.navigate({ url: `${app.url}/state` }, operation());
       const [heading] = await handle.locate(byRole('heading'), operation());
       expect(heading?.name).toBe('kept');

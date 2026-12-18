@@ -668,6 +668,36 @@ describe('e2e init argument parsing', () => {
     expect(process.exitCode).toBe(2);
   });
 
+  it('uses INIT_CWD under npm exec for bare init and relative directory arguments, and ignores it for npm run', async () => {
+    const tmp = mkdtempSync(path.join(os.tmpdir(), 'e2e-cli-init-cwd-'));
+    const sub = path.join(tmp, 'e2e');
+    mkdirSync(sub);
+    const previousCwd = process.cwd();
+    process.chdir(tmp);
+    try {
+      vi.stubEnv('npm_command', 'exec');
+      vi.stubEnv('npm_package_json', undefined);
+      vi.stubEnv('INIT_CWD', sub);
+      await invoke('init', '--yes');
+      expect(initMock).toHaveBeenLastCalledWith(sub, expect.objectContaining({ yes: true }));
+
+      await invoke('init', 'nested', '--yes');
+      expect(initMock).toHaveBeenLastCalledWith(
+        path.resolve(sub, 'nested'),
+        expect.objectContaining({ directory: 'nested', yes: true }),
+      );
+
+      vi.stubEnv('npm_command', 'run-script');
+      vi.stubEnv('npm_lifecycle_event', 'init');
+      await invoke('init', '--yes');
+      expect(initMock).toHaveBeenLastCalledWith(process.cwd(), expect.objectContaining({ yes: true }));
+    } finally {
+      vi.unstubAllEnvs();
+      process.chdir(previousCwd);
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
   it('passes every wizard answer given as a flag', async () => {
     await invoke(
       'init', '--yes', '--engine', 'mobile,web', '--engine', 'mobile', '--gateway', 'openai-compatible', '--endpoint', ' http://127.0.0.1:11434/v1 ',
@@ -828,6 +858,67 @@ describe('e2e explore without a config', () => {
     );
     await invoke('explore');
     expect(initMock).not.toHaveBeenCalled();
+  });
+
+  it('scaffolds and explores in INIT_CWD when invoked through npm exec inside an empty subdirectory', async () => {
+    terminal(true);
+    const sub = path.join(dir, 'e2e');
+    mkdirSync(sub);
+    vi.stubEnv('npm_command', 'exec');
+    vi.stubEnv('npm_package_json', undefined);
+    vi.stubEnv('INIT_CWD', sub);
+    initMock.mockImplementation(async (targetDir: string) => {
+      writeFileSync(
+        path.join(targetDir, 'e2e.config.ts'),
+        `import { defineEngine } from ${JSON.stringify(import.meta.resolve('@e2e-dev/core/engine'))};\nexport default { targets: [{ name: 'local', engine: defineEngine({ name: 'stub', version: '1.0.0', platform: 'test', start: async () => ({ launch: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }) }) }] };\n`,
+      );
+      return { ...initOutcome(0), ready: true };
+    });
+    try {
+      await invoke('explore');
+      expect(initMock).toHaveBeenCalledExactlyOnceWith(sub, {
+        interactive: true,
+        continueWith: ['e2e', 'explore'],
+      });
+      // Explore loads the config scaffolded in INIT_CWD rather than failing with CONFIG_NOT_FOUND in the parent dir.
+      expect(written(stderrSpy)).toContain('MODEL_UNAVAILABLE');
+      expect(written(stderrSpy)).not.toContain('CONFIG_NOT_FOUND');
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('keeps explore config discovery at process.cwd() when a config already exists in process.cwd() or INIT_CWD', async () => {
+    terminal(true);
+    const sub = path.join(dir, 'e2e');
+    mkdirSync(sub);
+    // Child already has a config while parent has none: do not run init or silently switch explore's cwd from non-TTY behavior.
+    writeFileSync(
+      path.join(sub, 'e2e.config.ts'),
+      `import { defineEngine } from ${JSON.stringify(import.meta.resolve('@e2e-dev/core/engine'))};\nexport default { targets: [{ name: 'child', engine: defineEngine({ name: 'stub', version: '1.0.0', platform: 'test', start: async () => ({ launch: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }) }) }] };\n`,
+    );
+    vi.stubEnv('npm_command', 'exec');
+    vi.stubEnv('npm_package_json', undefined);
+    vi.stubEnv('INIT_CWD', sub);
+    try {
+      await invoke('explore');
+      expect(initMock).not.toHaveBeenCalled();
+      expect(written(stderrSpy)).toContain('CONFIG_NOT_FOUND');
+
+      // When the parent (or explicitly selected workspace) also has a config, explore uses the parent's config.
+      stderrSpy.mockClear();
+      process.exitCode = undefined;
+      writeFileSync(
+        path.join(dir, 'e2e.config.ts'),
+        `import { defineEngine } from ${JSON.stringify(import.meta.resolve('@e2e-dev/core/engine'))};\nexport default { targets: [{ name: 'parent', engine: defineEngine({ name: 'stub', version: '1.0.0', platform: 'test', start: async () => ({ launch: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }) }) }] };\n`,
+      );
+      await invoke('explore', '--target', 'parent');
+      expect(initMock).not.toHaveBeenCalled();
+      expect(written(stderrSpy)).toContain('MODEL_UNAVAILABLE');
+      expect(written(stderrSpy)).not.toContain('UNKNOWN_TARGET');
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });
 

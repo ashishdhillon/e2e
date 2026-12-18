@@ -1792,9 +1792,9 @@ async locate(expression) {
   such a node, and `visible` reads `states.hidden`.
 - With `mixed`, a `role` query that asks for `checked` or `pressed` skips
   each node the option answers `true` for, whichever value it asks for. On
-  the web that's an indeterminate checkbox, or `aria-checked` or
-  `aria-pressed` set to `mixed`, which Playwright's role selector also treats
-  as neither checked nor unchecked.
+  the web that's an indeterminate checkbox or radio under a checked role, or
+  `aria-checked` or `aria-pressed` set to `mixed`, which Playwright's role
+  selector also treats as neither checked nor unchecked.
 - With `labels`, a `label` query matches the strings the callback returns for
   a node instead of its `name`. On the web, that includes `aria-label`, each
   `aria-labelledby` target, and each associated `<label>`, so a button named

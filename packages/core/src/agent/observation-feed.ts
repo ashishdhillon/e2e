@@ -104,7 +104,7 @@ export class ObservationFeed {
    * a tap on a link reads the old page, stable and wrong, and the model
    * repairs what already worked.
    */
-  private pendingChange: PendingChange | undefined;
+  private pendingChange: (PendingChange & { readonly targetTab: AgentObservation['tabs'] }) | undefined;
   /** The last pixel decision recorded on this step: `allowed`, or the withheld reason. */
   private pixelsDecided: string | undefined;
   /** Why requested pixels did not become model input, when they did not. */
@@ -232,12 +232,21 @@ export class ObservationFeed {
   /**
    * Gives the screen `waitMs` from this completed action to leave the newest
    * observation's shape. Captures and time before the next observation count
-   * toward the window. Nothing is armed without a comparable shape.
+   * toward the window. Only an isolated replayed switch between known tabs
+   * can be confirmed by tab metadata alone. A prior action such as a tap
+   * that opened a popup may still be updating the page we return to.
    */
-  armChange(waitMs: number): void {
+  armChange(waitMs: number, targetTab?: number): void {
     if (this.newest === undefined) return;
     const shape = changeShape(this.newest);
-    this.pendingChange = shape === undefined ? undefined : { shape, deadlineMs: Date.now() + waitMs };
+    const { tabs } = this.newest;
+    this.pendingChange = shape === undefined ? undefined : {
+      shape,
+      deadlineMs: Date.now() + waitMs,
+      targetTab: this.pendingChange === undefined && tabs !== undefined && targetTab !== undefined && targetTab !== tabs.active
+        ? { active: targetTab, count: tabs.count }
+        : undefined,
+    };
   }
 
   /**
@@ -431,6 +440,7 @@ export class ObservationFeed {
   ): Promise<AgentObservation> {
     if (mode === 'raw') return this.capture(pixels, diagnostic);
     const changedFrom = this.pendingChange;
+    const targetTab = changedFrom?.targetTab;
     this.pendingChange = undefined;
     return settleObservation(
       () => this.capture(pixels, diagnostic),
@@ -447,6 +457,9 @@ export class ObservationFeed {
         stableWaitMs: mode === 'held-still' ? HELD_STILL_MS : 0,
         ...(mode === 'held-still' && settledWhen !== undefined ? { settledWhen } : {}),
         changeShapeOf: changeShape,
+        confirmsChange: targetTab === undefined ? undefined : (previous, current) =>
+          previous.tabs?.active === targetTab.active && previous.tabs.count === targetTab.count &&
+          current.tabs?.active === targetTab.active && current.tabs.count === targetTab.count,
         transitional: isTransitionalObservation,
       },
     );

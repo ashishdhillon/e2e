@@ -167,9 +167,11 @@ Slate editor renders into, is a `textbox`.
 - An empty editor reads as `''`: one holding only the `<p><br></p>` or the
   zero-width no-break space its editor pads an empty line with. That padding
   is never part of a value.
-- It is named by its `aria-label`, `aria-placeholder`, or the
-  `data-placeholder` its editor paints. The blocks inside it are content, not
-  textboxes.
+- In observations, it is named by its `aria-label`, `aria-placeholder`, or the
+  `data-placeholder` its editor paints. Strict `getByRole()` queries ignore
+  `aria-placeholder` and `data-placeholder` (matching Playwright), so they read
+  only `aria-label`, `aria-labelledby`, or `title`. The blocks inside it are
+  content, not textboxes.
 - The tag does not matter: an `<article contenteditable>` is the editor, not
   an article. A native control or a drawn surface made editable keeps its own
   role.

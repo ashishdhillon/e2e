@@ -1144,7 +1144,7 @@ describe('CdpPage regressions on real Chromium', () => {
       await own.evaluateMainWorld(
         own.mainFrame,
         `document.body.innerHTML =
-          '<form id="sf" aria-label="Shadowed" style="height:80px;overflow-y:auto">'
+          '<p>Before</p><form id="sf" aria-label="Shadowed" style="height:80px;overflow-y:auto">'
           + '<input name="id"><input name="title"><input name="children"><input name="action">'
           + '<input name="firstElementChild"><input name="firstElementChild">'
           + '<input name="parentNode"><input name="previousElementSibling"><input name="previousElementSibling">'
@@ -1159,7 +1159,7 @@ describe('CdpPage regressions on real Chromium', () => {
       const settings: ReadSettings = { testIdAttribute: 'data-testid', site: undefined, base64Transfer: true };
       const formRef = (await locate(own, selectorNode('#sf'), { registry: reg, settings, deadline: Date.now() + 5_000, signal: new AbortController().signal })).nodes[0]!.ref;
       const btnRef = (await locate(own, selectorNode('role=button[name="Go"]'), { registry: reg, settings, deadline: Date.now() + 5_000, signal: new AbortController().signal })).nodes[0]!.ref;
-      expect((await locate(own, selectorNode('p ~ span'), { registry: reg, settings, deadline: Date.now() + 5_000, signal: new AbortController().signal })).nodes).toHaveLength(1);
+      expect((await locate(own, selectorNode('p ~ #sf'), { registry: reg, settings, deadline: Date.now() + 5_000, signal: new AbortController().signal })).nodes).toHaveLength(1);
       await performOnNode(own, reg, formRef, { kind: 'scrollTo', edge: 'bottom' }, call());
       expect(await own.evaluateMainWorld<number>(own.mainFrame, `document.querySelector('#sf').scrollTop`)).toBeGreaterThan(100);
       await performOnNode(own, reg, btnRef, { kind: 'tap' }, call());

@@ -1,4 +1,5 @@
 import { once } from 'node:events';
+import { existsSync } from 'node:fs';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -7,6 +8,7 @@ import path from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { EngineError, type EngineCall, type EngineEvent } from '@e2e-dev/core/engine';
 import { CLOSED_SHADOW_ROOTS_KEY, REGISTRY_KEY } from '@e2e-dev/dom';
+import { chromium, firefox, webkit } from 'playwright-core';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CdpPageLogTracker, installCdpAppLog } from '../../src/chromium/app-log.ts';
 import type { Connection, Session } from '../../src/chromium/cdp/connection.ts';
@@ -21,7 +23,7 @@ import { TargetRouter } from '../../src/chromium/targets.ts';
 import { VideoRecorder } from '../../src/chromium/video.ts';
 import * as install from '../../src/install.ts';
 import { selectorNode } from '../../src/locators.ts';
-import { parseStorageState, serializeStorageState } from '../../src/storage-state.ts';
+import { parseStorageState, restoreStorage, serializeStorageState } from '../../src/storage-state.ts';
 import { BackgroundHandlers } from '../../src/support.ts';
 import { appAt, chromiumOf, driverOf, openHandle, startWorker, testPage } from '../helpers/harness.ts';
 import { closeRemoteChrome, launchRemoteChrome, type RemoteChrome } from '../helpers/cdp-host.ts';
@@ -905,6 +907,9 @@ describe('direct Chromium services', () => {
     })).rejects.toMatchObject({ code: 'SESSION_INVALID', message: 'the browser rejected the saved storage state' });
     expect(() => parseStorageState('bad')).toThrow('not JSON');
     expect(() => parseStorageState('{}')).toThrow('unsupported');
+    expect(() => parseStorageState('{"format":"playwright-storage-state","version":3,"state":{"cookies":[],"origins":[]}}')).toThrow('unsupported');
+    expect(parseStorageState('{"format":"playwright-storage-state","version":1,"state":{"cookies":[],"origins":[]}}')).toEqual({ cookies: [], origins: [] });
+    expect(JSON.parse(await serializeStorageState(state).text())).toMatchObject({ format: 'playwright-storage-state', version: 2 });
     expect(() => parseStorageState('{"format":"playwright-storage-state","version":1,"state":"secret"}')).toThrow('not a storage-state object');
   });
 
@@ -937,6 +942,228 @@ describe('direct Chromium services', () => {
       blob.constructor.name, blob.type, [...new Uint8Array(await blob.arrayBuffer())], blob === copy,
       file.constructor.name, file.name, file.type, file.lastModified, [...new Uint8Array(await file.arrayBuffer())]
     ])`, tab.session)).toEqual(['Blob', 'image/png', [0, 255, 7], true, 'File', 'photo.png', 'image/png', 12345, [0, 255, 7]]);
+  });
+
+  it('preserves invalid Dates and sparse array holes across IndexedDB snapshots', async () => {
+    await navigate(session);
+    await evaluate(`new Promise((resolve, reject) => {
+      const open = indexedDB.open('edge-values');
+      open.onupgradeneeded = () => {
+        const sparse = new Array(3);
+        sparse[0] = undefined;
+        sparse[2] = 1;
+        open.result.createObjectStore('items').add({ invalid: new Date(NaN), sparse }, 'key');
+      };
+      open.onsuccess = () => { open.result.close(); resolve(true); };
+      open.onerror = () => reject(open.error);
+    })`);
+    const saved = await exportStorageState(connection, contextId, [session]);
+    const restored = await context();
+    await importStorageState(connection, restored, parseStorageState(await serializeStorageState(saved).text()));
+    const tab = await page(restored);
+    await navigate(tab.session);
+    expect(await evaluate(`new Promise((resolve, reject) => {
+      const open = indexedDB.open('edge-values');
+      open.onsuccess = () => {
+        const read = open.result.transaction('items').objectStore('items').get('key');
+        read.onsuccess = () => resolve({
+          isDate: read.result.invalid instanceof Date,
+          isNaN: Number.isNaN(read.result.invalid.getTime()),
+          length: read.result.sparse.length,
+          has0: 0 in read.result.sparse,
+          v0: read.result.sparse[0] === undefined,
+          has1: 1 in read.result.sparse,
+          has2: 2 in read.result.sparse,
+          v2: read.result.sparse[2],
+        });
+        read.onerror = () => reject(read.error);
+      };
+      open.onerror = () => reject(open.error);
+    })`, tab.session)).toEqual({ isDate: true, isNaN: true, length: 3, has0: true, v0: true, has1: false, has2: true, v2: 1 });
+  });
+
+  it('preserves shared ArrayBuffer references and view offsets across IndexedDB snapshots', async () => {
+    await navigate(session);
+    await evaluate(`new Promise((resolve, reject) => {
+      const open = indexedDB.open('shared-views');
+      open.onupgradeneeded = () => {
+        const ab = new Uint8Array([10, 20, 30, 40]).buffer;
+        const full = new Uint8Array(ab);
+        const slice = new Uint8Array(ab, 1, 2);
+        const dv = new DataView(ab, 1, 2);
+        const sparse = new Array(3);
+        sparse[0] = 'a';
+        sparse[2] = 'c';
+        open.result.createObjectStore('views').add(
+          { ab, full, slice, dv, same: slice, status: 'hole', map: new Map([['kind', 'hole']]), sparse },
+          'key',
+        );
+      };
+      open.onsuccess = () => { open.result.close(); resolve(true); };
+      open.onerror = () => reject(open.error);
+    })`);
+    const saved = await exportStorageState(connection, contextId, [session]);
+    const restored = await context();
+    await importStorageState(connection, restored, parseStorageState(await serializeStorageState(saved).text()));
+    const tab = await page(restored);
+    await navigate(tab.session);
+    expect(await evaluate(`new Promise((resolve, reject) => {
+      const open = indexedDB.open('shared-views');
+      open.onsuccess = () => {
+        const read = open.result.transaction('views').objectStore('views').get('key');
+        read.onsuccess = () => {
+          const { ab, full, slice, dv, same } = read.result;
+          slice[0] = 99;
+          resolve({
+            sameAb: full.buffer === ab && slice.buffer === ab && dv.buffer === ab,
+            sameView: slice === same,
+            sliceOffset: slice.byteOffset,
+            sliceLen: slice.byteLength,
+            dvOffset: dv.byteOffset,
+            dvLen: dv.byteLength,
+            propagated: full[1] === 99 && dv.getUint8(0) === 99,
+            tail: [...slice],
+          });
+        };
+        read.onerror = () => reject(read.error);
+      };
+      open.onerror = () => reject(open.error);
+    })`, tab.session)).toEqual({
+      sameAb: true,
+      sameView: true,
+      sliceOffset: 1,
+      sliceLen: 2,
+      dvOffset: 1,
+      dvLen: 2,
+      propagated: true,
+      tail: [99, 30],
+    });
+  });
+
+  it('restores Chromium-extended IndexedDB records (views, holes, invalid dates, literal hole entries) through Playwright restoreStorage()', async () => {
+    await navigate(session);
+    await evaluate(`new Promise((resolve, reject) => {
+      const open = indexedDB.open('pw-compat');
+      open.onupgradeneeded = () => {
+        const ab = new Uint8Array([10, 20, 30, 40]).buffer;
+        const slice = new Uint8Array(ab, 1, 2);
+        const sparse = new Array(3);
+        sparse[0] = 'a';
+        sparse[2] = 'c';
+        open.result.createObjectStore('views').add(
+          { ab, slice, same: slice, badDate: new Date(Number.NaN), status: 'hole', map: new Map([['kind', 'hole']]), sparse },
+          'key',
+        );
+      };
+      open.onsuccess = () => { open.result.close(); resolve(true); };
+      open.onerror = () => reject(open.error);
+    })`);
+    const pwSaved = await exportStorageState(connection, contextId, [session]);
+    const browserTypes = [
+      ...(existsSync(firefox.executablePath()) ? [firefox] : []),
+      ...(existsSync(webkit.executablePath()) ? [webkit] : []),
+      chromium,
+    ];
+    for (const browserType of browserTypes) {
+      const pwBrowser = await browserType.launch({ headless: true });
+      try {
+        const pwContext = await pwBrowser.newContext();
+        await restoreStorage(pwContext, parseStorageState(await serializeStorageState(pwSaved).text()));
+        const pwPage = await pwContext.newPage();
+        await pwPage.goto(app.origin);
+        const readBack = await pwPage.evaluate(() => new Promise((resolve, reject) => {
+          const open = indexedDB.open('pw-compat');
+          open.addEventListener('success', () => {
+            const req = open.result.transaction('views').objectStore('views').get('key');
+            req.addEventListener('success', () => {
+              const v = req.result;
+              resolve({
+                ab: [...new Uint8Array(v.ab)],
+                slice: [...v.slice],
+                same: [...v.same],
+                badDateIsNaN: v.badDate instanceof Date && Number.isNaN(v.badDate.getTime()),
+                status: v.status,
+                mapKind: v.map.get('kind'),
+                sparse: [v.sparse[0], v.sparse[1], v.sparse[2]],
+                sparseLen: v.sparse.length,
+              });
+            });
+            req.addEventListener('error', () => reject(req.error));
+          });
+          open.addEventListener('error', () => reject(open.error));
+        }));
+        expect(readBack).toEqual({
+          ab: [10, 20, 30, 40],
+          slice: [20, 30],
+          same: [20, 30],
+          badDateIsNaN: true,
+          status: 'hole',
+          mapKind: 'hole',
+          sparse: ['a', undefined, 'c'],
+          sparseLen: 3,
+        });
+      } finally {
+        await pwBrowser.close();
+      }
+    }
+  });
+
+  it('rejects unsupported kinds without echoing snapshot text, invalid Base64, bad refs, null offsets, and misaligned lengths with SESSION_INVALID', async () => {
+    const makeSnapshot = (valueEncoded: unknown) => parseStorageState(JSON.stringify({
+      format: 'playwright-storage-state',
+      version: 1,
+      state: {
+        cookies: [],
+        origins: [{
+          origin: app.origin,
+          localStorage: [],
+          indexedDB: [{
+            name: 'bad-ta',
+            version: 1,
+            stores: [{
+              name: 's',
+              autoIncrement: false,
+              indexes: [],
+              records: [{ key: 'k', valueEncoded }],
+            }],
+          }],
+        }],
+      },
+    }));
+    const validBuf = { ab: { b: Buffer.from([1, 2, 3, 4]).toString('base64') } };
+    const cases = {
+      badRef: makeSnapshot({ ta: { k: 'ui8', buf: { ref: 999 }, o: 0, l: 2 } }),
+      badRefWithInline: makeSnapshot({ ta: { k: 'ui8', buf: { ref: 999, ab: validBuf.ab }, o: 0, l: 2 } }),
+      badBackingBase64: makeSnapshot({ ta: { k: 'ui8', buf: { ab: { b: '!' } } } }),
+      nullAbBytes: makeSnapshot({ ab: { b: null } }),
+      nullBackingAbBytes: makeSnapshot({ ta: { k: 'ui8', buf: { ab: { b: null } } } }),
+      badAlign: makeSnapshot({ ta: { k: 'ui16', buf: { ab: { b: Buffer.from([1, 2, 3]).toString('base64') } }, o: 0, l: 3 } }),
+      badBounds: makeSnapshot({ ta: { k: 'ui8', buf: validBuf, o: 2, l: 4 } }),
+      nullOffsets: makeSnapshot({ ta: { k: 'ui8', buf: validBuf, o: null, l: null } }),
+      badBase64: makeSnapshot({ ta: { k: 'ui8', b: 'AQ@@ID' } }),
+    };
+    const target = await context();
+    for (const snapshot of Object.values(cases)) {
+      await expect(importStorageState(connection, target, snapshot)).rejects.toMatchObject({ code: 'SESSION_INVALID' });
+      const setStorageState = vi.fn();
+      await expect(restoreStorage({ setStorageState } as never, snapshot)).rejects.toMatchObject({ code: 'SESSION_INVALID' });
+      expect(setStorageState).not.toHaveBeenCalled();
+    }
+    const secretKind = makeSnapshot({ ta: { k: 'secret-kind-token', b: Buffer.from([1, 2]).toString('base64') } });
+    const dvSnap = makeSnapshot({ ta: { k: 'dv', b: Buffer.from([1, 2]).toString('base64') } });
+    const blobSnap = makeSnapshot({ id: 1, blob: { b: Buffer.from([1, 2]).toString('base64'), type: 'application/octet-stream' } });
+    for (const snapshot of [secretKind, dvSnap, blobSnap]) {
+      const setStorageState = vi.fn();
+      const err = await restoreStorage({ setStorageState } as never, snapshot).catch((caught: unknown) => caught);
+      expect(err).toMatchObject({ code: 'SESSION_INVALID' });
+      expect((err as Error).message).not.toContain('secret-kind-token');
+      expect(setStorageState).not.toHaveBeenCalled();
+    }
+    // Large valid Base64 payloads (8 MiB) must validate without exhausting the regex stack.
+    const largeSnapshot = makeSnapshot({ ab: { b: Buffer.alloc(8 * 1024 * 1024).toString('base64') } });
+    const forwardLarge = vi.fn(async () => undefined);
+    await expect(restoreStorage({ setStorageState: forwardLarge } as never, largeSnapshot)).resolves.toBeUndefined();
+    expect(forwardLarge).toHaveBeenCalledTimes(1);
   });
 
   it('excludes a third-party frame when it is the only live frame for its origin', async () => {

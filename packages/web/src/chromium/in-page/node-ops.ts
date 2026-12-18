@@ -151,6 +151,18 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
   const SET_VALUE_TYPES = new Set(['date', 'time', 'datetime-local', 'month', 'week', 'color', 'range']);
   /** Roles whose `aria-checked` is a checked state, as the web reads them. */
   const CHECKED_ROLES = new Set(['checkbox', 'menuitemcheckbox', 'menuitemradio', 'option', 'radio', 'switch', 'treeitem']);
+  /** Concrete WAI-ARIA roles, used to pick the first recognized token from a fallback role list. */
+  const VALID_ARIA_ROLES = new Set([
+    'alert', 'alertdialog', 'application', 'article', 'banner', 'blockquote', 'button', 'caption', 'cell', 'checkbox',
+    'code', 'columnheader', 'combobox', 'complementary', 'contentinfo', 'definition', 'deletion', 'dialog', 'directory',
+    'document', 'emphasis', 'feed', 'figure', 'form', 'generic', 'grid', 'gridcell', 'group', 'heading', 'img',
+    'insertion', 'link', 'list', 'listbox', 'listitem', 'log', 'main', 'mark', 'marquee', 'math', 'menu', 'menubar',
+    'menuitem', 'menuitemcheckbox', 'menuitemradio', 'meter', 'navigation', 'none', 'note', 'option', 'paragraph',
+    'presentation', 'progressbar', 'radio', 'radiogroup', 'region', 'row', 'rowgroup', 'rowheader', 'scrollbar',
+    'search', 'searchbox', 'separator', 'slider', 'spinbutton', 'status', 'strong', 'subscript', 'superscript', 'switch',
+    'tab', 'table', 'tablist', 'tabpanel', 'term', 'textbox', 'time', 'timer', 'toolbar', 'tooltip', 'tree', 'treegrid',
+    'treeitem',
+  ]);
   /** Widgets that take typed keys as typeahead: a key moves to the item it starts. */
   const TYPEAHEAD_ROLES = new Set(['listbox', 'option', 'tree', 'treeitem', 'menu', 'menubar', 'menuitem', 'combobox', 'grid', 'gridcell', 'radiogroup', 'tablist', 'tab']);
   /** Of those, the ones that also take typed text: digits a key at a time. */
@@ -903,8 +915,9 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     readChecked() {
       const target = live();
       if (target instanceof HTMLInputElement && (target.type === 'checkbox' || target.type === 'radio')) return target.checked;
-      // A role list names the role first and a fallback after it; ARIA's values are read in any case.
-      if (!CHECKED_ROLES.has(elGetAttr(target, 'role')?.trim().split(/\s+/)[0]?.toLowerCase() ?? '')) return null;
+      // Pick the first recognized WAI-ARIA role token in a fallback list, matching read-semantics.ts and Playwright.
+      const explicitRole = (elGetAttr(target, 'role') ?? '').trim().split(/\s+/).map((token) => token.toLowerCase()).find((token) => VALID_ARIA_ROLES.has(token)) ?? '';
+      if (!CHECKED_ROLES.has(explicitRole)) return null;
       const aria = elGetAttr(target, 'aria-checked')?.toLowerCase();
       // A mixed checkbox is not checked, and neither is one with no aria-checked (ARIA's default): check() clicks it.
       return aria === 'true';
@@ -1261,7 +1274,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
   const firstChildOf = (node: Node): ChildNode | null => (rawFirstChild !== undefined ? rawFirstChild.call(node) : node.firstChild);
   const nextSiblingOf = (node: Node): ChildNode | null => (rawNextSibling !== undefined ? rawNextSibling.call(node) : node.nextSibling);
   const rawChildNodesOf = (node: Node): NodeListOf<ChildNode> => (rawChildNodes !== undefined ? rawChildNodes.call(node) : node.childNodes);
-  const ownerDocOf = (node: Node): Document => ((rawOwnerDocument !== undefined ? rawOwnerDocument.call(node) : node.ownerDocument) as Document);
+  const ownerDocOf = (node: Node): Document => (node.nodeType === 9 ? (node as Document) : ((rawOwnerDocument !== undefined ? (rawOwnerDocument.call(node) as Document | null) : node.ownerDocument) ?? document));
   const textContentOf = (node: Node): string => (rawTextContent !== undefined ? (rawTextContent.call(node) as string | null) : node.textContent) ?? '';
   const getAttr = (el: Element, attr: string): string | null => rawGetAttribute.call(el, attr);
   const hasAttr = (el: Element, attr: string): boolean => rawHasAttribute.call(el, attr);
@@ -1269,6 +1282,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
   const elCheckVisible = (el: Element): boolean => (rawCheckVisibility !== undefined ? rawCheckVisibility.call(el, { visibilityProperty: true }) : el.checkVisibility({ visibilityProperty: true }));
   const elClosest = (el: Element, sel: string): Element | null => rawClosest.call(el, sel);
   const rootNodeOf = (node: Node): Node => (typeof rawGetRootNode === 'function' ? rawGetRootNode.call(node) : node.getRootNode());
+  const domParentOf = (node: Node): Element | null => (rawParentElement !== undefined ? (rawParentElement.call(node) as Element | null) : node.parentElement);
   const elMatches = (el: Element, sel: string): boolean => rawMatches.call(el, sel);
   // Node kinds by number: the page may have replaced `Element` or `Node`, so no `instanceof` on its globals.
   // CSS stops at a closed shadow root, as Playwright's does: only a scope inside one searches it.
@@ -1340,7 +1354,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
         if (bracketDepth > 0) bracketDepth -= 1;
         continue;
       }
-      if (bracketDepth === 0 && source.startsWith(':scope', index) && !/[a-zA-Z0-9_-]/.test(source[index + 6] ?? '')) return true;
+      if (bracketDepth === 0 && source.slice(index, index + 6).toLowerCase() === ':scope' && !/[a-zA-Z0-9_-]/.test(source[index + 6] ?? '')) return true;
     }
     return false;
   };
@@ -1377,7 +1391,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
         out += char;
         continue;
       }
-      if (bracketDepth === 0 && source.startsWith(':scope', index) && !/[a-zA-Z0-9_-]/.test(source[index + 6] ?? '')) {
+      if (bracketDepth === 0 && source.slice(index, index + 6).toLowerCase() === ':scope' && !/[a-zA-Z0-9_-]/.test(source[index + 6] ?? '')) {
         out += ':is(*)';
         index += 5;
         continue;
@@ -1591,10 +1605,13 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
     }
     return out;
   };
-  const immediateTextsOf = (el: Element): string[] => {
-    if (skipForText(el)) return [];
-    if (el instanceof HTMLInputElement && (el.type === 'submit' || el.type === 'button' || el.type === 'reset')) {
-      return [el.value];
+  const immediateTextsOf = (node: Element | ShadowRoot): string[] => {
+    if (node.nodeType === 1) {
+      const el = node as Element;
+      if (skipForText(el)) return [];
+      if (el instanceof HTMLInputElement && (el.type === 'submit' || el.type === 'button' || el.type === 'reset')) {
+        return [el.value];
+      }
     }
     const runs: string[] = [];
     let current = '';
@@ -1611,12 +1628,12 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       }
       flush();
     };
-    walkImmediate(el);
-    const elShadow = shadowOf(el);
-    if (elShadow !== null) walkImmediate(elShadow);
+    walkImmediate(node);
+    const nodeShadow = node.nodeType === 1 ? shadowOf(node as Element) : null;
+    if (nodeShadow !== null) walkImmediate(nodeShadow);
     return runs;
   };
-  const makeTextTest = (raw: string, mode: 'engine' | 'has-text' | 'text' | 'text-is' | 'text-matches'): ((el: Element) => boolean) => {
+  const makeTextTest = (raw: string, mode: 'engine' | 'has-text' | 'text' | 'text-is' | 'text-matches'): ((node: Element | ShadowRoot) => boolean) => {
     const trimmed = raw.trim();
     if (mode === 'text-matches') {
       const args = split(trimmed, (index) => (trimmed[index] === ',' ? 1 : 0)).map((a) => a.trim());
@@ -1626,19 +1643,19 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       const flagsRaw = args[1] ?? '';
       const flags = (flagsRaw.startsWith('"') && flagsRaw.endsWith('"')) || (flagsRaw.startsWith("'") && flagsRaw.endsWith("'")) ? unquote(flagsRaw) : flagsRaw;
       const re = new RegExp(pat, flags);
-      return (el) => {
-        if (skipForText(el)) return false;
+      return (node) => {
+        if (node.nodeType === 1 && skipForText(node as Element)) return false;
         re.lastIndex = 0;
-        return re.test(textOf(el));
+        return re.test(textOf(node));
       };
     }
     if (trimmed.startsWith('/') && trimmed.lastIndexOf('/') > 0) {
       const last = trimmed.lastIndexOf('/');
       const re = new RegExp(trimmed.slice(1, last), trimmed.slice(last + 1));
-      return (el) => {
-        if (skipForText(el)) return false;
+      return (node) => {
+        if (node.nodeType === 1 && skipForText(node as Element)) return false;
         re.lastIndex = 0;
-        return re.test(textOf(el));
+        return re.test(textOf(node));
       };
     }
     const quoted = trimmed.length >= 2 && ((trimmed.startsWith('"') && trimmed.endsWith('"')) || (trimmed.startsWith("'") && trimmed.endsWith("'")));
@@ -1646,26 +1663,23 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
     const exact = mode === 'text-is' || (mode === 'engine' && quoted);
     if (exact) {
       const needle = normalizeText(value);
-      return (el) => {
-        if (skipForText(el)) return false;
-        const immediate = immediateTextsOf(el);
+      return (node) => {
+        if (node.nodeType === 1 && skipForText(node as Element)) return false;
+        const immediate = immediateTextsOf(node);
         if (needle === '' && immediate.length === 0) return true;
         return immediate.some((run) => normalizeText(run) === needle);
       };
     }
     const needle = normalizeText(value).toLowerCase();
-    return (el) => !skipForText(el) && normalizeText(textOf(el)).toLowerCase().includes(needle);
+    return (node) => !(node.nodeType === 1 && skipForText(node as Element)) && normalizeText(textOf(node)).toLowerCase().includes(needle);
   };
-  const hasMatchingDescendant = (el: Element, test: (node: Element) => boolean): boolean => {
+  /** Whether an immediate light child or open shadow root matches `test`, matching Playwright's text selector suppression. */
+  const hasMatchingChild = (el: Element, test: (node: Element | ShadowRoot) => boolean): boolean => {
     for (let child = firstElChild(el); child !== null; child = nextElSibling(child)) {
-      if (test(child) || hasMatchingDescendant(child, test)) return true;
+      if (test(child)) return true;
     }
     const elShadow = shadowOf(el);
-    if (elShadow !== null) {
-      for (let child = firstElChild(elShadow); child !== null; child = nextElSibling(child)) {
-        if (test(child) || hasMatchingDescendant(child, test)) return true;
-      }
-    }
+    if (elShadow !== null && test(elShadow)) return true;
     return false;
   };
   type LayoutKind = 'left-of' | 'right-of' | 'above' | 'below' | 'near';
@@ -1711,7 +1725,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
   };
   type PwPseudo =
     | { readonly kind: 'visible' }
-    | { readonly kind: 'has-text' | 'text' | 'text-is' | 'text-matches'; readonly test: (el: Element) => boolean }
+    | { readonly kind: 'has-text' | 'text' | 'text-is' | 'text-matches'; readonly test: (el: Element | ShadowRoot) => boolean }
     | { readonly kind: 'has' | 'not' | 'is' | 'light'; readonly arg: string }
     | { readonly kind: 'nth-match'; readonly arg: string; readonly index: number }
     | { readonly kind: LayoutKind; readonly arg: string; readonly maxDistance: number | undefined };
@@ -1772,14 +1786,14 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
         continue;
       }
       if (depth === 0 && char === ':') {
-        if (compound.startsWith(':visible', index) && !/[a-zA-Z0-9_-]/.test(compound[index + 8] ?? '')) {
+        if (/^:visible(?![a-zA-Z0-9_-])/i.test(compound.slice(index))) {
           pseudos.push({ kind: 'visible' });
           index += 7;
           continue;
         }
-        const fnMatch = /^:(has-text|text-is|text-matches|text|has|not|is|where|light|nth-match|left-of|right-of|above|below|near)\(/.exec(compound.slice(index));
+        const fnMatch = /^:(has-text|text-is|text-matches|text|has|not|is|where|light|nth-match|left-of|right-of|above|below|near)\(/i.exec(compound.slice(index));
         if (fnMatch !== null) {
-          const kind = fnMatch[1] as 'has-text' | 'text' | 'text-is' | 'text-matches' | 'has' | 'not' | 'is' | 'where' | 'light' | 'nth-match' | LayoutKind;
+          const kind = fnMatch[1]!.toLowerCase() as 'has-text' | 'text' | 'text-is' | 'text-matches' | 'has' | 'not' | 'is' | 'where' | 'light' | 'nth-match' | LayoutKind;
           const end = readBalancedParen(compound, index + fnMatch[0].length - 1);
           if (end === -1) throw new Error(`Unterminated :${kind}() in selector ${JSON.stringify(compound)}`);
           const arg = compound.slice(index + fnMatch[0].length, end - 1);
@@ -1903,7 +1917,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
         // Exact `:text-is()` matches immediate text runs on the element itself, so a matching child does not suppress it.
         if (!pseudo.test(element)) return false;
       } else if (pseudo.kind === 'text' || pseudo.kind === 'text-matches') {
-        if (!pseudo.test(element) || hasMatchingDescendant(element, pseudo.test)) return false;
+        if (!pseudo.test(element) || hasMatchingChild(element, pseudo.test)) return false;
       } else if (pseudo.kind === 'has-text') {
         if (!pseudo.test(element)) return false;
       } else if (pseudo.kind === 'has') {
@@ -1961,42 +1975,76 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       }
     }
   };
+  let probeDiv: HTMLDivElement | undefined;
+  const validationProbe = (): HTMLDivElement => {
+    probeDiv ??= document.createElement('div');
+    return probeDiv;
+  };
+  const validateItems = (items: readonly { readonly compounds: readonly { readonly css: string; readonly pseudos: readonly PwPseudo[] }[] }[]): void => {
+    const probe = validationProbe();
+    for (const item of items) {
+      for (const compound of item.compounds) {
+        const native = hasScopePseudo(compound.css) ? replaceScopePseudo(compound.css) : compound.css;
+        elMatches(probe, native);
+        for (const pseudo of compound.pseudos) {
+          if ('arg' in pseudo) validateCssSyntax(pseudo.arg);
+        }
+      }
+    }
+  };
+  const parseTopLevelNthMatch = (trimmed: string): { readonly inner: string; readonly indexText: string } | null => {
+    if (trimmed.slice(0, 11).toLowerCase() !== ':nth-match(' || !trimmed.endsWith(')')) return null;
+    let depth = 0;
+    let quote = '';
+    let lastComma = -1;
+    for (let i = ':nth-match('.length; i < trimmed.length - 1; i += 1) {
+      const c = trimmed[i]!;
+      if (c === '\\') {
+        i = cssEscapeEnd(trimmed, i) - 1;
+        continue;
+      }
+      if (quote !== '') {
+        if (c === quote) quote = '';
+      } else if (c === '"' || c === "'") {
+        quote = c;
+      } else if (c === '(' || c === '[') {
+        depth += 1;
+      } else if (c === ')' || c === ']') {
+        depth -= 1;
+        if (depth < 0) return null;
+      } else if (depth === 0 && c === ',') {
+        lastComma = i;
+      }
+    }
+    if (depth !== 0 || lastComma === -1) return null;
+    return {
+      inner: trimmed.slice(':nth-match('.length, lastComma).trim(),
+      indexText: trimmed.slice(lastComma + 1, -1).trim(),
+    };
+  };
+  const validateCssSyntax = (text: string): void => {
+    const trimmed = text.trim();
+    const topNth = parseTopLevelNthMatch(trimmed);
+    if (topNth !== null) {
+      if (topNth.inner !== '') validateCssSyntax(topNth.inner);
+      return;
+    }
+    const rawItems = split(text, (index) => (text[index] === ',' ? 1 : 0));
+    const parsed = rawItems.map((raw) => {
+      let trimmedItem = stripLeadingComments(raw).trim();
+      if (trimmedItem === '') throw new Error(`Invalid selector ${JSON.stringify(text)}`);
+      if (/^[>+~]/.test(trimmedItem)) trimmedItem = `:scope ${trimmedItem}`;
+      return { compounds: complex(trimmedItem).compounds.map(parseCompound) };
+    });
+    validateItems(parsed);
+  };
   const css = (scope: QueryRoot, text: string, light = false): Element[] => {
     const trimmed = text.trim();
-    if (trimmed.startsWith(':nth-match(') && trimmed.endsWith(')')) {
-      let depth = 0;
-      let quote = '';
-      let closesAtEnd = true;
-      let lastComma = -1;
-      for (let i = ':nth-match('.length; i < trimmed.length - 1; i += 1) {
-        const c = trimmed[i]!;
-        if (c === '\\') {
-          i = cssEscapeEnd(trimmed, i) - 1;
-          continue;
-        }
-        if (quote !== '') {
-          if (c === quote) quote = '';
-        } else if (c === '"' || c === "'") {
-          quote = c;
-        } else if (c === '(' || c === '[') {
-          depth += 1;
-        } else if (c === ')' || c === ']') {
-          depth -= 1;
-          if (depth < 0) {
-            closesAtEnd = false;
-            break;
-          }
-        } else if (depth === 0 && c === ',') {
-          lastComma = i;
-        }
-      }
-      if (closesAtEnd && depth === 0 && lastComma !== -1) {
-        const inner = trimmed.slice(':nth-match('.length, lastComma).trim();
-        const indexText = trimmed.slice(lastComma + 1, -1).trim();
-        if (!/^[1-9]\d*$/.test(indexText)) throw new Error(`Invalid :nth-match index ${JSON.stringify(indexText)}`);
-        const picked = css(scope, inner, light)[Number(indexText) - 1];
-        return picked === undefined ? [] : [picked];
-      }
+    const topNth = parseTopLevelNthMatch(trimmed);
+    if (topNth !== null) {
+      if (!/^[1-9]\d*$/.test(topNth.indexText)) throw new Error(`Invalid :nth-match index ${JSON.stringify(topNth.indexText)}`);
+      const picked = css(scope, topNth.inner, light)[Number(topNth.indexText) - 1];
+      return picked === undefined ? [] : [picked];
     }
     const items = split(text, (index) => (text[index] === ',' ? 1 : 0)).map((item) => {
       let trimmedItem = stripLeadingComments(item).trim();
@@ -2068,6 +2116,10 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       }
     }
     const hasPseudo = items.some((item) => item.compounds.some((c) => c.pseudos.length > 0));
+    if (candidates.length === 0 || hasPseudo) {
+      validateItems(items);
+      if (candidates.length === 0) return [];
+    }
     // Without a combinator, `:scope`, or Playwright/functional pseudo-classes, a selector matches an element alone.
     if (!scoped && !hasPseudo && items.every((item) => item.combinators.length === 0)) return candidates.filter((element) => elMatches(element, text));
     const matched = candidates.filter((element) => {
@@ -2101,7 +2153,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
     const candidates: Element[] = [];
     if (scope.nodeType === 1) candidates.push(scope as Element);
     for (const el of light ? shallow(scope) : deep(scope)) candidates.push(el);
-    return candidates.filter((element) => test(element) && (exact || !hasMatchingDescendant(element, test)));
+    return candidates.filter((element) => test(element) && (exact || !hasMatchingChild(element, test)));
   };
   const queryRole = (scope: QueryRoot, body: string): Element[] => {
     const trimmed = body.trim();
@@ -2507,6 +2559,16 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       'button', 'cell', 'checkbox', 'columnheader', 'gridcell', 'heading', 'link', 'menuitem',
       'menuitemcheckbox', 'menuitemradio', 'option', 'radio', 'row', 'rowheader', 'switch', 'tab', 'tooltip', 'treeitem',
     ]);
+    const CONTENT_DESCENDANT_ROLES = new Set([
+      'caption', 'code', 'contentinfo', 'definition', 'deletion', 'emphasis', 'insertion', 'list', 'listitem',
+      'mark', 'none', 'paragraph', 'presentation', 'region', 'row', 'rowgroup', 'section', 'strong',
+      'subscript', 'superscript', 'table', 'term', 'time',
+    ]);
+    const EMBEDDED_CONTROL_ROLES = new Set([
+      'textbox', 'searchbox', 'combobox', 'listbox', 'progressbar', 'scrollbar', 'slider', 'spinbutton', 'meter',
+    ]);
+    const addsContentToName = (role: string | null): boolean =>
+      role === null || contentRoles.has(role) || CONTENT_DESCENDANT_ROLES.has(role);
     const isAriaHidden = (el: Element): boolean => {
       for (let at: Element | null = el; at !== null; at = parentOf(at)) {
         if (getAttr(at, 'aria-hidden')?.toLowerCase() === 'true') return true;
@@ -2515,6 +2577,10 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
         if (el.hidden) return true;
         const ownStyle = getComputedStyle(el);
         if (ownStyle.display === 'none') return true;
+        if (el instanceof HTMLOptionElement) {
+          const group = parentElOf(el);
+          if (group instanceof HTMLOptGroupElement && getComputedStyle(group).display === 'none') return true;
+        }
         const select = elClosest(el, 'select');
         if (select !== null) return isAriaHidden(select);
         return ownStyle.visibility === 'hidden' || !elCheckVisible(el);
@@ -2574,14 +2640,14 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
         .map((id): Element | null => ('getElementById' in root ? root.getElementById(id) : ownerDocOf(el).getElementById(id)))
         .filter((node): node is Element => node !== null);
     };
-    const rawAccTextOf = (el: Element, visited: Set<Element>, inReference = false, hiddenAllowed = false, embedded = false): string => {
+    const rawAccTextOf = (el: Element, visited: Set<Element>, inReference = false, hiddenAllowed = false, embedded = false, fromContent = false): string => {
       if (skipForText(el) || visited.has(el)) return '';
       visited.add(el);
       if (!inReference) {
         const refTargets = labelledByTargetsOf(el);
         if (refTargets.length > 0) {
           const refParts = refTargets
-            .map((node) => rawAccTextOf(node, visited, true, isAriaHidden(node), false).trim())
+            .map((node) => rawAccTextOf(node, visited, true, hiddenAllowed || isAriaHidden(node), false, false).trim())
             .filter(Boolean);
           if (refParts.length > 0) return refParts.join(' ');
         }
@@ -2619,14 +2685,84 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
         }
         const nodeShadow = shadowOf(node);
         if (nodeShadow !== null) {
-          const slotted = new Set<Node>();
-          for (const slot of Array.from(nodeShadow.querySelectorAll('slot'))) {
-            for (const assigned of slot.assignedNodes()) slotted.add(assigned);
-          }
-          const own = Array.from(rawChildNodesOf(node)).filter((c) => !slotted.has(c));
-          return own.concat(Array.from(rawChildNodesOf(nodeShadow)));
+          const shadowChildren = Array.from(rawChildNodesOf(nodeShadow));
+          if (!hiddenAllowed) return shadowChildren;
+          const unassignedLight = Array.from(rawChildNodesOf(node)).filter((child) => {
+            if (child.nodeType === 1) return (child as Element).assignedSlot === null;
+            if (child.nodeType === 3) return (child as Text).assignedSlot === null;
+            return false;
+          });
+          return [...unassignedLight, ...shadowChildren];
         }
         return Array.from(rawChildNodesOf(node));
+      };
+      const appendDescendant = (childEl: Element, childStyle: CSSStyleDeclaration): void => {
+        // Under name-from-content, tables and descendants whose role prohibits content contribution (e.g. img, status, note, tablist, math, document) contribute only explicit labels, captions, or title.
+        const childRole = implicitRoleOf(childEl);
+        const childTag = tagOf(childEl).toLowerCase();
+        const isTableOrNonContent = fromContent && (
+          (childTag === 'table' && childRole !== 'presentation' && childRole !== 'none')
+          || (childRole !== null && !addsContentToName(childRole) && !EMBEDDED_CONTROL_ROLES.has(childRole))
+        );
+        if (isTableOrNonContent) {
+          if (visited.has(childEl)) return;
+          visited.add(childEl);
+          let childLabel: string | null = null;
+          const refTargets = inReference ? [] : labelledByTargetsOf(childEl);
+          if (refTargets.length > 0) {
+            const named = refTargets
+              .filter((node) => !visited.has(node))
+              .map((node) => normalizeText(rawAccTextOf(node, visited, true, hiddenAllowed || isAriaHidden(node), false, false)))
+              .filter(Boolean)
+              .join(' ');
+            if (named !== '') childLabel = named;
+          }
+          if (childLabel === null) {
+            const childAriaLabel = childEl.getAttribute('aria-label');
+            if (childAriaLabel !== null && childAriaLabel.trim() !== '') childLabel = childAriaLabel;
+          }
+          if (childLabel === null) {
+            const namingTag = childTag === 'fieldset' ? 'legend' : childTag === 'figure' ? 'figcaption' : childTag === 'table' ? 'caption' : null;
+            if (namingTag !== null) {
+              for (let c = childEl.firstElementChild; c !== null; c = c.nextElementSibling) {
+                if (tagOf(c).toLowerCase() === namingTag) {
+                  const caption = normalizeText(rawAccTextOf(c, visited, inReference, hiddenAllowed || isAriaHidden(c), false, false));
+                  if (caption !== '') childLabel = caption;
+                  break;
+                }
+              }
+            }
+          }
+          if (childLabel === null && !(childTag === 'table' && addsContentToName(childRole))) {
+            const svgTitle = childRole === 'img' && childTag === 'svg'
+              ? Array.from(childEl.children).find((c) => tagOf(c).toLowerCase() === 'title')?.textContent ?? null
+              : null;
+            const candidates = childRole === 'img'
+              ? [childEl.getAttribute('alt'), svgTitle, childEl.getAttribute('title')]
+              : [childEl.getAttribute('title')];
+            for (const candidate of candidates) {
+              if (candidate !== null && candidate.trim() !== '') {
+                childLabel = candidate;
+                break;
+              }
+            }
+          }
+          if (childLabel === null && childTag === 'table' && addsContentToName(childRole)) {
+            visited.delete(childEl);
+          } else {
+            const trimmedLabel = childLabel === null ? '' : normalizeText(childLabel);
+            const inline = childStyle.display === 'inline';
+            if (!inline) parts.push(' ');
+            if (trimmedLabel !== '') parts.push(trimmedLabel);
+            if (!inline) parts.push(' ');
+            return;
+          }
+        }
+        const sub = rawAccTextOf(childEl, visited, inReference, hiddenAllowed, true, fromContent);
+        const inline = tagOf(childEl) !== 'BR' && childStyle.display === 'inline';
+        if (!inline) parts.push(' ');
+        if (sub !== '') parts.push(sub);
+        if (!inline) parts.push(' ');
       };
       for (const child of childNodesOf(el)) {
         if (child.nodeType === 3) {
@@ -2639,48 +2775,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
             if (getAttr(childEl, 'aria-hidden')?.toLowerCase() === 'true') continue;
             if (childStyle.display === 'none' || childStyle.visibility === 'hidden') continue;
           }
-          // A descendant with a non-text widget/live/image role (such as a status badge or role="img") contributes only its explicit label or title.
-          const childRole = implicitRoleOf(childEl);
-          if (childRole === 'img' || childRole === 'status' || childRole === 'alert' || childRole === 'group' || childRole === 'log' || childRole === 'timer' || childRole === 'marquee') {
-            let childLabel: string | null = null;
-            if (childRole === 'img') {
-              // An image names itself (labelledby outside a reference traversal, aria-label, alt, svg <title>, title); `visited` breaks labelledby cycles.
-              const imgTargets = inReference ? [] : labelledByTargetsOf(childEl);
-              if (imgTargets.length > 0) {
-                visited.add(childEl);
-                const named = imgTargets
-                  .filter((node) => !visited.has(node))
-                  .map((node) => normalizeText(rawAccTextOf(node, visited, true, hiddenAllowed || isAriaHidden(node), false)))
-                  .filter(Boolean)
-                  .join(' ');
-                if (named !== '') childLabel = named;
-              }
-              const svgTitle = tagOf(childEl).toLowerCase() === 'svg'
-                ? Array.from(childEl.children).find((c) => tagOf(c).toLowerCase() === 'title')?.textContent ?? null
-                : null;
-              for (const candidate of [getAttr(childEl, 'aria-label'), getAttr(childEl, 'alt'), svgTitle, getAttr(childEl, 'title')]) {
-                if (childLabel !== null) break;
-                if (candidate !== null && candidate.trim() !== '') childLabel = candidate;
-              }
-            } else {
-              childLabel = getAttr(childEl, 'aria-label') ?? getAttr(childEl, 'title');
-            }
-            const trimmedLabel = childLabel === null ? '' : normalizeText(childLabel);
-            if (trimmedLabel !== '') {
-              const inline = childStyle.display === 'inline';
-              if (!inline) parts.push(' ');
-              parts.push(trimmedLabel);
-              if (!inline) parts.push(' ');
-            }
-            continue;
-          }
-          const sub = rawAccTextOf(childEl, visited, inReference, hiddenAllowed, true);
-          if (sub !== '') {
-            const inline = tagOf(childEl) !== 'BR' && childStyle.display === 'inline';
-            if (!inline) parts.push(' ');
-            parts.push(sub);
-            if (!inline) parts.push(' ');
-          }
+          appendDescendant(childEl, childStyle);
         }
       }
       const owns = getAttr(el, 'aria-owns');
@@ -2694,13 +2789,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
             if (getAttr(owned, 'aria-hidden')?.toLowerCase() === 'true') continue;
             if (ownedStyle.display === 'none' || ownedStyle.visibility === 'hidden') continue;
           }
-          const sub = rawAccTextOf(owned, visited, inReference, hiddenAllowed, true);
-          if (sub !== '') {
-            const inline = tagOf(owned) !== 'BR' && ownedStyle.display === 'inline';
-            if (!inline) parts.push(' ');
-            parts.push(sub);
-            if (!inline) parts.push(' ');
-          }
+          appendDescendant(owned, ownedStyle);
         }
       }
       const after = pseudoContentOf(el, '::after');
@@ -2710,13 +2799,18 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       const title = getAttr(el, 'title');
       return title === null ? '' : title.trim();
     };
-    const accTextOf = (el: Element, inReference = false): string => normalizeText(rawAccTextOf(el, new Set(), inReference, false, false));
+    const NAME_PROHIBITED_ROLES = new Set([
+      'caption', 'code', 'definition', 'deletion', 'emphasis', 'generic', 'insertion', 'mark', 'none', 'paragraph', 'presentation', 'strong', 'subscript', 'superscript', 'term', 'time',
+    ]);
+    const PLACEHOLDER_INPUT_TYPES = new Set(['text', 'password', 'number', 'search', 'tel', 'email', 'url']);
+    const accTextOf = (el: Element, inReference = false, fromContent = false): string => normalizeText(rawAccTextOf(el, new Set(), inReference, includeHidden, false, fromContent));
     const nameOf = (el: Element, role: string): string => {
+      if (NAME_PROHIBITED_ROLES.has(role)) return '';
       const labelledByTargets = labelledByTargetsOf(el);
       if (labelledByTargets.length > 0) {
         const visited = new Set<Element>();
         const parts = labelledByTargets
-          .map((node) => normalizeText(rawAccTextOf(node, visited, true, isAriaHidden(node), false)))
+          .map((node) => normalizeText(rawAccTextOf(node, visited, true, includeHidden || isAriaHidden(node), false)))
           .filter(Boolean);
         if (parts.length > 0) return parts.join(' ');
       }
@@ -2731,7 +2825,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       }
       const labels = (el as Element & { labels?: NodeListOf<HTMLLabelElement> | null }).labels;
       if (labels && labels.length > 0) {
-        const joined = Array.from(labels).map((label) => normalizeText(rawAccTextOf(label, new Set([el]), false, isAriaHidden(label), false))).filter(Boolean).join(' ');
+        const joined = Array.from(labels).map((label) => normalizeText(rawAccTextOf(label, new Set([el]), false, includeHidden || isAriaHidden(label), false))).filter(Boolean).join(' ');
         if (joined !== '') return joined;
       }
       if (el instanceof HTMLInputElement && el.type === 'file') return 'Choose File';
@@ -2740,7 +2834,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
         const namingTag = tag === 'fieldset' ? 'legend' : tag === 'figure' ? 'figcaption' : 'caption';
         for (let child = firstElChild(el); child !== null; child = nextElSibling(child)) {
           if (tagOf(child).toLowerCase() === namingTag) {
-            const caption = normalizeText(rawAccTextOf(child, new Set([el]), false, isAriaHidden(child), false));
+            const caption = normalizeText(rawAccTextOf(child, new Set([el]), false, includeHidden || isAriaHidden(child), false));
             if (caption !== '') return caption;
             break;
           }
@@ -2757,13 +2851,13 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
         }
       }
       if (contentRoles.has(role)) {
-        const text = accTextOf(el);
+        const text = accTextOf(el, false, true);
         if (text !== '') return text;
       }
       const title = getAttr(el, 'title');
       if (title !== null && title.trim() !== '') return normalizeText(title);
       if (el instanceof HTMLInputElement && el.type === 'image') return 'Submit';
-      if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
+      if (el instanceof HTMLTextAreaElement || (el instanceof HTMLInputElement && PLACEHOLDER_INPUT_TYPES.has((el.type || 'text').toLowerCase()))) {
         const placeholder = getAttr(el, 'placeholder');
         if (placeholder !== null && placeholder.trim() !== '') return normalizeText(placeholder);
       }
@@ -2788,8 +2882,33 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       if (title !== null && title.trim() !== '') return normalizeText(title);
       return '';
     };
+    const firstLegendCache = new Map<HTMLFieldSetElement, HTMLLegendElement | null>();
+    const firstLegendOf = (fieldset: HTMLFieldSetElement): HTMLLegendElement | null => {
+      const cached = firstLegendCache.get(fieldset);
+      if (cached !== undefined) return cached;
+      let found: HTMLLegendElement | null = null;
+      for (let c = fieldset.firstElementChild; c !== null; c = c.nextElementSibling) {
+        if (c instanceof HTMLLegendElement) {
+          found = c;
+          break;
+        }
+      }
+      firstLegendCache.set(fieldset, found);
+      return found;
+    };
     const isDisabledEl = (el: Element): boolean => {
-      if (hasAttr(el, 'disabled') || elMatches(el, ':disabled')) return true;
+      if (el instanceof HTMLOptionElement) {
+        const directParent = domParentOf(el);
+        if (el.disabled || (directParent instanceof HTMLOptGroupElement && directParent.disabled)) return true;
+        for (let at: Element | null = directParent; at !== null; at = domParentOf(at)) {
+          if (at instanceof HTMLFieldSetElement && at.disabled) {
+            const firstLegend = firstLegendOf(at);
+            if (firstLegend === null || !firstLegend.contains(el)) return true;
+          }
+        }
+      } else if (elMatches(el, ':disabled')) {
+        return true;
+      }
       for (let at: Element | null = el; at !== null; at = parentOf(at)) {
         const aria = getAttr(at, 'aria-disabled')?.toLowerCase();
         if (aria === 'true') return true;
@@ -2863,7 +2982,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       case 'data-testid':
       case 'data-test-id':
       case 'data-test':
-        return css(scope, attribute(engine, body.replace(/^"(.*)"$/s, '$1')));
+        return css(scope, attribute(engine, body));
       case undefined:
         if (/^(["'])[\s\S]*\1$/.test(part)) return queryText(scope, part);
         return part.startsWith('//') || part.startsWith('..') || /^\(+\s*\//.test(part) ? xpath(scope, part) : css(scope, part);
@@ -3007,7 +3126,22 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       continue;
     }
     const found = new Set<Element>();
-    for (const scope of scopes) for (const element of queryPart(scope, part)) found.add(element);
+    if (scopes.length === 0) {
+      // Validate CSS syntax up front even after an empty prefix (matching Playwright); non-CSS engines run only once a scope exists.
+      const named = /^([a-z][a-z-]*(?::light)?)=([\s\S]*)$/.exec(part);
+      const engine = named?.[1];
+      const body = named?.[2] ?? part;
+      const isCssPart = engine === 'css' || engine === 'css:light' || (
+        engine === undefined
+        && !/^(["'])[\s\S]*\1$/.test(part)
+        && !part.startsWith('//')
+        && !part.startsWith('..')
+        && !/^\(+\s*\//.test(part)
+      );
+      if (isCssPart) validateCssSyntax(body);
+    } else {
+      for (const scope of scopes) for (const element of queryPart(scope, part)) found.add(element);
+    }
     scopes = [...found];
   }
   return scopes.filter((scope): scope is Element => scope.nodeType === 1);
